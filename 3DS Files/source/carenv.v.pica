@@ -1,0 +1,117 @@
+; The front-end car's light (TASKS.md #93 stage 3), pass 3 of 3: the reflection's vertex half,
+; as a program of its own with no branch. New for NFSUG-3DS, laid out as NFSU2-3DS's
+; carenv.v.pica (its texcoord build is that file's); the weights are UG1's:
+;
+;   CLR1.a    = 2 F(SpecPower l(d))   (epCalculateSphericalHarmonics 0x8000bb08, doubled at
+;                                      0x8000bfd8; l and F as carspec.v.pica has them)
+;   texcoord1 = the normal through TEXMTX1, normalized, then g_m2 (0x802e6230)
+;
+; TEXMTX1 is PSMTXInvXpose(view x model) (eDataRender::Render 0x8025d874/0x8025d884): the normal
+; in VIEW space -- a sphere map, not a reflection vector, and not UG2's carWorld x hack_man.
+; g_m2 is Trans(0.5, 0.5, 1) Scale(0.5, -0.5, 0): s = 0.5 + 0.5 n.x, t = 0.5 - 0.5 n.y with the
+; GameCube's t running down; on the PICA200 t runs up (envmap.c's sphere has t = 1 at its top),
+; so t = 0.5 + 0.5 n.y here. model3d.c's combiner does ps_Model mode 7's S2-S5:
+; 4 A0 env lerp(K1, K0, CLR1.a), A0 = tex.a CLR0.a.
+;
+; out.rgb = CLR1.a in all three   stored as sat(v * 128)
+; out.a   = CLR0.a                stored
+;
+; The declarations up to the outputs are carsh.v.pica's, in its order (see there).
+
+.fvec mvp[4]
+.fvec sh[10]
+.fvec eye
+.fvec matD0
+.fvec matD1
+.fvec matS0
+.fvec matS1
+.fvec envm[3]
+
+.constf kc(0.0, 1.0, 0.5, 0.50196078)
+.constf kl(0.6666667, 0.4, 0.2857143, 2.0)
+.constf kf(0.249999, 0.0312576, 0.00259137, 0.01)
+.alias  zeros kc.xxxx
+.alias  ones  kc.yyyy
+
+.out outpos position
+.out outtc0 texcoord0
+.out outtc1 texcoord1
+.out outclr color
+
+.alias inpos v0
+.alias innrm v1
+.alias intex v2
+
+.proc main_carenv
+	mov r0.xyz, inpos
+	mov r0.w,   ones
+	dp4 r15.x, mvp[0], r0
+	dp4 r15.y, mvp[1], r0
+	dp4 r15.z, mvp[2], r0
+	dp4 r15.w, mvp[3], r0
+	mov outpos, r15
+	mov outtc0, intex
+
+	; N, V = normalize(eye - P), d = N.V in all four.
+	mov r1.xyz, innrm
+	mov r1.w,   zeros
+	add r2, eye, -r0
+	dp3 r3, r2, r2
+	rsq r3, r3.x
+	mul r2, r2, r3
+	dp3 r3, r1, r2
+
+	; l(d), then F(SpecPower l) into r12.
+	mov r7, kl
+	mul r6, r3, r7.zzzz
+	add r6, r6, r7.yyyy
+	mul r6, r6, r3
+	add r6, r6, r7.xxxx
+	mul r6, r6, r3
+	mul r6, matS0.wwww, r6
+	call falloff_env
+
+	; (CLR1.a, CLR1.a, CLR1.a, CLR0.a), CLR1.a = 2 F, CLR0.a = MinA + RangeA d; stored.
+	mul r5, r7.wwww, r12
+	mov r6, matD0
+	mad r6, r3, matD1, r6
+	mov r5.w, r6.w
+	mul r5, kc.wwww, r5
+	max r5, zeros, r5
+	min r5, ones, r5
+	mov outclr, r5
+
+	; The view-space normal, normalized; s = 0.5 n.x + 0.5, t = 0.5 n.y + 0.5.
+	dp3 r10.x, envm[0], r1
+	dp3 r10.y, envm[1], r1
+	dp3 r10.z, envm[2], r1
+	mov r10.w, zeros
+	dp3 r11, r10, r10
+	rsq r11, r11.x
+	mul r10, r10, r11
+	mov r11, kc.zzzz
+	mad r10, r10, r11, r11
+	mov outtc1, r10
+	end
+.end
+
+
+; F(x) for x in r6 (all four), into r12 (all four). Uses r13 and r14. (carspec.v.pica's
+; falloff_spec)
+.proc falloff_env
+	mov r14, kf
+	mul r13, r6, r14.zzzz
+	add r13, r13, r14.yyyy
+	mul r13, r13, r6
+	add r13, r13, r14.xxxx
+	mul r13, r13, r6
+	add r13, ones, r13
+	mul r13, r13, r13
+	mul r13, r13, r13
+	rcp r12, r13.x
+	max r12, zeros, r12
+	min r12, ones, r12
+.end
+
+; One of the shared worldsh blob's programs (shaders.h); its main has the file's name.
+.entry main_carenv

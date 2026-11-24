@@ -1,0 +1,34 @@
+; NFSUG-3DS hudmap.v.pica -- PORT (TASKS.md #63): the HUD track map's polygons (trackmap.c via
+; model3d_hud_*), drawn in screen space over the race.
+;
+; Retail draws them through eViewPlatInterface::Render (Speed.elf 0x80006770) with vsScreen /
+; vsPrim and, for the map itself, psModulateNormalAsSTQ: the texture coordinates go in as
+; projective STQ, so the tilted map (TrackMap::MapToScreen 0x801a04dc) is textured with
+; perspective. The PICA200 interpolates the attributes perspective-correctly by the clip w, so
+; the CPU hands each vertex in already multiplied by its w (= 1 / Q): position (x w, y w, 0, w)
+; in the top screen's pixels, texcoord (S / Q, T / Q). `proj` is the screen's orthographic
+; projection (C2D's Mtx_OrthoTilt), linear, so the divide by w gives back x and y.
+;
+; The colour goes through as it is; the TEV doubles it (model3d.c, as psModulate).
+
+.fvec proj[4]
+
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+
+.alias inpos v0
+.alias inclr v1
+.alias intex v2
+
+.proc main_hudmap
+	dp4 outpos.x, proj[0], inpos
+	dp4 outpos.y, proj[1], inpos
+	dp4 outpos.z, proj[2], inpos
+	dp4 outpos.w, proj[3], inpos
+	mov outclr, inclr
+	mov outtc0, intex
+	end
+.end
+
+.entry main_hudmap

@@ -1,0 +1,2036 @@
+/* NFSUG-3DS ugengine.c -- new for UG1 (TASKS.md #75): the player car's engine sound. See
+ * ugengine.h for the retail functions it follows. */
+#include "ugengine.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "aems.h"
+#include "audio.h"
+#include "dbglog.h"
+#include "drivecam.h"
+#include "rideinfo.h"
+#include "trackpath.h"
+#include "trackworld.h"
+
+static void elog(const char* fmt, ...) {
+	char b[256];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(b, sizeof b, fmt, ap);
+	va_end(ap);
+	dbglog_line("UGEngine: ", b);
+}
+
+// g_nArrayQ15PowerTable 0x802c123c (512 words, 32767 down to 0: an equal-power fade) and the
+// word after it (the next table's first, 32767), which UpdateEngineVol reads at rotation 0.
+static const s16 k_q15[513] = {
+	32767,32766,32766,32765,32764,32763,32761,32759,32757,32754,32751,32748,32744,32740,32736,32732,
+	32727,32722,32716,32711,32705,32698,32692,32685,32677,32670,32662,32654,32645,32636,32627,32618,
+	32608,32598,32588,32577,32566,32555,32543,32531,32519,32507,32494,32481,32467,32454,32439,32425,
+	32410,32395,32380,32365,32349,32333,32316,32299,32282,32265,32247,32229,32211,32192,32173,32154,
+	32134,32115,32094,32074,32053,32032,32011,31989,31967,31945,31922,31900,31876,31853,31829,31805,
+	31781,31756,31731,31706,31680,31654,31628,31602,31575,31548,31521,31493,31465,31437,31408,31379,
+	31350,31321,31291,31261,31231,31200,31169,31138,31106,31074,31042,31010,30977,30944,30911,30877,
+	30844,30810,30775,30740,30705,30670,30634,30599,30562,30526,30489,30452,30415,30377,30339,30301,
+	30263,30224,30185,30145,30106,30066,30026,29985,29945,29904,29862,29821,29779,29737,29694,29651,
+	29608,29565,29522,29478,29434,29389,29345,29300,29254,29209,29163,29117,29071,29024,28977,28930,
+	28883,28835,28787,28739,28690,28641,28592,28543,28493,28443,28393,28343,28292,28241,28190,28139,
+	28087,28035,27983,27930,27877,27824,27771,27717,27663,27609,27555,27500,27445,27390,27335,27279,
+	27223,27167,27111,27054,26997,26940,26882,26825,26767,26708,26650,26591,26532,26473,26414,26354,
+	26294,26234,26173,26112,26051,25990,25929,25867,25805,25743,25680,25618,25555,25492,25428,25365,
+	25301,25237,25172,25108,25043,24978,24912,24847,24781,24715,24649,24582,24516,24449,24382,24314,
+	24247,24179,24111,24042,23974,23905,23836,23767,23697,23628,23558,23488,23417,23347,23276,23205,
+	23134,23062,22991,22919,22847,22774,22702,22629,22556,22483,22409,22336,22262,22188,22114,22039,
+	21965,21890,21815,21740,21664,21589,21513,21437,21360,21284,21207,21130,21053,20976,20898,20821,
+	20743,20665,20587,20508,20429,20351,20272,20192,20113,20033,19953,19873,19793,19713,19632,19552,
+	19471,19390,19308,19227,19145,19063,18981,18899,18817,18734,18652,18569,18486,18402,18319,18235,
+	18151,18068,17983,17899,17815,17730,17645,17560,17475,17390,17304,17219,17133,17047,16961,16875,
+	16788,16702,16615,16528,16441,16354,16267,16179,16091,16004,15916,15827,15739,15651,15562,15474,
+	15385,15296,15206,15117,15028,14938,14848,14759,14669,14578,14488,14398,14307,14217,14126,14035,
+	13944,13853,13761,13670,13578,13486,13394,13302,13210,13118,13026,12933,12841,12748,12655,12562,
+	12469,12376,12283,12189,12096,12002,11908,11814,11720,11626,11532,11438,11343,11249,11154,11059,
+	10964,10869,10774,10679,10584,10488,10393,10297,10202,10106,10010,9914,9818,9722,9626,9529,
+	9433,9336,9240,9143,9046,8950,8853,8756,8658,8561,8464,8367,8269,8172,8074,7976,
+	7879,7781,7683,7585,7487,7389,7291,7193,7094,6996,6898,6799,6700,6602,6503,6404,
+	6306,6207,6108,6009,5910,5811,5711,5612,5513,5414,5314,5215,5115,5016,4916,4817,
+	4717,4617,4518,4418,4318,4218,4118,4018,3918,3818,3718,3618,3518,3418,3318,3217,
+	3117,3017,2917,2816,2716,2616,2515,2415,2314,2214,2113,2013,1912,1812,1711,1610,
+	1510,1409,1309,1208,1107,1007,906,805,705,604,503,402,302,201,100,0,
+	32767,
+};
+
+// GetAemsCarIndex 0x80134384: CarTypeInfo +0xc50 -> the AEMS car index.
+static int aems_car_index(int carType) {
+	static const s8 k_map[20] = { 0xf, 5, 0x11, 6, 10, 0xe, 4, 1, 0xd, 0,
+		                          2, 3, 7, 8, 9, 0xb, 0xc, 0x10, 0x12, 0x13 };
+	return carType >= 0 && carType < 20 ? k_map[carType] : 0;
+}
+// gncarclassmap 0x802bed50.
+static const u8 k_classMap[20] = { 3, 2, 2, 2, 2, 0, 0, 3, 2, 2, 0, 3, 1, 1, 0, 2, 0, 0, 2, 1 };
+
+static u32 rd32(const u8* p) { return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; }
+static s16 rd16(const u8* p) { return (s16)(p[0] | p[1] << 8); }
+static float rdf(const u8* p) { float f; u32 w = p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; memcpy(&f, &w, 4); return f; }
+
+static struct {
+	AemsBank* eng;
+	AemsBank* exh;
+	AemsInst inst;
+	int cls, level;          // +0x1e78, +0x1e80
+	u8 set[100];             // CarTypeInfo +0x9c0 + level x 100 (+0x1e90), a copy
+	float gain;
+	float rpm, maxRpm, thr, avgThr;
+	u16 rel;
+	unsigned logN;
+} s_e;
+
+static void fx_stop(void);
+static void world_stop(void);
+static void traffic_stop(void);
+static void amb_stop(void);
+static void amb_start(const char* gameDir, int track, bool reverse);
+
+bool ugengine_running(void) { return s_e.inst != NULL; }
+
+void ugengine_stop(void) {
+	world_stop();
+	fx_stop();
+	if (s_e.inst) {
+		aemsRelease(s_e.inst);
+		s_e.inst = NULL;
+	}
+	if (s_e.eng) aemsUnload(s_e.eng);
+	if (s_e.exh) aemsUnload(s_e.exh);
+	s_e.eng = s_e.exh = NULL;
+}
+
+bool ugengine_start(const char* gameDir, const u8* cti, const u8* spec, float gain) {
+	if (!cti)
+		return false;
+	const int type = (int)(cti[0xc50] | cti[0xc51] << 8 | cti[0xc52] << 16 | (u32)cti[0xc53] << 24);
+	const int cls = k_classMap[aems_car_index(type)];
+	int level = 0;
+	if (spec) {
+		level = (int)(spec[8] | spec[9] << 8 | spec[10] << 16 | (u32)spec[11] << 24);  // path 2
+		if (level < 0) level = 0;
+		if (level > 3) level = 3;
+	}
+	s_e.gain = gain;
+	audioSetBusVolume(AUDIO_BUS_ENGINE, gain);
+	ugengine_fe_free();  // the race's memory: the garage's FE_MB goes
+	if (s_e.inst && s_e.cls == cls && s_e.level == level)
+		return true;
+	ugengine_stop();
+	char path[256];
+	snprintf(path, sizeof path, "%s/SOUND/CAR_%d/ENG_UG_%d/C%dU%d_M0_ENG_MB.AEM", gameDir, cls, level, cls, level);
+	s_e.eng = aemsLoad(path, AUDIO_BUS_ENGINE);
+	snprintf(path, sizeof path, "%s/SOUND/CAR_%d/ENG_UG_%d/C%dU%d_M0_EXH_MB.AEM", gameDir, cls, level, cls, level);
+	s_e.exh = aemsLoad(path, AUDIO_BUS_ENGINE);
+	if (!s_e.eng && !s_e.exh) {
+		elog("car type %d: class %d level %d -- %s missing, no engine sound", type, cls, level, path);
+		return false;
+	}
+	s_e.cls = cls;
+	s_e.level = level;
+	memcpy(s_e.set, cti + 0x9c0 + level * 100, sizeof s_e.set);
+	// InitializeEngine 0x8013f348: { 0, class (0..7), level (0..4), +0x240 (0..3), 0 ... }.
+	int32_t p[19] = { 0 };
+	p[1] = cls;
+	p[2] = level;
+	s_e.inst = aemsCreate(aemsClass("PLAYER_CAR"), p);
+	s_e.rpm = s_e.maxRpm = 0.0f;
+	s_e.thr = s_e.avgThr = 0.0f;
+	s_e.rel = 0;
+	elog("car type %d: class %d level %d, eng %s exh %s, vols %d/%d, rot %d/%d, pitch %d, load %.2f",
+	     type, cls, level, s_e.eng ? "ok" : "-", s_e.exh ? "ok" : "-", rd16(s_e.set + 10),
+	     rd16(s_e.set + 0xc), rd16(s_e.set + 0x3c), rd16(s_e.set + 0x3e), rd16(s_e.set + 0x52),
+	     (double)rdf(s_e.set + 0x4c));
+	return s_e.inst != NULL;
+}
+
+void ugengine_set(float rpm, float maxRpm, float throttle, u16 relAngle) {
+	s_e.rpm = rpm;
+	s_e.maxRpm = maxRpm;
+	s_e.thr = throttle;
+	s_e.rel = relAngle;
+}
+
+static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// ---- the car's effects (EAXTunerCar's EAX_CarFX family) ----------------------------------------
+// Banks: LoadInGameSoundBanks 0x80132aa4's queue for the player's car (the engine folder's
+// SHIFTING_*, NOS\NITROUS_0n, TURBO\TURBO_0n<A..D>, SKIDS\SKID_PAV / SKIDS_DRIFT). Each effect's
+// settings are the engine block's (Initialize__9EAX_CarFX 0x8013bdec: +0x1e8c = CarTypeInfo
+// +0x9c0, + level x 100), the turbo's with the turbo level (+0x1e88, upgrade path 3).
+static struct {
+	bool on;
+	AemsBank* bank[4];        // shifting, nitrous, turbo, skids
+	u8 turboSet[100];
+	float turboCurve[9], turboMax, idle, max;
+	// EAXShifting (+0x1c78): its instances and BeginUp/DownShift's pending Play.
+	AemsInst shiftDis, shiftEng, shiftPlay;
+	int gear;
+	float shiftT, shiftAt, shiftEngageAt, shiftRpm;  // +0x220's clock, +0x1ca4, the engage, +0x1c60
+	int shiftSample;                                 // +0x1ca0: 1 up, 2 down (0 = none pending)
+	// EAXNitrous (+0x10b0).
+	AemsInst nos;
+	bool nosOn, nosStopping;
+	// EAXTurbo (+0x1160).
+	AemsInst spool, blow;
+	int turboState;                  // +0x1190
+	float boost, drop[3];            // +0x1164 and the Average at +0x1168
+	float spoolV, ratio, capT;       // +0x2b0, +0x2b4, the full-spool dip's clock
+	// EAXSkids (+0x160c front, +0x1610 rear).
+	AemsInst skid[2];
+	bool drift;
+	// This frame's car.
+	bool nitro;
+	float speed, yaw, slip[4][2];
+	int newGear;
+	u32 rng;
+} s_fx;
+
+static void fx_release(AemsInst* i) {
+	if (*i) {
+		aemsRelease(*i);
+		*i = NULL;
+	}
+}
+
+// ---- UpdateEngineVol's extras: dyn-load, the post-shift swell, the spark chatter's duck --------
+// cInterpLine (Initialize 0x8014a868, Update): a line from -> to over ms; value +0x84, done +0x88.
+typedef struct {
+	float from, to, ms, t, v;
+	bool done;
+} Interp;
+static void interp_init(Interp* l, float from, float to, float ms) {
+	l->from = from;
+	l->to = to;
+	l->ms = ms;
+	l->t = 0.0f;
+	l->done = ms <= 0.0f;
+	l->v = l->done ? to : from;
+}
+static void interp_update(Interp* l, float dt) {
+	if (l->done)
+		return;
+	l->t += dt * 1000.0f;
+	if (l->t >= l->ms) {
+		l->v = l->to;
+		l->done = true;
+	} else
+		l->v = l->from + (l->to - l->from) * (l->t / l->ms);
+}
+
+static struct {
+	float clock;               // +0x220
+	int pov;                   // the drive camera's POV type (2 bumper)
+	bool thrOn;                // +0x1e94
+	float relT;                // +0x1e98: when the throttle was let go
+	float gr[8];               // CarPhysicsInfo +0x1d0: the gear ratios (0 R, 1 N, 2 first)
+	// Dyn-load (+0x161c interp, +0x17c0 value, +0x17c8 offset, +0x17cc state).
+	Interp dyn;
+	float dynV;
+	int dynAdd, dynState;
+	int shiftEvent;            // fx_shift's: 1 the upshift engage, 2 a downshift
+	// The post-shift swell (+0x1bd0, UpdateGearShiftState 1 -> 2).
+	Interp swell;
+	// EAXSparkChatter (+0xff8): state +0x1000, timer +0xffc, the duck interp +0x1020.
+	AemsBank* chatBank;
+	int chatIdx, chatState, chatLast;  // +0x10ac, +0x1000, iLastSparkChatter
+	float chatTimer;
+	Interp duck;
+	int nChat;
+	u32 rng;
+} s_x;
+
+static float x_rand(float m) {  // bRandom(float): 0..m
+	s_x.rng = s_x.rng * 1664525u + 1013904223u;
+	return (float)(s_x.rng >> 8) * (1.0f / 16777216.0f) * m;
+}
+
+void ugengine_set_pov(int povType) { s_x.pov = povType; }
+
+static void x_stop(void) {
+	if (s_x.chatBank) aemsUnload(s_x.chatBank);
+	memset(&s_x, 0, sizeof s_x);
+}
+
+static void x_start(const char* gameDir, const u8* cpi) {
+	x_stop();
+	memcpy(s_x.gr, cpi + 0x1d0, sizeof s_x.gr);
+	s_x.rng = 0x1234567u;
+	s_x.duck.done = true;
+	s_x.duck.v = 1.0f;
+	s_x.swell.done = true;
+	s_x.dyn.done = true;
+	// PORT: the bank index (+0x10ac) as the staged folders hold it: 00 at levels 0..1, 01 at 2..3.
+	s_x.chatIdx = s_e.level >= 2;
+	char path[256];
+	snprintf(path, sizeof path, "%s/SOUND/CAR_%d/ENG_UG_%d/SPARKCHATTER_%02d.AEM", gameDir, s_e.cls, s_e.level,
+	         s_x.chatIdx);
+	s_x.chatBank = aemsLoad(path, AUDIO_BUS_ENGINE);
+	elog("engine fx: dyn ramp %.3f drop %.3f add %.1f mix %.3f cruise %d ms, swell %.3f over %d ms, chatter %s",
+	     (double)rdf(s_e.set + 0x40), (double)rdf(s_e.set + 0x44), (double)rdf(s_e.set + 0x48),
+	     (double)rdf(s_e.set + 0x4c), (u16)rd16(s_e.set + 0x50), (double)rdf(s_e.set + 0x20), rd16(s_e.set + 0x1c),
+	     s_x.chatBank ? "ok" : "-");
+}
+
+// UpdateAccel 0x801427f4 (PORT: the flag from the throttle over 0.1, not its press / release
+// events) and the clock.
+static void x_accel(float dt) {
+	s_x.clock += dt;
+	const bool on = s_e.thr > 0.1f;
+	if (s_x.thrOn && !on) s_x.relT = s_x.clock;
+	s_x.thrOn = on;
+}
+
+// GenerateRampUpTime 0x8013fb1c: settings +0x40 / |the gear's ratio| x 1000 (N: first's; under
+// 0.01: first's).
+static float dyn_ramp(int gear) {
+	float r = __builtin_fabsf(gear == 1 || gear < 0 || gear > 7 ? s_x.gr[2] : s_x.gr[gear]);
+	if (r < 0.01f) r = __builtin_fabsf(s_x.gr[2]);
+	return r > 0.0f ? rdf(s_e.set + 0x40) / r * 1000.0f : 0.0f;
+}
+
+static float dyn_min_rpm(int gear) { return gear < 4 ? 5000.0f : 6000.0f; }  // DYN_LD_MIN_RPM
+
+static void dyn_resume(int gear) {  // ResumeInit
+	s_x.dynState = 1;
+	interp_init(&s_x.dyn, s_x.dynV, 1.0f, dyn_ramp(gear) * (1.0f - s_x.dynV));
+}
+
+// DynLoadUpdate (EAXTunerCar vtable +0x11c) and the shift hooks (ShiftPauseInit at the upshift's
+// engage, DownShiftRevInit on the downshift).
+static void x_dyn(float nrpm, int gear, float dt) {
+	if (s_x.shiftEvent == 1 && s_x.dynState != 2 && nrpm >= dyn_min_rpm(gear)) {
+		s_x.dynState = 2;  // ShiftPauseInit: hold
+		interp_init(&s_x.dyn, s_x.dynV, s_x.dynV, 0.0f);
+	} else if (s_x.shiftEvent == 2 && s_x.dynState != 5 && s_x.dynV <= 0.65f) {
+		s_x.dynState = 5;  // DownShiftRevInit: to 0.65 over DOWN_SHIFTING_REV_RAMP_TIME 215 ms
+		interp_init(&s_x.dyn, s_x.dynV, 0.65f, 215.0f);
+	}
+	s_x.shiftEvent = 0;
+	interp_update(&s_x.dyn, dt);
+	s_x.dynV = s_x.dyn.v;
+	s_x.dynAdd = (int)(rdf(s_e.set + 0x48) * s_x.dynV);
+	switch (s_x.dynState) {
+	case 0:
+		dyn_resume(gear);
+		break;
+	case 2: {  // ShiftResumeInit
+		const float ramp = dyn_ramp(gear);
+		float from = s_x.dynV - rdf(s_e.set + 0x44);
+		from = from < 0 ? 0 : from > 1 ? 1 : from;
+		s_x.dynState = 1;
+		interp_init(&s_x.dyn, from, 1.0f, ramp - ramp * from);
+		break;
+	}
+	case 3:  // ShouldResume
+		if (nrpm >= dyn_min_rpm(gear) && s_x.thrOn) dyn_resume(gear);
+		break;
+	case 5:
+		if (s_x.dyn.done) s_x.dynState = 0;
+		break;
+	default:  // ShouldCruise -> CruiseInit
+		if (nrpm < dyn_min_rpm(gear) || (!s_x.thrOn && s_x.clock > s_x.relT + 0.5f)) {
+			float from = s_x.dynV > 0.7f ? s_x.dynV - 0.1f : s_x.dynV;
+			from = from < 0 ? 0 : from > 1 ? 1 : from;
+			s_x.dynState = 3;
+			interp_init(&s_x.dyn, from, 0.0f, (u16)rd16(s_e.set + 0x50) * from);
+		}
+		break;
+	}
+}
+
+// UpdateBlipFX 0x8013c1d4 / EAXSparkChatter::Play 0x8013bee4: FX_SPARKCHATTER { sample, volume,
+// pitch 0x1000, azimuth, rotation, rpm, MPH, 0 }, a one-shot released at once.
+static void x_chatter(float nrpm, int rot, float dt) {
+	static const int k_min[2] = { 0x4650, 0x6978 }, k_max[2] = { 0x7b0c, 0x7fff };  // MIN / MAX_VOL_BLIP
+	static const int k_duckMs[2] = { 300, 120 };  // BLIP_ENGINE_DUCK_RAMP_TIME
+	interp_update(&s_x.duck, dt);
+	if (s_x.thrOn || nrpm <= 2000.0f) {
+		s_x.chatState = 0;
+		s_x.chatTimer = 0.0f;
+	} else if (s_x.chatState == 0) {
+		s_x.chatState = 1;
+		s_x.chatTimer = x_rand(1.45f) + 0.25f;
+	} else if (s_x.chatState == 2) {
+		// PORT: SparkChatterFrequentySlope (a runtime Slope at 0x80342664) is not read: 1.
+		s_x.chatState = 1;
+		s_x.chatTimer = x_rand(1.0f) * 1.45f + 0.05f;
+	} else if ((s_x.chatTimer -= dt) < 0.0f) {
+		const int i = s_x.chatIdx;
+		const float f = nrpm >= 3000.0f ? nrpm / 9000.0f : 0.0f;
+		const int vol = (int)((k_min[i] + x_rand((float)(k_max[i] - k_min[i]))) * f);
+		s_x.chatState = 2;
+		s_x.chatLast = (s_x.chatLast + 1) % 5;
+		int32_t p[8] = { s_x.chatLast, clampi(vol, 0, 0x7fff), 0x1000, 0, clampi(rot, 0, 0x400),
+			             clampi((int)nrpm, 0, 10000), clampi((int)(s_fx.speed * 2.237f), 0, 250), 0 };
+		AemsInst one = aemsCreate(aemsClass("FX_SPARKCHATTER"), p);
+		if (one) {
+			aemsRelease(one);
+			s_x.nChat++;
+		}
+		interp_init(&s_x.duck, 0.4f, 1.0f, (float)k_duckMs[i]);
+	}
+}
+
+static void fx_stop(void) {
+	x_stop();
+	fx_release(&s_fx.shiftDis);
+	fx_release(&s_fx.shiftEng);
+	fx_release(&s_fx.shiftPlay);
+	fx_release(&s_fx.nos);
+	fx_release(&s_fx.spool);
+	fx_release(&s_fx.blow);
+	fx_release(&s_fx.skid[0]);
+	fx_release(&s_fx.skid[1]);
+	for (int k = 0; k < 4; k++)
+		if (s_fx.bank[k]) aemsUnload(s_fx.bank[k]);
+	memset(&s_fx, 0, sizeof s_fx);
+}
+
+static int spec_level(const u8* spec, int path) {
+	if (!spec)
+		return 0;
+	const u8* p = spec + path * 4;
+	return clampi((int)(p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24), 0, 3);
+}
+
+void ugengine_fx_start(const char* gameDir, const u8* cti, const u8* spec, bool drift) {
+	fx_stop();
+	if (!s_e.inst || !cti)
+		return;
+	static const char* const k_shift[3] = { "SML", "MED", "LRG" };
+	char path[256];
+	// The engine folder's shifting bank: SML at level 0, MED at 1..2, LRG at 3 (as staged).
+	const int sz = s_e.level == 0 ? 0 : s_e.level == 3 ? 2 : 1;
+	snprintf(path, sizeof path, "%s/SOUND/CAR_%d/ENG_UG_%d/SHIFTING_%s_MB.AEM", gameDir, s_e.cls, s_e.level,
+	         k_shift[sz]);
+	s_fx.bank[0] = aemsLoad(path, AUDIO_BUS_ENGINE);
+	// PORT: the queue's level -> bank index is not traced; levels 0..1 take bank 00, 2..3 01
+	// (as the engine folders' SPARKCHATTER_00 / _01 do).
+	snprintf(path, sizeof path, "%s/SOUND/NOS/NITROUS_%02d_MB.AEM", gameDir, spec_level(spec, 4) >= 2);
+	s_fx.bank[1] = aemsLoad(path, AUDIO_BUS_ENGINE);
+	// Initialize 0x8013aaf4: a turbo only when the CarPhysicsInfo's TurboTorqueCurve (+0x224, nine
+	// floats) has a value above 0; +0x1198 = its peak / 0.25.
+	u8 cpi[0x2b0];
+	static const u8 k_stock[RI_SPEC_SIZE];
+	ri_build_cpi(cti, spec ? spec : k_stock, cpi, NULL);
+	x_start(gameDir, cpi);
+	memcpy(&s_fx.idle, cpi + 0x1f0, 4);
+	memcpy(&s_fx.max, cpi + 0x1f8, 4);
+	memcpy(s_fx.turboCurve, cpi + 0x224, sizeof s_fx.turboCurve);
+	for (int k = 0; k < 9; k++)
+		if (s_fx.turboCurve[k] > s_fx.turboMax) s_fx.turboMax = s_fx.turboCurve[k];
+	const int turboLevel = spec_level(spec, 3);
+	if (s_fx.turboMax > 0.0f) {
+		// PORT: DriverInfo +0x42d's letter is the player's 0 (A).
+		snprintf(path, sizeof path, "%s/SOUND/TURBO/TURBO_%02d%c_MB.AEM", gameDir, turboLevel >= 2, 'A');
+		s_fx.bank[2] = aemsLoad(path, AUDIO_BUS_ENGINE);
+		memcpy(s_fx.turboSet, cti + 0x9c0 + turboLevel * 100, sizeof s_fx.turboSet);
+	}
+	snprintf(path, sizeof path, "%s/SOUND/SKIDS/%s%s_MB.AEM", gameDir, drift ? "SKIDS_DRIFT" : "SKID_PAV",
+	         spec_level(spec, 7) >= 2 ? "2" : "");
+	s_fx.bank[3] = aemsLoad(path, AUDIO_BUS_ENGINE);
+	s_fx.drift = drift;
+	s_fx.gear = -1;
+	s_fx.on = true;
+	s_fx.rng = 0x2545f491u;
+	// InitializeSkids 0x8013cf90 + Play__8EAXSkids 0x8013ca60: two FX_SKID instances, idle.
+	if (s_fx.bank[3])
+		for (int k = 0; k < 2; k++) {
+			int32_t p[14] = { 0 };
+			p[7] = drift;
+			p[8] = p[9] = p[10] = 0x1000;
+			s_fx.skid[k] = aemsCreate(aemsClass("FX_SKID"), p);
+		}
+	elog("fx: shift %s, nitrous %s, turbo %s (peak %.1f, level %d), skids %s%s", s_fx.bank[0] ? "ok" : "-",
+	     s_fx.bank[1] ? "ok" : "-", s_fx.bank[2] ? "ok" : "-", (double)s_fx.turboMax, turboLevel,
+	     s_fx.bank[3] ? "ok" : "-", drift ? " (drift)" : "");
+}
+
+void ugengine_fx_set(int gear, bool nitro, float speed, float yaw, const float slip[4][2]) {
+	s_fx.newGear = gear;
+	s_fx.nitro = nitro;
+	s_fx.speed = speed;
+	s_fx.yaw = yaw;
+	memcpy(s_fx.slip, slip, sizeof s_fx.slip);
+}
+
+// EAXShifting's one-shots (PlayDisengageSnd 0x8013e1f4, PlayEngageSnd 0x8013e480, Play 0x8013e648):
+// FX_SHIFTING_01 { sample, volume, pitch 0x1000, azimuth, disengage, flag }.
+static void shift_play(AemsInst* slot, int sample, int vol, int dis) {
+	fx_release(slot);
+	int32_t p[6] = { clampi(sample, 0, 2), clampi(vol, 0, 0x7fff), 0x1000, 0, dis, 0 };
+	*slot = aemsCreate(aemsClass("FX_SHIFTING_01"), p);
+}
+
+// PORT: ShiftingAttackVolSlope (a runtime Slope) and r13-0x6e88 are not read: 0.6 at 7000 (the
+// functions' gate) rising to full at the redline.
+static int shift_attack(float nrpm) {
+	const float f = (nrpm - 7000.0f) / 3000.0f;
+	return (int)(0x7fff * (0.6f + 0.4f * (f < 0 ? 0 : f > 1 ? 1 : f)));
+}
+
+static void fx_shift(float nrpm, float dt) {
+	s_fx.shiftT += dt;
+	const int g = s_fx.newGear;
+	if (s_fx.gear >= 2 && g > s_fx.gear) {
+		// BeginUpShift 0x8013e914: from 3000 up; the pending Play after settings +0x24 s.
+		if (nrpm >= 3000.0f) {
+			s_fx.shiftRpm = nrpm;
+			s_fx.shiftSample = 1;
+			s_fx.shiftAt = s_fx.shiftT + rdf(s_e.set + 0x24);
+			// UpdateGearShiftState's 1 -> 2 (the RPM drop's line, settings +0x16 ms) engages.
+			s_fx.shiftEngageAt = s_fx.shiftT + rd16(s_e.set + 0x16) * 0.001f;
+			if (nrpm >= 7000.0f)  // DAT_8027f2fc
+				shift_play(&s_fx.shiftDis, 1, shift_attack(nrpm), 1);
+		}
+	} else if (s_fx.gear >= 3 && g >= 2 && g < s_fx.gear) {
+		// BeginDownShift 0x8013e9c8: the pending Play after settings +0x38 s.
+		s_fx.shiftRpm = nrpm;
+		s_fx.shiftSample = 2;
+		s_fx.shiftAt = s_fx.shiftT + rdf(s_e.set + 0x38);
+		s_fx.shiftEngageAt = 0.0f;
+		// PORT: DownShiftRevInit runs at the state machine's 3 -> 4; here at the downshift.
+		s_x.shiftEvent = 2;
+	}
+	s_fx.gear = g;
+	if (s_fx.shiftEngageAt > 0.0f && s_fx.shiftT >= s_fx.shiftEngageAt) {
+		s_fx.shiftEngageAt = 0.0f;
+		if (s_fx.shiftRpm >= 7000.0f)  // DAT_8027f314 on +0x1c60
+			shift_play(&s_fx.shiftEng, 0, shift_attack(s_fx.shiftRpm), 0);
+		// The same step's ShiftPauseInit and the post-shift swell: settings +0x20 -> 0 over +0x1c ms.
+		s_x.shiftEvent = 1;
+		interp_init(&s_x.swell, rdf(s_e.set + 0x20), 0.0f, rd16(s_e.set + 0x1c));
+	}
+	if (s_fx.shiftSample && s_fx.shiftT > s_fx.shiftAt) {
+		// Play: settings +8 x the power table at 512 - (0.1 + 0.9 x RPM 1500..8000) x 512.
+		float f = (nrpm - 1500.0f) / 6500.0f;
+		f = f < 0 ? 0 : f > 1 ? 1 : f;
+		const int idx = clampi((int)(512.0f - (f * 0.9f + 0.1f) * 512.0f), 0, 511);
+		shift_play(&s_fx.shiftPlay, s_fx.shiftSample, (rd16(s_e.set + 8) * 0x7fff >> 15) * k_q15[idx] >> 15, 0);
+		s_fx.shiftSample = 0;
+	}
+}
+
+// UpdateNitrous 0x8013c7fc / EAXNitrous Play 0x8013c4c4, Stop 0x8013c67c, Update 0x8013c718:
+// FX_NITROUS_01 { variant, volume (settings +6), pitch 0x1000, rotation, stop }.
+static void fx_nitrous(int rot) {
+	int32_t p[5] = { 0, clampi(rd16(s_e.set + 6), 0, 0x7fff), 0x1000, rot, 0 };
+	if (!s_fx.nosOn && s_fx.nitro) {
+		fx_release(&s_fx.nos);
+		s_fx.nos = aemsCreate(aemsClass("FX_NITROUS_01"), p);
+		s_fx.nosOn = true;
+		s_fx.nosStopping = false;
+	} else if (s_fx.nosOn && !s_fx.nitro) {
+		p[4] = 1;
+		if (s_fx.nos) aemsSetMemberData(s_fx.nos, p);
+		s_fx.nosOn = false;
+		s_fx.nosStopping = true;
+	} else if (s_fx.nos) {
+		p[4] = s_fx.nosStopping;
+		aemsSetMemberData(s_fx.nos, p);
+		if (s_fx.nosStopping && aemsRefCount(s_fx.nos) < 2)
+			fx_release(&s_fx.nos);
+	}
+}
+
+// UpdateTurboFX 0x8013df58, EAXTurbo UpdateSpool 0x8013db60 / PlaySpl 0x8013d8f4 / PlayBlowoff
+// 0x8013d4c4: FX_TURBO_01 { sample, volume, pitch, azimuth, rotation, RPM }.
+static void fx_turbo(float nrpm, int rot, float dt) {
+	// UpdateCarPhysics 0x80142a84: +0x1164 = GetTurboBoost / (peak / 0.25), its drop averaged.
+	// PORT: carsim has no turbo pressure; the curve at this RPM x the throttle.
+	float x = s_fx.max > s_fx.idle ? (s_e.rpm - s_fx.idle) / (s_fx.max - s_fx.idle) * 8.0f : 0.0f;
+	x = x < 0 ? 0 : x > 8 ? 8 : x;
+	const int i = x >= 8 ? 7 : (int)x;
+	const float boost = (s_fx.turboCurve[i] + (s_fx.turboCurve[i + 1] - s_fx.turboCurve[i]) * (x - i)) * s_e.thr;
+	const float nb = boost / (s_fx.turboMax / 0.25f);
+	s_fx.drop[2] = s_fx.drop[1];
+	s_fx.drop[1] = s_fx.drop[0];
+	s_fx.drop[0] = s_fx.boost - nb;
+	s_fx.boost = nb;
+	// PORT: the Average's value as the three frames' total, on this 0..0.25 scale.
+	const float drop = s_fx.drop[0] + s_fx.drop[1] + s_fx.drop[2];
+	const float cap0 = rdf(s_fx.turboSet + 0x10);
+	// UpdateSpool (per 60 Hz frame in retail; dt-scaled here).
+	const float fr = dt * 60.0f;
+	if (s_fx.boost <= 0.01f)
+		s_fx.spoolV -= 0.5f * fr;
+	else
+		s_fx.spoolV += s_fx.boost * fr;
+	if (s_fx.spoolV < 0) s_fx.spoolV = 0;
+	if (s_fx.spoolV > cap0) s_fx.spoolV = cap0;
+	float rf = (nrpm - 1000.0f) / 100.0f;
+	rf = rf < 0 ? 0 : rf > 1 ? 1 : rf;
+	const float cap = cap0 * (rf * 0.6f + 0.4f);
+	if (s_fx.spoolV > cap) s_fx.spoolV = cap;
+	s_fx.ratio = cap0 > 0.0f ? s_fx.spoolV / cap0 : 0.0f;
+	int vol = (int)(s_fx.ratio * 32767.0f) * rd16(s_fx.turboSet) >> 15;
+	// At the cap the whine dips: the power table at 0 for 1 s, then to 307.2 over 2 s.
+	if (cap > 0.0f && s_fx.spoolV >= cap) {
+		s_fx.capT += dt;
+		const float t = s_fx.capT < 1.0f ? 0.0f : s_fx.capT > 3.0f ? 307.2f : (s_fx.capT - 1.0f) * 153.6f;
+		vol = vol * k_q15[(int)t] >> 15;
+	} else
+		s_fx.capT = 0.0f;
+	int32_t p[6] = { 0, clampi(vol, 0, 0x7fff), clampi((int)(s_fx.ratio * 1024.0f), 0, 0x2000), 0, rot,
+		             clampi((int)nrpm, 0, 10000) };
+	if (!s_fx.spool)
+		s_fx.spool = aemsCreate(aemsClass("FX_TURBO_01"), p);
+	else
+		aemsSetMemberData(s_fx.spool, p);
+	// The blow-off: armed once the load (+0x1f10) passes r13-0x6fe0 (PORT: 50, not read), fired
+	// when the boost falls by more than 0.2's share, done when its instance is.
+	if (s_fx.blow && aemsRefCount(s_fx.blow) < 2)
+		fx_release(&s_fx.blow);
+	if (s_fx.turboState == 0) {
+		if (s_e.avgThr > 50.0f) s_fx.turboState = 1;
+	} else if (s_fx.turboState == 1) {
+		if (drop > 0.2f * 0.25f) {
+			s_fx.turboState = 2;
+			int sample = 1;
+			if (s_fx.ratio > 0.75f) {  // DAT_8027f298
+				s_fx.rng = s_fx.rng * 1664525u + 1013904223u;
+				sample = 2 + (int)(s_fx.rng >> 31);
+			}
+			int32_t b[6] = { sample, clampi((int)(rd16(s_fx.turboSet + 4) * s_fx.ratio), 0, 0x7fff), 0xfff, 0,
+				             rot, clampi((int)nrpm, 0, 10000) };
+			fx_release(&s_fx.blow);
+			s_fx.blow = aemsCreate(aemsClass("FX_TURBO_01"), b);
+			s_fx.spoolV = 0.0f;  // ResetSpool
+		}
+	} else if (!s_fx.blow)
+		s_fx.turboState = 0;
+}
+
+// UpdateSkidFX 0x8013d14c / EAXSkids::Update 0x8013cc60: FX_SKID { three volumes, the forward,
+// side and back skids (0..0x400), the azimuth, the drift flag, 0x1000 x 3, |yaw| deg, MPH, 0 }.
+// PORT: EAXTires::GenerateSkidNoise 0x8014374c's tuning tables (gfMinForwardSkid ..., the yaw
+// slopes, the squeal timers) are not read; the three skids follow carsim's sliding wheels.
+static float unit(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+static void fx_skids(void) {
+	const float ayaw = __builtin_fabsf(s_fx.yaw);
+	for (int k = 0; k < 2; k++) {
+		if (!s_fx.skid[k])
+			continue;
+		const int a = k ? 2 : 0, b = k ? 3 : 1;  // FL FR | RR RL
+		const float s = __builtin_fabsf(s_fx.slip[a][0]) + __builtin_fabsf(s_fx.slip[b][0]);
+		const float l = __builtin_fabsf(s_fx.slip[a][1]) + __builtin_fabsf(s_fx.slip[b][1]);
+		const bool moving = s_fx.speed > 2.0f;
+		const int fwd = (int)(unit(s / 16.0f) * 1024.0f);
+		const int side = moving ? (int)(unit((ayaw - 0.05f) / 0.30f) * unit(l / 4.0f) * 1024.0f) : 0;
+		const int back = moving ? (int)(unit(l / 12.0f) * 1024.0f) : 0;
+		const int vol = 0x6000;  // PORT: MASTER_SKID_VOL x the r13 layer volumes, not read
+		int32_t p[14] = { vol, vol, vol, clampi(fwd, 0, 0x400), clampi(side, 0, 0x400), clampi(back, 0, 0x3ff), 0,
+			              s_fx.drift, 0x1000, 0x1000, 0x1000, clampi((int)(ayaw * 57.2957763671875f), 0, 180),
+			              clampi((int)(s_fx.speed * 2.237f), 0, 1000), 0 };
+		aemsSetMemberData(s_fx.skid[k], p);
+	}
+}
+
+static void fx_update(float nrpm, int rot, float dt) {
+	if (!s_fx.on)
+		return;
+	if (s_fx.bank[0]) fx_shift(nrpm, dt);
+	if (s_fx.bank[1]) fx_nitrous(rot);
+	if (s_fx.bank[2]) fx_turbo(nrpm, rot, dt);
+	if (s_fx.bank[3]) fx_skids();
+	if (s_e.logN % 300 == 1)
+		elog("fx: gear %d nos %d turbo %d spool %.2f, slip %d yaw %d", s_fx.gear, s_fx.nosOn, s_fx.turboState,
+		     (double)s_fx.ratio, (int)(__builtin_fabsf(s_fx.slip[2][1]) * 10),
+		     (int)(__builtin_fabsf(s_fx.yaw) * 57.3f));
+}
+
+// ---- the world's sounds: road noise, wind, collisions, the AI racers' engines --------------------
+// Banks: LoadInGameSoundBanks's IG_GLOBAL part (ROADNOISE_00_MB, WIND_00_MB, IMPACT_MB, SCRAPE_MB)
+// and, for each AI racer, its class / level's ENG / EXH (EAXAITunerCar runs the same PLAYER_CAR
+// class as the player's car with its own class and level).
+#define UG_AI_MAX  4
+#define UG_COLL_MAX 6
+#define UG_BANKS_MAX 6
+
+typedef struct {
+	int witness;
+	float start;          // the Collision's start: a new one in the same witness slot is another
+	bool seen, carHit, impactDone;
+	AemsInst impact, scrape;
+	float fade;           // SetUpCollisionEnding's scrape fade (cInterpLine 1 -> 0), 1 = none
+	int sample;
+	int32_t scrapeP[5];  // the scrape's last member data
+} UgColl;
+
+static struct {
+	bool on;
+	AemsBank* road;
+	AemsBank* wind;
+	AemsBank* impact;
+	AemsBank* scrape;
+	// The listener (the camera's eye and its bearing) and the player's car.
+	float eye[3];
+	u16 eyeYaw;
+	float pos[3], vel[3];
+	u16 heading;
+	int terrain[4];
+	bool ground[4];
+	// EAXRoadNoise (left: wheels FL / RL, right: FR / RR).
+	AemsInst roadLoop[2], roadTrans[2];
+	int loop[2], lastTerrain[2];
+	bool lastGround[2];
+	// EAXS_WindNoise.
+	AemsInst windInst;
+	// stSoundCollision / EAXCollision.
+	UgColl coll[UG_COLL_MAX];
+	int impCounter[4];    // r13-0x6f20 / -0x6f1c / -0x6f18 / -0x6f14 / -0x6f10's round robins
+	// EAXAITunerCar.
+	struct {
+		bool on;
+		int cls, level;
+		u8 set[100];
+		AemsInst inst;
+		float rpm, maxRpm, thr, avgThr, pos[3];
+		int stagger;      // +0x1f50
+	} ai[UG_AI_MAX];
+	struct {
+		int cls, level;
+		AemsBank* eng;
+		AemsBank* exh;
+	} bank[UG_BANKS_MAX];
+	int nBanks, staggerNext;
+	unsigned logN;
+} s_w;
+
+#define UG_TRAFFIC_MAX 8
+static struct {
+	AemsBank* env;
+	struct {
+		bool seen;
+		int type;
+		float pos[3], vel[3];
+		AemsInst horn, driveBy;
+		int hornId;
+		float hornStart, hornLen;  // +0x2f4, +0x2ec
+		float hornEnd;             // +0x2f8: when the last honk ended
+		float lastCheck;           // +0x30c: the last failed 30% roll
+		float lastDriveBy;         // +0x2f0
+	} car[UG_TRAFFIC_MAX];
+	float clock;                   // +0x220 (the race's time)
+	float lastHonk;                // r13-0x6fec: any traffic car's last honk
+	float pvel[3];                 // the player's velocity (Car +0x6c)
+	u32 rng;
+	int honks, driveBys;
+} s_tr;
+
+static void world_stop(void) {
+	for (int k = 0; k < 2; k++) {
+		fx_release(&s_w.roadLoop[k]);
+		fx_release(&s_w.roadTrans[k]);
+	}
+	fx_release(&s_w.windInst);
+	for (int k = 0; k < UG_COLL_MAX; k++) {
+		fx_release(&s_w.coll[k].impact);
+		fx_release(&s_w.coll[k].scrape);
+	}
+	for (int k = 0; k < UG_AI_MAX; k++)
+		fx_release(&s_w.ai[k].inst);
+	traffic_stop();
+	amb_stop();
+	if (s_w.road) aemsUnload(s_w.road);
+	if (s_w.wind) aemsUnload(s_w.wind);
+	if (s_w.impact) aemsUnload(s_w.impact);
+	if (s_w.scrape) aemsUnload(s_w.scrape);
+	for (int k = 0; k < s_w.nBanks; k++) {
+		if (s_w.bank[k].eng) aemsUnload(s_w.bank[k].eng);
+		if (s_w.bank[k].exh) aemsUnload(s_w.bank[k].exh);
+	}
+	memset(&s_w, 0, sizeof s_w);
+}
+
+void ugengine_world_start(const char* gameDir, int track, bool reverse) {
+	world_stop();
+	ugengine_fe_free();
+	char path[256];
+	// The traffic's horns and drive-bys, the lampposts and the tunnel woosh (ENV_COMMON's
+	// ENV_STATIC) and the level's sound objects (ENV_<city>, also ENV_STATIC: PORT, loaded as
+	// ENV_STATIC_LVL so the two stay apart).
+	snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/ENV_COMMON_MB.AEM", gameDir);
+	s_tr.env = aemsLoad(path, AUDIO_BUS_SFX);
+	amb_start(gameDir, track, reverse);
+	s_tr.rng = 0x1234567u;
+	snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/ROADNOISE_00_MB.AEM", gameDir);
+	s_w.road = aemsLoad(path, AUDIO_BUS_ENGINE);
+	// PORT: WIND_00 (the queue's choice between _00 and _01 is not traced).
+	snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/WIND_00_MB.AEM", gameDir);
+	s_w.wind = aemsLoad(path, AUDIO_BUS_ENGINE);
+	snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/IMPACT_MB.AEM", gameDir);
+	s_w.impact = aemsLoad(path, AUDIO_BUS_ENGINE);
+	snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/SCRAPE_MB.AEM", gameDir);
+	s_w.scrape = aemsLoad(path, AUDIO_BUS_ENGINE);
+	for (int k = 0; k < 2; k++) {
+		s_w.loop[k] = -1;
+		s_w.lastTerrain[k] = -1;
+	}
+	// Initialize__14EAXS_WindNoise 0x8014e268: one FX_WIND, silent until the first update.
+	if (s_w.wind) {
+		int32_t p[7] = { 0, 0, 0x1000, 0, 0, 0, 0 };
+		s_w.windInst = aemsCreate(aemsClass("FX_WIND"), p);
+	}
+	s_w.on = true;
+	elog("world: road %s, wind %s, impact %s, scrape %s, env %s", s_w.road ? "ok" : "-", s_w.wind ? "ok" : "-",
+	     s_w.impact ? "ok" : "-", s_w.scrape ? "ok" : "-", s_tr.env ? "ok" : "-");
+}
+
+void ugengine_world_set(const float eye[3], const float carPos[3], const float carVel[3], u16 heading,
+                        const int terrain[4], const bool ground[4]) {
+	memcpy(s_w.eye, eye, sizeof s_w.eye);
+	memcpy(s_w.pos, carPos, sizeof s_w.pos);
+	memcpy(s_w.vel, carVel, sizeof s_w.vel);
+	s_w.heading = heading;
+	// The listener faces the player's car (the chase camera's look).
+	s_w.eyeYaw = drivecam_batan(carPos[0] - eye[0], carPos[1] - eye[1]);
+	memcpy(s_w.terrain, terrain, sizeof s_w.terrain);
+	memcpy(s_w.ground, ground, sizeof s_w.ground);
+}
+
+// EAXS_3DMixer::Update3DMix's azimuth (0 ahead, clockwise) of a world point from the listener.
+static int world_azim(const float p[3]) {
+	const u16 b = drivecam_batan(p[0] - s_w.eye[0], p[1] - s_w.eye[1]);
+	return (u16)(s_w.eyeYaw - b);
+}
+// PORT: the 3D mixer's distance roll-off is not ported: full inside 8 m, down to 0 at 150 m.
+static float world_dist_gain(const float p[3]) {
+	const float dx = p[0] - s_w.eye[0], dy = p[1] - s_w.eye[1], dz = p[2] - s_w.eye[2];
+	const float d = sqrtf(dx * dx + dy * dy + dz * dz);
+	if (d <= 8.0f)
+		return 1.0f;
+	const float f = 1.0f - (d - 8.0f) / 142.0f;
+	return f <= 0.0f ? 0.0f : f * f;
+}
+static float world_dist(const float p[3]) {
+	const float dx = p[0] - s_w.pos[0], dy = p[1] - s_w.pos[1];
+	return sqrtf(dx * dx + dy * dy);
+}
+
+// Slope (a linear clamp): y0 at x0 .. y1 at x1.
+static float slope(float x, float x0, float x1, float y0, float y1) {
+	if (x <= x0) return y0;
+	if (x >= x1) return y1;
+	return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+}
+
+// ---- EAXRoadNoise (Update 0x801403f8, Play 0x80140fbc, PlayTransition 0x80140a54) ----
+// GetSndLoopIDForTerrainType.
+static int road_loop_for(int t) {
+	switch (t) {
+	case 1: case 3: return 5;
+	case 2: case 13: return 4;
+	case 7: case 25: case 26: return 7;
+	case 8: case 10: case 15: return 0;
+	case 11: case 12: return 2;
+	case 14: return 3;
+	case 16: return 1;
+	default: return -1;
+	}
+}
+// RoadNoiseVolumes 0x802c1ea0.
+static const int k_roadVol[16] = { 12000, 29500, 32000, 24000, 22500, 20000, 20000, 32500,
+	                               32767, 32767, 32767, 32767, 32767, 20000, 22500, 20000 };
+// GetRoadNoiseTransitionVol.
+static int road_trans_vol(int id) { return id <= 1 ? 0x3c8c : id <= 3 ? 26000 : 0x7fff; }
+// RoadNoiseVolumeCurve (a Graph over MPH).
+static float road_graph(float mph) {
+	static const float k_x[5] = { 0, 60, 100, 150, 175 }, k_y[5] = { 0, 28000, 32500, 24500, 18000 };
+	if (mph <= 0) return 0;
+	for (int k = 1; k < 5; k++)
+		if (mph < k_x[k])
+			return k_y[k - 1] + (k_y[k] - k_y[k - 1]) * (mph - k_x[k - 1]) / (k_x[k] - k_x[k - 1]);
+	return k_y[4];
+}
+
+static void road_update(void) {
+	const float mph = s_fx.speed * 2.237f;
+	static const int k_wheels[2][2] = { { 0, 3 }, { 1, 2 } };  // FL RL | FR RR
+	int loop[2];
+	bool ground[2];
+	int terrain[2];
+	for (int s = 0; s < 2; s++) {
+		const int a = k_wheels[s][0], b = k_wheels[s][1];
+		ground[s] = s_w.ground[a] || s_w.ground[b];
+		terrain[s] = s_w.ground[a] ? s_w.terrain[a] : s_w.terrain[b];
+		loop[s] = road_loop_for(terrain[s]);
+	}
+	// AlterOppositSide: both sides on loop 5 -> the right one plays 6.
+	if (loop[0] == 5 && loop[1] == 5)
+		loop[1] = 6;
+	for (int s = 0; s < 2; s++) {
+		const int a = k_wheels[s][0], b = k_wheels[s][1];
+		// EAXTires::GenerateRoadNoise 0x80142f9c. PORT: the slip is the side's larger sliding
+		// slip; the traction share (+0x11c0's boost) is not ported.
+		float slip = __builtin_fabsf(s_fx.slip[a][0]);
+		if (__builtin_fabsf(s_fx.slip[b][0]) > slip) slip = __builtin_fabsf(s_fx.slip[b][0]);
+		float vol = road_graph(mph) * (1.0f + (slip * 0.01f < 0.15f ? slip * 0.01f : 0.15f)) * 1.1f;
+		if (vol > 32000.0f) vol = 32000.0f;
+		float pitch = slope(mph, 0, 100, 1500, 4500) * (1.0f + (slip * 0.01f < 0.2f ? slip * 0.01f : 0.2f));
+		if (pitch > 6000.0f) pitch = 6000.0f;
+		// The side sits beside the car (the 3D mixer's wheel positions): 1 m to its side.
+		const float hc = __builtin_cosf(s_w.heading * (6.2831853f / 65536.0f));
+		const float hs = __builtin_sinf(s_w.heading * (6.2831853f / 65536.0f));
+		const float side = s ? -1.0f : 1.0f;  // left is +90 deg (counter-clockwise) of the heading
+		const float sp[3] = { s_w.pos[0] - hs * side, s_w.pos[1] + hc * side, s_w.pos[2] };
+		const int az = world_azim(sp);
+		// A terrain change on a grounded side: the OffOf transition of the old, else the OnTo of
+		// the new.
+		if (ground[s] && s_w.lastGround[s] && terrain[s] != s_w.lastTerrain[s] && s_w.lastTerrain[s] >= 0) {
+			const int old = s_w.lastTerrain[s], nw = terrain[s];
+			int id = old == 11 || old == 16 ? 1 : -1;
+			if (id < 0) {
+				if (nw == 11 || nw == 16) id = 0;
+				else if (nw == 14) {
+					s_fx.rng = s_fx.rng * 1664525u + 1013904223u;
+					id = 2 + (int)(s_fx.rng >> 31);
+				}
+			}
+			if (id >= 0 && s_w.road) {
+				const int tv = (int)slope(mph, 12, 60, 20000, 32767) * road_trans_vol(id) >> 15;
+				int32_t p[6] = { id, clampi(tv, 0, 0x7fff), clampi((int)slope(mph, 12, 60, 3600, 4400), 0, 0x1fff), az, 1, 0 };
+				fx_release(&s_w.roadTrans[s]);
+				s_w.roadTrans[s] = aemsCreate(aemsClass("FX_ROADNOISE"), p);
+			}
+		}
+		if (s_w.roadTrans[s] && aemsRefCount(s_w.roadTrans[s]) < 2)
+			fx_release(&s_w.roadTrans[s]);
+		s_w.lastTerrain[s] = terrain[s];
+		s_w.lastGround[s] = ground[s];
+		// The loop: -1 releases it; another loop is another instance.
+		if (loop[s] != s_w.loop[s]) {
+			fx_release(&s_w.roadLoop[s]);
+			s_w.loop[s] = loop[s];
+		}
+		if (loop[s] < 0 || !s_w.road)
+			continue;
+		const int lv = ground[s] ? (int)vol * k_roadVol[loop[s]] >> 15 : 0;
+		const int rumble = terrain[s] == 8 || terrain[s] == 9;
+		int32_t p[6] = { loop[s], clampi(lv, 0, 0x7fff), clampi((int)pitch, 0, 0x1fff), az, 0, rumble };
+		if (!s_w.roadLoop[s])
+			s_w.roadLoop[s] = aemsCreate(aemsClass("FX_ROADNOISE"), p);
+		else
+			aemsSetMemberData(s_w.roadLoop[s], p);
+	}
+}
+
+// ---- stSoundCollision / EAXCollision ----
+// nImpactVolumes 0x802c1ed0 by surface type.
+static const int k_impVol[8] = { 0x7fff, 20000, 22500, 20000, 0x7fff, 22500, 20000, 28500 };
+
+void ugengine_collision(int witness, float start, float impulseSum, float scrape, const float point[3],
+                        const float impulse[3], bool carHit) {
+	if (!s_w.on || (!s_w.impact && !s_w.scrape))
+		return;
+	UgColl* c = NULL;
+	for (int k = 0; k < UG_COLL_MAX; k++)
+		if (s_w.coll[k].impact || s_w.coll[k].scrape || s_w.coll[k].seen) {
+			if (s_w.coll[k].witness == witness && s_w.coll[k].start == start && s_w.coll[k].fade >= 1.0f) {
+				c = &s_w.coll[k];
+				break;
+			}
+		}
+	if (!c) {
+		// EAXCollision::CreatCollisionSample: a free slot (PORT: the oldest is not stolen).
+		for (int k = 0; k < UG_COLL_MAX && !c; k++)
+			if (!s_w.coll[k].impact && !s_w.coll[k].scrape && !s_w.coll[k].seen)
+				c = &s_w.coll[k];
+		if (!c)
+			return;
+		memset(c, 0, sizeof *c);
+		c->witness = witness;
+		c->start = start;
+		c->carHit = carHit;
+		c->fade = 1.0f;
+	}
+	c->seen = true;
+	const int az = world_azim(point);
+	const float g = world_dist_gain(point);
+	// The surface (GetSurfaceType): a hit along the car's heading is head-on.
+	const float hc = __builtin_cosf(s_w.heading * (6.2831853f / 65536.0f));
+	const float hs = __builtin_sinf(s_w.heading * (6.2831853f / 65536.0f));
+	const float jl = sqrtf(impulse[0] * impulse[0] + impulse[1] * impulse[1] + impulse[2] * impulse[2]);
+	const bool headOn = jl > 0.0f && __builtin_fabsf((impulse[0] * hc + impulse[1] * hs) / jl) > 0.7f;
+	// BeginImpact 0x80148e4c, once per Collision (ShouldBeginImpact).
+	if (!c->impactDone && s_w.impact && impulseSum > 1.5f) {  // PORT: no smaller (wall rubs spam voices)
+		c->impactDone = true;
+		int type, sample;
+		if (carHit) {  // stCarOnCarCollision: 0 -> 9..11, 1 -> 5..8
+			type = headOn ? 1 : 0;
+			if (type == 0) { s_w.impCounter[0] = (s_w.impCounter[0] + 1) % 3; sample = 9 + s_w.impCounter[0]; }
+			else { s_w.impCounter[1] = (s_w.impCounter[1] + 1) % 4; sample = 5 + s_w.impCounter[1]; }
+		} else {       // stWorldCollision: 2 -> 5..8, 4 -> 9..11
+			type = headOn ? 2 : 4;
+			if (type == 4) { s_w.impCounter[2] = (s_w.impCounter[2] + 1) % 3; sample = 9 + s_w.impCounter[2]; }
+			else { s_w.impCounter[3] = (s_w.impCounter[3] + 1) % 4; sample = 5 + s_w.impCounter[3]; }
+		}
+		// GenImpactIntensity: WallImpulseScale / CarImpulseScale over the Collision's impulse sum,
+		// x 127. PORT: the Slopes are runtime values, not read: 1.5 .. 20 here.
+		const int inten = (int)(slope(impulseSum, 1.5f, 20.0f, 0.0f, 1.0f) * 127.0f);
+		const int vol = (int)(k_impVol[type] * g);
+		int32_t p[5] = { clampi(vol, 0, 0x7fff), 0x1000, az, clampi(sample, 0, 0x32), clampi(inten, 0, 0x7f) };
+		c->sample = sample;
+		if (vol > 0)
+			c->impact = aemsCreate(aemsClass("IMPACT_WORLD"), p);
+		elog("impact: %s %s, sample %d, impulse %.1f, intensity %d, vol %d", carHit ? "car" : "world",
+		     headOn ? "head-on" : "glancing", sample, (double)impulseSum, inten, vol);
+	}
+	// BeginScrape 0x801485dc / UpdateScrapeParams: from WallScrapeScale's threshold (PORT: 2 m/s),
+	// intensity over 2 .. 20 m/s, the volume r13-0x6e78 (PORT: 0x6000, not read).
+	if (s_w.scrape && !carHit) {
+		const int inten = (int)(slope(scrape, 2.0f, 20.0f, 0.0f, 1.0f) * 127.0f);
+		int32_t p[5] = { clampi((int)(0x6000 * g), 0, 0x7fff), 0x1000, az, 0, clampi(inten, 0, 0x7f) };
+		memcpy(c->scrapeP, p, sizeof c->scrapeP);
+		if (!c->scrape && scrape >= 2.0f)
+			c->scrape = aemsCreate(aemsClass("SCRAPE_WORLD"), p);
+		else if (c->scrape)
+			aemsSetMemberData(c->scrape, p);
+	}
+}
+
+static void coll_update(float dt) {
+	for (int k = 0; k < UG_COLL_MAX; k++) {
+		UgColl* c = &s_w.coll[k];
+		if (c->impact && aemsRefCount(c->impact) < 2)
+			fx_release(&c->impact);
+		// Not reported this frame: the Collision is over. SetUpCollisionEnding fades the scrape out
+		// (PORT: 0.25 s), then EndScrape.
+		if (!c->seen && c->scrape) {
+			c->fade -= dt / 0.25f;
+			if (c->fade <= 0.0f)
+				fx_release(&c->scrape);
+			else {
+				int32_t p[5];
+				memcpy(p, c->scrapeP, sizeof p);
+				p[0] = (int)(p[0] * c->fade);
+				aemsSetMemberData(c->scrape, p);
+			}
+		}
+		c->seen = false;
+	}
+}
+
+// ---- EAXAITunerCar (Initialize 0x80137f1c, UpdateEngineVol 0x80138048, SetEngineVol 0x8013826c) ----
+static bool ai_bank(const char* gameDir, int cls, int level) {
+	if (cls == s_e.cls && level == s_e.level && (s_e.eng || s_e.exh))
+		return true;
+	for (int k = 0; k < s_w.nBanks; k++)
+		if (s_w.bank[k].cls == cls && s_w.bank[k].level == level)
+			return true;
+	if (s_w.nBanks >= UG_BANKS_MAX)
+		return false;
+	char path[256];
+	snprintf(path, sizeof path, "%s/SOUND/CAR_%d/ENG_UG_%d/C%dU%d_M0_ENG_MB.AEM", gameDir, cls, level, cls, level);
+	AemsBank* eng = aemsLoad(path, AUDIO_BUS_ENGINE);
+	snprintf(path, sizeof path, "%s/SOUND/CAR_%d/ENG_UG_%d/C%dU%d_M0_EXH_MB.AEM", gameDir, cls, level, cls, level);
+	AemsBank* exh = aemsLoad(path, AUDIO_BUS_ENGINE);
+	if (!eng && !exh)
+		return false;
+	s_w.bank[s_w.nBanks].cls = cls;
+	s_w.bank[s_w.nBanks].level = level;
+	s_w.bank[s_w.nBanks].eng = eng;
+	s_w.bank[s_w.nBanks].exh = exh;
+	s_w.nBanks++;
+	return true;
+}
+
+void ugengine_ai_start(const char* gameDir, int slot, const u8* cti, const u8* spec) {
+	if (slot < 0 || slot >= UG_AI_MAX || !cti)
+		return;
+	fx_release(&s_w.ai[slot].inst);
+	s_w.ai[slot].on = false;
+	const int type = (int)(cti[0xc50] | cti[0xc51] << 8 | cti[0xc52] << 16 | (u32)cti[0xc53] << 24);
+	const int cls = k_classMap[aems_car_index(type)];
+	const int level = spec_level(spec, 2);
+	if (!ai_bank(gameDir, cls, level)) {
+		elog("AI %d: class %d level %d -- no engine bank", slot, cls, level);
+		return;
+	}
+	s_w.ai[slot].on = true;
+	s_w.ai[slot].cls = cls;
+	s_w.ai[slot].level = level;
+	memcpy(s_w.ai[slot].set, cti + 0x9c0 + level * 100, sizeof s_w.ai[slot].set);
+	// Initialize: +0x1f50 = (r13-0x7068 + 500) % 2000, a pitch offset per car.
+	s_w.staggerNext = (s_w.staggerNext + 500) % 2000;
+	s_w.ai[slot].stagger = s_w.staggerNext;
+	s_w.ai[slot].avgThr = 0.0f;
+	elog("AI %d: car type %d, class %d level %d, pitch +%d (%d bank pair(s) of its own)", slot, type, cls, level,
+	     s_w.ai[slot].stagger, s_w.nBanks);
+}
+
+void ugengine_ai_set(int slot, float rpm, float maxRpm, float throttle, const float pos[3]) {
+	if (slot < 0 || slot >= UG_AI_MAX)
+		return;
+	s_w.ai[slot].rpm = rpm;
+	s_w.ai[slot].maxRpm = maxRpm;
+	s_w.ai[slot].thr = throttle;
+	memcpy(s_w.ai[slot].pos, pos, sizeof s_w.ai[slot].pos);
+}
+
+static void ai_update(float dt) {
+	for (int i = 0; i < UG_AI_MAX; i++) {
+		if (!s_w.ai[i].on)
+			continue;
+		// PORT: voices are few on the 3DS: an AI engine plays within 100 m of the player's car and
+		// stops past 130.
+		const float d = world_dist(s_w.ai[i].pos);
+		if (d > 130.0f) {
+			fx_release(&s_w.ai[i].inst);
+			continue;
+		}
+		if (!s_w.ai[i].inst && d > 100.0f)
+			continue;
+		const u8* set = s_w.ai[i].set;
+		const float nrpm = s_w.ai[i].maxRpm > 0.0f ? s_w.ai[i].rpm / s_w.ai[i].maxRpm * 10000.0f : 0.0f;
+		const float k = dt >= 0.1f ? 1.0f : dt / 0.1f;
+		s_w.ai[i].avgThr += (s_w.ai[i].thr * 100.0f - s_w.ai[i].avgThr) * k;
+		// RotationUpdate 0x80137fe0: the settings' fixed rotation (+0x3c).
+		const int rot = clampi(rd16(set + 0x3c), 0, 0x400);
+		// UpdateEngineVol: the layers by the power table; +0x17c8 (the 3D mixer's distance offset):
+		// PORT, the roll-off as a gain.
+		const float g = world_dist_gain(s_w.ai[i].pos);
+		const int eng = (int)((rd16(set + 10) * k_q15[(0x400 - rot) >> 1] >> 15) * g);
+		const int exh = (int)((rd16(set + 0xc) * k_q15[rot >> 1] >> 15) * g);
+		int32_t p[19] = { 0 };
+		p[1] = s_w.ai[i].cls;
+		p[2] = s_w.ai[i].level;
+		p[4] = p[5] = clampi((int)(nrpm * 0.1024f), 0, 0x400);
+		p[6] = p[7] = clampi((int)(s_w.ai[i].avgThr * 1024.0f * 0.01f), 0, 0x400);
+		p[8] = clampi(eng, 0, 0x7fff);
+		p[9] = clampi(exh, 0, 0x7fff);
+		p[16] = rot;
+		p[17] = clampi(world_azim(s_w.ai[i].pos), 0, 0x10000);
+		// (settings +0x52 + 16383) x the Doppler (+0xcc; PORT 1) - 0x3fff + the car's offset.
+		p[18] = clampi(rd16(set + 0x52) + s_w.ai[i].stagger, -0x3fff, 0x3fff);
+		if (!s_w.ai[i].inst)
+			s_w.ai[i].inst = aemsCreate(aemsClass("PLAYER_CAR"), p);
+		else
+			aemsSetMemberData(s_w.ai[i].inst, p);
+	}
+}
+
+// EAXTrafficCar (0x80139e20 Update, 0x8013a154 UpdateDriveBy): each traffic car's horn and its
+// drive-by whoosh, ENV_STATIC instances of IG_GLOBAL's ENV_COMMON_MB. PORT: the traffic cars'
+// road noise (TRAFFIC_ROADNOISE) is not ported.
+static void traffic_stop(void) {
+	for (int i = 0; i < UG_TRAFFIC_MAX; i++) {
+		fx_release(&s_tr.car[i].horn);
+		fx_release(&s_tr.car[i].driveBy);
+	}
+	if (s_tr.env) aemsUnload(s_tr.env);
+	memset(&s_tr, 0, sizeof s_tr);
+}
+
+static float tr_rand(void) {
+	s_tr.rng = s_tr.rng * 1664525u + 1013904223u;
+	return (float)(s_tr.rng >> 8) / 16777216.0f;
+}
+
+// IsLargeTrafficCarType 0x801392a8.
+static bool tr_large(int t) { return t == 0x16 || t == 0x18 || t == 0x1a || t == 0x1b || (t >= 0x1e && t <= 0x20); }
+
+static float dot2n(const float a[2], const float b[2]) {
+	const float la = sqrtf(a[0] * a[0] + a[1] * a[1]), lb = sqrtf(b[0] * b[0] + b[1] * b[1]);
+	return la > 1e-4f && lb > 1e-4f ? (a[0] * b[0] + a[1] * b[1]) / (la * lb) : 0.0f;
+}
+
+// ---- The level's sounds (#75) ------------------------------------------------------------------
+// The level sound objects (CreateLVLSoundObjects 0x8014b740: bridge warnings and fountains on the
+// city bank ENV_<city>_MB), the sound spheres (TRACKB's EventManager triggers 0x10007 through
+// Car::TriggerEvents 0x80026c04 and EAXTunerCar::ProcessSoundSphere 0x8013a9c4: lampposts,
+// pillars, intersections) and the tunnel (Refl_Update 0x80141230: the woosh and the engine's
+// reflection off the walls).
+// Speed.elf's audio tweaks (their defaults at 0x803c1818..0x803c1878; the code reads them
+// through r13).
+#define REFL_VOL 0x7fff            // r13-0x6e98
+#define TUNNEL_WOOSH_VOL 0x55f0    // r13-0x6e60
+#define BRIDGE_SOUND_VOL 0x5fb4    // r13-0x6e68 BridgeSoundVolume
+#define BRIDGE_MASTER_VOL 0x7fff   // r13-0x6e54 gfBridgeMasterVolume
+#define FOUNTAIN_SOUND_VOL 0x57e4  // r13-0x6e64 FountainSoundVolume
+#define FOUNTAIN_MASTER_VOL 0x7fff // r13-0x6e50 gfFountainMasterVolume
+#define AMB_OBJ_MAX 12
+#define AMB_SPHERE_MAX 1536
+#define EVENT_SOUND_SPHERE 0x10007u
+
+enum { AMB_BRIDGE, AMB_FOUNTAIN };
+// The bridge warnings 0x80280048 / 0x80280054, the fountains 0x80280060..0x802800c4 and track
+// 1201's 0x802800c8.
+static const float k_bridgePos[2][3] = { { 1429, -983, 50 }, { 1397, -838, 51 } };
+static const float k_fountainPos[9][3] = { { 204, 480, 47 },   { 513, 586, 52 },     { 702, 141, 52 },
+	                                       { 830, 46, 54 },    { 981, -1649, 21 },   { 1459, -229, 56 },
+	                                       { 1641, -1754, 44 }, { 1677, 754, 58 },   { 1809, -1341, 49 } };
+static const float k_fountain1201[3] = { -761.0f, -28.7f, 0.0f };
+
+typedef struct {
+	float pos[3], radius;
+	u32 type;   // bStringHash of LAMPPOST / PILLAR / INTERSECTION
+	u32 flags;  // the directions it fires in (bit = DAT_802f56dc)
+	bool inside;  // PORT: the car was inside it last update
+} AmbSphere;
+
+// EAXS_VerticalCylinder (EAXS_Lamppost / EAXS_Pillar): two slots used in turn.
+typedef struct {
+	struct {
+		AemsInst inst;
+		bool used;   // +0x208 (retail keeps the slot's instance until the slot is reused)
+		int key;     // +0x20c: the trigger that started it
+		int id, vol, pitch;
+		float pos[3];
+	} slot[2];
+	int cur;   // +0x42c
+	int side;  // +0x08
+} AmbCylinder;
+
+static struct {
+	AemsBank* city;
+	struct {
+		int type;
+		float pos[3];
+		AemsInst inst;
+	} obj[AMB_OBJ_MAX];
+	int nObj;
+	AmbSphere* sph;
+	int nSph, dir;
+	AmbCylinder lamp, pillar;
+	float sphereR;  // EAXCar +0x23c (the last sphere's)
+	// EAXS_WindNoise's intersection sweep (SetupSoundSphere 0x8014ec2c, Update 0x8014e3b8).
+	struct {
+		int mode;                                 // +0x04
+		float n[2][3];                            // +0x6c / +0x7c: the sources' own places
+		float m[2][3];                            // +0x2c / +0x3c: where they sound from
+		float st[2][3];                           // +0x8c / +0x9c: the step per update
+		float d[2];                               // +0xac / +0xb0
+		float t[2];                               // +0xb4 / +0xb8: ms
+		float el[2];                              // +0xc4 / +0xc8: ms
+		bool back[2];                             // +0xbc / +0xc0
+	} ws;
+	// The tunnel.
+	bool refl;           // +0x1988
+	AemsInst reflInst;   // +0x1ab0
+	float reflT;         // +0x1994's cInterpLine (0 to 1 over 500 ms)
+	int ratio;           // +0x1980
+	int wooshFlag;       // +0x198c: the zone's data[0]
+	AemsInst woosh;      // +0x1ab4
+	int wooshId;
+	float wooshInterp;   // +0x1a20's value
+	int nSpheres, nWoosh, nTunnel;
+} s_am;
+
+static u32 bstring_hash(const char* s) {
+	u32 h = 0xffffffffu;
+	while (*s) h = h * 33u + (u8)*s++;
+	return h;
+}
+
+// PORT: EAXS_3DMixer::Update3DMix's distance roll-off (GenerateDistanceRolloff and the sound
+// shape's curve are not ported): full inside the mix control's minimum, 0 at its maximum.
+static float amb_mix(const float p[3], float lo, float hi) {
+	const float dx = p[0] - s_w.eye[0], dy = p[1] - s_w.eye[1], dz = p[2] - s_w.eye[2];
+	const float d = sqrtf(dx * dx + dy * dy + dz * dz);
+	return d <= lo ? 1.0f : d >= hi ? 0.0f : 1.0f - (d - lo) / (hi - lo);
+}
+
+// PORT: the 3D mixer's Doppler factor (+0xc0) for a source standing still, c = 343 m/s.
+static float amb_doppler(const float p[3]) {
+	float d[3] = { p[0] - s_w.pos[0], p[1] - s_w.pos[1], p[2] - s_w.pos[2] };
+	const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+	if (l < 1e-3f)
+		return 1.0f;
+	const float vl = (s_w.vel[0] * d[0] + s_w.vel[1] * d[1] + s_w.vel[2] * d[2]) / l;
+	const float f = (343.0f + vl) / 343.0f;
+	return f < 0.5f ? 0.5f : f > 2.0f ? 2.0f : f;
+}
+
+static void amb_create(int track) {
+	s_am.nObj = 0;
+	const bool bridges = track == 1001 || track == 1104;
+	const bool fountains = track == 1001 || (track >= 1003 && track <= 1008) || (track >= 1102 && track <= 1109);
+	if (bridges)
+		for (int i = 0; i < 2; i++) {
+			s_am.obj[s_am.nObj].type = AMB_BRIDGE;
+			memcpy(s_am.obj[s_am.nObj++].pos, k_bridgePos[i], sizeof k_bridgePos[i]);
+		}
+	if (fountains)
+		for (int i = 0; i < 9; i++) {
+			s_am.obj[s_am.nObj].type = AMB_FOUNTAIN;
+			memcpy(s_am.obj[s_am.nObj++].pos, k_fountainPos[i], sizeof k_fountainPos[i]);
+		}
+	if (track == 1201) {
+		s_am.obj[s_am.nObj].type = AMB_FOUNTAIN;
+		memcpy(s_am.obj[s_am.nObj++].pos, k_fountain1201, sizeof k_fountain1201);
+	}
+	// PORT: track 1004's plane (PlaneSOB on XO_PlaneA_1b_01), the drag train (TrainSoundObject)
+	// and the trolleys (TrolleySoundObject) hang off animated world objects the port does not
+	// have; their sounds are the stream manager's (plane, train) or ENV_<city>'s 0 / 1 (trolley).
+}
+
+// LoaderEventManager 0x8019d7e0's trigger records (0x36003, 0x20 bytes each): the sound spheres.
+static void amb_load_spheres(const u8* d, u32 len) {
+	s_am.nSph = 0;
+	for (u32 off = 0; d && off + 8 <= len;) {
+		const u32 id = rd32(d + off), n = rd32(d + off + 4);
+		if (n > len - off - 8)
+			break;
+		if (id == 0x80036000u) {
+			for (u32 o = off + 8; o + 8 <= off + 8 + n;) {
+				const u32 cid = rd32(d + o), cn = rd32(d + o + 4);
+				if (cn > off + 8 + n - o - 8)
+					break;
+				if (cid == 0x36003u) {
+					const u32 a = (o + 8 + 15) & ~15u;  // 16-aligned in the file
+					const u32 cnt = a <= o + 8 + cn ? (o + 8 + cn - a) / 32 : 0;
+					if (!s_am.sph)
+						s_am.sph = (AmbSphere*)malloc(sizeof(AmbSphere) * AMB_SPHERE_MAX);
+					for (u32 k = 0; k < cnt && s_am.sph && s_am.nSph < AMB_SPHERE_MAX; k++) {
+						const u8* r = d + a + 32 * k;
+						if (rd32(r + 4) != EVENT_SOUND_SPHERE)
+							continue;
+						AmbSphere* s = &s_am.sph[s_am.nSph++];
+						s->type = rd32(r + 8);
+						s->flags = rd32(r + 12);
+						s->pos[0] = rdf(r + 16);
+						s->pos[1] = rdf(r + 20);
+						s->pos[2] = rdf(r + 24);
+						s->radius = rdf(r + 28);
+						s->inside = false;
+					}
+				}
+				o += 8 + cn;
+			}
+		}
+		off += 8 + n;
+	}
+}
+
+static void cyl_release(AmbCylinder* c) {
+	for (int k = 0; k < 2; k++)
+		fx_release(&c->slot[k].inst);
+	memset(c, 0, sizeof *c);
+}
+
+// SetupSoundSphere__13EAXS_Lamppost 0x8014d6c4 / __11EAXS_Pillar 0x8014dc80.
+static void cyl_setup(AmbCylinder* c, bool pillar, int key, const float pos[3], float speed) {
+	for (int k = 0; k < 2; k++)
+		if (c->slot[k].used && c->slot[k].key == key)
+			return;
+	const int s = c->cur;
+	c->cur = (c->cur + 1) & 1;
+	fx_release(&c->slot[s].inst);
+	c->slot[s].used = false;
+	c->slot[s].key = key;
+	memcpy(c->slot[s].pos, pos, sizeof c->slot[s].pos);
+	// bRandom(1000) % 5 (the switch keeps every value); the pillar's own sample is 8.
+	const int id = pillar ? 8 : (int)(tr_rand() * 1000.0f) % 5;
+	const int az = clampi(world_azim(pos), 0, 0xffff);
+	int side = az > 0x7fff ? 0xffff - az : az;
+	c->side = (0x3fff - (side & 0x3fff)) * 2;
+	float sp = speed > 40.0f ? 40.0f : speed;
+	sp = sp < 18.0f ? 18.0f : sp;
+	float f = sp / 50.0f;
+	// The pillar's threshold is 1.5 (0x80280170), so its pitch is always 0: a voice at rate 0 is
+	// silent and never ends, so it is not made at all here.
+	if (f < (pillar ? 1.5f : 0.125f))
+		f = 0.0f;
+	const int pitch = (int)(f * 4096.0f);
+	// PORT: the sound shape's curve (GetCurveOutput 0x80144cc4, table 0) as a straight line.
+	const float x = 1.0f - (sp - 18.0f) / 22.0f;
+	const int mixVol = (int)(amb_mix(pos, 20.0f, 100.0f) * 32767.0f);  // st3DMCTL_Lamppost 20..100 m
+	const int vol = ((int)(x * 32767.0f) * c->side >> 15) * mixVol >> 15;
+	c->slot[s].vol = vol;
+	c->slot[s].pitch = pitch;
+	c->slot[s].id = id;
+	if ((pillar ? (vol * c->side) >> 15 : vol) == 0 || (pillar && pitch == 0))
+		return;
+	int32_t p[5] = { id, pillar ? 0 : clampi(vol, 0, 0x7fff), clampi(pitch, 0, 0x1fa0), az, 0 };
+	c->slot[s].inst = aemsCreate(aemsClass("ENV_STATIC"), p);
+	c->slot[s].used = c->slot[s].inst != NULL;
+	s_am.nSpheres++;
+}
+
+// EAXS_VerticalCylinder::Update 0x8014d398 / UpdateCSISParams 0x8014d434.
+static void cyl_update(AmbCylinder* c) {
+	for (int k = 0; k < 2; k++) {
+		AemsInst* in = &c->slot[k].inst;
+		if (!*in)
+			continue;
+		if (aemsRefCount(*in) < 2) {
+			fx_release(in);  // the one-shot is done (the slot stays used)
+			continue;
+		}
+		const int vol = ((c->slot[k].vol * 0x3fff) >> 15) * c->side >> 15;
+		int32_t p[5] = { c->slot[k].id, clampi(vol, 0, 0x7fff), clampi(c->slot[k].pitch, 0, 0x1fa0),
+			             clampi(world_azim(c->slot[k].pos), 0, 0xffff), 0 };
+		aemsSetMemberData(*in, p);
+	}
+}
+
+// SetupSoundSphere__14EAXS_WindNoise 0x8014ec2c: an intersection pulls the wind's two sources out
+// to its sides. PORT: the route point's direction as the car's heading.
+static void wind_sphere(const float centre[3], float speed) {
+	if (s_am.ws.mode == 1 || speed < 18.8f)
+		return;
+	float T = speed > 70.0f ? 70.0f : speed;
+	T = T < 2.0f ? 2.0f : T;
+	s_am.ws.mode = 1;
+	const int a = s_w.heading;
+	int u7 = a + 0x3fff;
+	if (u7 > 0xffff) u7 = a + 0x4001;
+	int u4 = a - 0x3fff;
+	if (u4 < 0) u4 = a - 0x4001;
+	const float R = s_am.sphereR;
+	float tgt[2][3];
+	const int ang[2] = { u7 & 0xffff, u4 & 0xffff };
+	for (int k = 0; k < 2; k++) {
+		const float r = ang[k] * (2.0f * (float)M_PI / 65536.0f);
+		tgt[k][0] = R * cosf(r) + centre[0];
+		tgt[k][1] = R * sinf(r) + centre[1];
+		tgt[k][2] = centre[2];
+		memcpy(s_am.ws.m[k], s_am.ws.n[k], sizeof s_am.ws.m[k]);
+		float l = 0;
+		for (int j = 0; j < 3; j++) {
+			s_am.ws.st[k][j] = tgt[k][j] - s_am.ws.m[k][j];
+			l += s_am.ws.st[k][j] * s_am.ws.st[k][j];
+		}
+		s_am.ws.d[k] = sqrtf(l) + 1.0f;
+	}
+	// Retail crosses the two: source 0's time from source 1's distance and back.
+	s_am.ws.t[0] = s_am.ws.d[1] / T * 1000.0f;
+	s_am.ws.t[1] = s_am.ws.d[0] / T * 1000.0f;
+	for (int k = 0; k < 2; k++) {
+		const float inv = s_am.ws.t[k] > 1e-3f ? 1.0f / s_am.ws.t[k] : 0.0f;
+		for (int j = 0; j < 3; j++) s_am.ws.st[k][j] *= inv;
+		s_am.ws.el[k] = 0.0f;
+		s_am.ws.back[k] = false;
+	}
+}
+
+// EAXS_WindNoise::Update's sphere part: each source glides by its step per update; once its time
+// is up it heads back to its own place, and when both are back the sweep ends.
+static void wind_sweep(float dtMs) {
+	if (s_am.ws.mode != 1)
+		return;
+	for (int k = 0; k < 2; k++) {
+		if (s_am.ws.el[k] > s_am.ws.t[k]) {
+			if (!s_am.ws.back[k]) {
+				float l = 0;
+				for (int j = 0; j < 3; j++) {
+					s_am.ws.st[k][j] = s_am.ws.n[k][j] - s_am.ws.m[k][j];
+					l += s_am.ws.st[k][j] * s_am.ws.st[k][j];
+				}
+				l = sqrtf(l);
+				s_am.ws.t[k] *= s_am.ws.d[k] > 1e-3f ? l / s_am.ws.d[k] : 0.0f;
+				const float inv = s_am.ws.t[k] > 1e-3f ? 1.0f / s_am.ws.t[k] : 0.0f;
+				for (int j = 0; j < 3; j++) s_am.ws.st[k][j] *= inv;
+				s_am.ws.d[k] = l;
+				s_am.ws.back[k] = true;
+				s_am.ws.el[k] = 0.0f;
+			} else if (s_am.ws.back[k ^ 1])
+				s_am.ws.mode = 0;
+		}
+		for (int j = 0; j < 3; j++) s_am.ws.m[k][j] += s_am.ws.st[k][j];
+	}
+	for (int k = 0; k < 2; k++) s_am.ws.el[k] += dtMs;
+}
+
+// Car::TriggerEvents 0x80026c04 (the player's car): the triggers around pos + vel x 0.15
+// (emTriggerEvents 0x8019e060, a linear search here instead of the AABB tree), each sound
+// sphere to EAXTunerCar::ProcessSoundSphere.
+static void sphere_update(void) {
+	if (!s_am.nSph)
+		return;
+	const float q[3] = { s_w.pos[0] + s_w.vel[0] * 0.15f, s_w.pos[1] + s_w.vel[1] * 0.15f,
+		                 s_w.pos[2] + s_w.vel[2] * 0.15f };
+	static u32 hLamp, hPillar, hInter;
+	if (!hLamp) {
+		hLamp = bstring_hash("LAMPPOST");
+		hPillar = bstring_hash("PILLAR");
+		hInter = bstring_hash("INTERSECTION");
+	}
+	const float speed = s_fx.speed;
+	for (int i = 0; i < s_am.nSph; i++) {
+		AmbSphere* s = &s_am.sph[i];
+		const float dx = fabsf(q[0] - s->pos[0]), dy = fabsf(q[1] - s->pos[1]), dz = fabsf(q[2] - s->pos[2]);
+		const bool in = dx * dx + dy * dy + dz * dz < s->radius * s->radius && ((s->flags >> (s_am.dir & 0x3f)) & 1);
+		// PORT: a sphere fires as the car enters it. Retail's trigger fires every update inside it,
+		// and with several lampposts overlapping the two slots evict each other and restart each
+		// frame; the slots' own check (same sphere) is what retail relies on.
+		const bool enter = in && !s->inside;
+		s->inside = in;
+		if (!enter)
+			continue;
+		s_am.sphereR = 14.01f;  // DAT_8027f134
+		if (s->type == hInter) {
+			if (s->radius > 13.99f)
+				wind_sphere(s->pos, speed);
+		} else if (s->type == hLamp)
+			cyl_setup(&s_am.lamp, false, i, s->pos, speed);
+		else if (s->type == hPillar)
+			cyl_setup(&s_am.pillar, true, i, s->pos, speed);
+	}
+	cyl_update(&s_am.lamp);
+	cyl_update(&s_am.pillar);
+}
+
+// UpdateSoundObjects 0x8014b628: each object's Update (SoundObject::Update 0x8014be5c: 3D mix,
+// play when audible, end when not, then its member data).
+static void amb_objects_update(void) {
+	for (int i = 0; i < s_am.nObj; i++) {
+		const bool bridge = s_am.obj[i].type == AMB_BRIDGE;
+		// st3DMCTL_BridgeWarningySndObj 25..220 m, st3DMCTL_FountainSndObj 20..125 m.
+		const float mix = bridge ? amb_mix(s_am.obj[i].pos, 25.0f, 220.0f) : amb_mix(s_am.obj[i].pos, 20.0f, 125.0f);
+		const int mv = (int)(mix * 32767.0f);
+		AemsInst* in = &s_am.obj[i].inst;
+		if (mv < 1) {
+			fx_release(in);  // EndSnd
+			continue;
+		}
+		if (!*in && s_am.city) {
+			// PlaySnd: bridge 2, fountain 3, looping.
+			int32_t p[5] = { bridge ? 2 : 3, 0, 0, 0, 1 };
+			*in = aemsCreate(aemsClass("ENV_STATIC_LVL"), p);
+		}
+		if (!*in)
+			continue;
+		int32_t p[5];
+		p[0] = bridge ? 2 : 3;
+		p[3] = clampi(world_azim(s_am.obj[i].pos), 0, 0xffff);
+		if (bridge) {
+			p[2] = clampi((int)(amb_doppler(s_am.obj[i].pos) * 4097.0f), 0, 0x1fa0);
+			p[1] = clampi((mv * BRIDGE_SOUND_VOL >> 15) * BRIDGE_MASTER_VOL >> 15, 0, 0x7fff);
+		} else {
+			p[2] = 0x1001;
+			p[1] = clampi((mv * FOUNTAIN_SOUND_VOL >> 15) * FOUNTAIN_MASTER_VOL >> 15, 0, 0x7fff);
+		}
+		p[4] = 1;
+		aemsSetMemberData(*in, p);
+	}
+}
+
+// ---- The tunnel (EAXTunerCar) ----
+// ShouldPlayTunnelWoosh 0x80141db0: over 45 mph, heading within 0.8 of the route's way and the
+// zone's woosh flag. PORT: the route point's direction as the car's velocity.
+static bool tunnel_should_woosh(void) {
+	if (s_fx.speed * 2.237f < 45.0f)
+		return false;
+	const float ang = s_w.heading * (2.0f * (float)M_PI / 65536.0f);
+	const float fwd[2] = { cosf(ang), sinf(ang) };
+	if (dot2n(fwd, s_w.vel) < 0.8f)
+		return false;
+	return s_am.wooshFlag == 1;
+}
+
+static void tunnel_woosh(int id, int vol) {
+	fx_release(&s_am.woosh);  // DestroyTunnelWoosh
+	s_am.wooshInterp = 1.0f;
+	s_am.wooshId = id;
+	int32_t p[5] = { id, clampi(vol, 0, 0x7fff), 0x1000, 0, 0 };
+	s_am.woosh = aemsCreate(aemsClass("ENV_STATIC"), p);
+	s_am.nWoosh++;
+}
+
+static void refl_destroy(void) {
+	fx_release(&s_am.reflInst);
+	s_am.refl = false;
+}
+
+// Refl_Update 0x80141230, after the engine's own member data `eng` (SetEngineVol's).
+static void tunnel_update(const int32_t eng[19], float nrpm, float dt) {
+	if (!s_w.on || !s_tr.env)
+		return;
+	const TrackPathZone* z = NULL;
+	bool found = false;
+	for (;;) {
+		z = tp_find_zone(s_w.pos, 0x20, z);  // TUNNEL
+		if (!z)
+			break;
+		if (z->resetBelowZ != 0.0f && z->resetBelowZ < s_w.pos[2])
+			continue;  // a tunnel under the road the car is on
+		found = true;
+		break;
+	}
+	if (found) {
+		if (!s_am.refl) {
+			s_am.wooshFlag = z->data[0];
+			if (tunnel_should_woosh())
+				tunnel_woosh(0xb, TUNNEL_WOOSH_VOL);  // PlayTunnelEntranceSnd
+			// InitializeReflection 0x80141830 / Create_Reflection 0x801415dc: another PLAYER_CAR,
+			// fading in over 500 ms. PORT: SetMixType(4) (the mixer's tunnel mix) is not ported.
+			s_am.refl = true;
+			s_am.reflT = 0.0f;
+			int32_t p[19] = { 0 };
+			p[1] = clampi(s_e.cls, 0, 7);
+			p[2] = clampi(s_e.level, 0, 4);
+			s_am.reflInst = aemsCreate(aemsClass("PLAYER_CAR"), p);
+			s_am.nTunnel++;
+		}
+		// The walls to the camera's right and left: the reflection comes from the nearer.
+		const float a = sinf(s_w.eyeYaw * (2.0f * (float)M_PI / 65536.0f));
+		const float b = cosf(s_w.eyeYaw * (2.0f * (float)M_PI / 65536.0f));
+		const float f[2] = { b, a };  // the camera's forward
+		const float d1v[2] = { f[1], -f[0] }, d2v[2] = { -f[1], f[0] };
+		float o1[2], o2[2];
+		const bool h1 = tp_zone_get_intercept(z, o1, s_w.pos, d1v);
+		const bool h2 = tp_zone_get_intercept(z, o2, s_w.pos, d2v);
+		if (h1 && h2) {
+			const float d1 = sqrtf((s_w.pos[0] - o1[0]) * (s_w.pos[0] - o1[0]) + (s_w.pos[1] - o1[1]) * (s_w.pos[1] - o1[1]));
+			const float d2 = sqrtf((s_w.pos[0] - o2[0]) * (s_w.pos[0] - o2[0]) + (s_w.pos[1] - o2[1]) * (s_w.pos[1] - o2[1]));
+			if (d1 + d2 > 1e-4f)
+				s_am.ratio = (int)(d2 / (d1 + d2) * 1024.0f);
+		}
+	} else if (s_am.refl) {
+		if (s_am.wooshFlag == 1 && tunnel_should_woosh()) {
+			// PlayTunnelExitSnd: x REFL_VELOCITY_ROLLOFF (0.15 at 30 mph .. 1 at 170 mph).
+			const float r = slope(s_fx.speed * 2.237f, 30.0f, 170.0f, 0.15f, 1.0f);
+			tunnel_woosh(0xc, (int)(TUNNEL_WOOSH_VOL * r));
+		}
+		refl_destroy();  // DestroyReflection 0x8014179c
+	}
+	// UpdateTunnelWoosh 0x80141ba8: EndTunnelWoosh restarts its 150 ms fade every update the
+	// woosh should not play, so it only dips by one update's step; it ends with its sample.
+	if (s_am.woosh) {
+		if (!tunnel_should_woosh())
+			s_am.wooshInterp = 1.0f - (dt >= 0.15f ? 1.0f : dt / 0.15f);
+		if (aemsRefCount(s_am.woosh) < 2)
+			fx_release(&s_am.woosh);  // DestroyTunnelWoosh: the sample is done
+		else {
+			int32_t p[5] = { s_am.wooshId, clampi((int)(TUNNEL_WOOSH_VOL * s_am.wooshInterp), 0, 0x7fff), 0x1000,
+				             0, 0 };
+			aemsSetMemberData(s_am.woosh, p);
+		}
+	}
+	// Refl_UpdateParams 0x80141edc. PORT: the chase view's exhaust volume (+0x21c; +0x218 in mix
+	// mode 2), the pitch's +0x1158 term as 0.
+	if (s_am.refl && s_am.reflInst) {
+		s_am.reflT += dt / 0.5f;
+		if (s_am.reflT > 1.0f) s_am.reflT = 1.0f;
+		int32_t p[19] = { 0 };
+		p[1] = clampi(s_e.cls, 0, 7);
+		p[2] = clampi(s_e.level, 0, 4);
+		p[9] = clampi((int)((REFL_VOL * eng[9] >> 15) * s_am.reflT), 0, 0x7fff);
+		p[5] = clampi((int)(nrpm * 0.1024f), 0, 0x400);
+		p[7] = 0x400;
+		p[16] = clampi(eng[16], 0, 0x400);
+		p[17] = clampi(0xbfff - (int)(s_am.ratio * (1.0f / 1024.0f) * 32767.0f), 0, 0x10000);
+		p[18] = clampi(rd16(s_e.set + 0x52) - 300, -0x3fff, 0x3fff);
+		aemsSetMemberData(s_am.reflInst, p);
+	}
+}
+
+static void amb_start(const char* gameDir, int track, bool reverse) {
+	char path[256];
+	snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/ENV_CHINA01_MB.AEM", gameDir);
+	s_am.city = aemsLoadAs(path, AUDIO_BUS_SFX, "ENV_STATIC_LVL");
+	amb_create(track);
+	u32 len = 0;
+	const u8* tb = trackworld_trackb(&len);
+	amb_load_spheres(tb, len);
+	s_am.dir = reverse ? 1 : 0;
+	elog("world: city %s; track %d: %d sound object(s), %d sound sphere(s)", s_am.city ? "ok" : "-", track, s_am.nObj,
+	     s_am.nSph);
+}
+
+static void amb_stop(void) {
+	for (int i = 0; i < AMB_OBJ_MAX; i++)
+		fx_release(&s_am.obj[i].inst);
+	cyl_release(&s_am.lamp);
+	cyl_release(&s_am.pillar);
+	fx_release(&s_am.woosh);
+	fx_release(&s_am.reflInst);
+	if (s_am.city) aemsUnload(s_am.city);
+	free(s_am.sph);
+	memset(&s_am, 0, sizeof s_am);
+}
+
+// ---- EAXS_WindNoise (Update 0x8014e3b8, UpdateCSISParams 0x8014ea10) ----
+// Two sources (1 - ratio) x 65 m from the car, 0x500 + ratio x 19200 either side of its heading;
+// an intersection's sound sphere sweeps them out to its sides (wind_sphere / wind_sweep).
+static void wind_update(float dt) {
+	if (!s_w.windInst)
+		return;
+	float sp = s_fx.speed;
+	sp = sp < 2.0f ? 2.0f : sp > 57.95f ? 57.95f : sp;
+	const float ratio = sp / 58.0f;
+	float off = (1.0f - ratio) * 65.0f;
+	if (off < s_am.sphereR)
+		off = s_am.sphereR * 1.01f;
+	const float ang = (0x500 + ratio * 19200.0f) * (2.0f * (float)M_PI / 65536.0f);
+	const float h = s_w.heading * (2.0f * (float)M_PI / 65536.0f);
+	const float fx = cosf(h), fy = sinf(h);
+	for (int k = 0; k < 2; k++) {
+		const float a = k ? -ang : ang;
+		s_am.ws.n[k][0] = s_w.pos[0] + off * (cosf(a) * fx - sinf(a) * fy);
+		s_am.ws.n[k][1] = s_w.pos[1] + off * (sinf(a) * fx + cosf(a) * fy);
+		s_am.ws.n[k][2] = s_w.pos[2];
+	}
+	wind_sweep(dt * 1000.0f);
+	int vol[2], az[2];
+	for (int k = 0; k < 2; k++) {
+		const float* src = s_am.ws.mode == 1 ? s_am.ws.m[k] : s_am.ws.n[k];
+		// PORT: the 3D mixer's volume and r13-0x6e48 are 1; 11000 / 32767 (the in-car flags clear);
+		// the roll-off as 1 / (1 + d / 20).
+		vol[k] = clampi((int)(ratio * 11000.0f / (1.0f + world_dist(src) / 20.0f)), 0, 0x7fff);
+		az[k] = clampi(world_azim(src), 0, 0xffff);
+	}
+	int32_t p[7] = { 0, vol[0], 0x1000, az[0], vol[1], az[1], clampi((int)(ratio * 1040.0f), 0, 0x410) };
+	aemsSetMemberData(s_w.windInst, p);
+}
+
+// IsPlayerCarInRange 0x801394dc: within 30 m, ahead of the traffic car (inside 40 degrees of its
+// travel; 115 in the bumper / hood view, not ported) and not driving the same way (inside 20).
+static bool tr_in_range(int i) {
+	const float* p = s_tr.car[i].pos;
+	const float to[2] = { s_w.pos[0] - p[0], s_w.pos[1] - p[1] };
+	const float dz = s_w.pos[2] - p[2];
+	if (to[0] * to[0] + to[1] * to[1] + dz * dz > 30.0f * 30.0f)
+		return false;
+	const float* tv = s_tr.car[i].vel;
+	if (dot2n(to, tv) < cosf(40.0f * (float)M_PI / 180.0f))
+		return false;
+	const float ang = s_w.heading * (2.0f * (float)M_PI / 65536.0f);
+	const float fwd[2] = { cosf(ang), sinf(ang) };
+	return dot2n(fwd, tv) <= cosf(20.0f * (float)M_PI / 180.0f);
+}
+
+// GetPlayerSpeedRelativeToUs 0x8013a054: |the player's velocity - ours| in x, y.
+static float tr_rel_speed(int i) {
+	const float dx = s_w.vel[0] - s_tr.car[i].vel[0], dy = s_w.vel[1] - s_tr.car[i].vel[1];
+	return sqrtf(dx * dx + dy * dy);
+}
+
+// PORT: the 3D mixer's Doppler factor (+0xcc) from the listener's (the player's car) and the
+// source's velocities along the line between them, c = 343 m/s.
+static float tr_doppler(int i) {
+	const float* p = s_tr.car[i].pos;
+	float d[3] = { p[0] - s_w.pos[0], p[1] - s_w.pos[1], p[2] - s_w.pos[2] };
+	const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+	if (l < 1e-3f)
+		return 1.0f;
+	float vl = 0, vs = 0;
+	for (int k = 0; k < 3; k++) {
+		vl += s_w.vel[k] * d[k] / l;          // the listener towards the source
+		vs += s_tr.car[i].vel[k] * -d[k] / l;   // the source towards the listener
+	}
+	const float f = (343.0f + vl) / (343.0f - (vs > 300.0f ? 300.0f : vs));
+	return f < 0.5f ? 0.5f : f > 2.0f ? 2.0f : f;
+}
+
+// CSIS_UpdateHOnk 0x80139c84: azimuth, the Doppler pitch, the volume through the mixer.
+// r13-0x6e84 is TRAFFIC_HORN_VOLUME (0x6590; +0x2d0 as 1). PORT: the 3D mixer's distance adjust as
+// world_dist_gain.
+static void tr_horn_params(int i, int32_t p[5]) {
+	p[1] = clampi((int)(0x6590 * world_dist_gain(s_tr.car[i].pos)), 0, 0x7fff);
+	p[2] = clampi((int)(tr_doppler(i) * 4096.0f), 0, 0x1fa0);
+	p[3] = clampi(world_azim(s_tr.car[i].pos), 0, 0xffff);
+	p[4] = 0;
+}
+
+static void traffic_update(float dt) {
+	s_tr.clock += dt;
+	if (!s_tr.env)
+		return;
+	for (int i = 0; i < UG_TRAFFIC_MAX; i++) {
+		if (!s_tr.car[i].seen) {
+			fx_release(&s_tr.car[i].horn);
+			fx_release(&s_tr.car[i].driveBy);
+			continue;
+		}
+		s_tr.car[i].seen = false;
+		const float now = s_tr.clock;
+		// UpdateDriveBy: within 5 m, more than 25 m/s apart and 3 s since the last.
+		const float rel = tr_rel_speed(i);
+		if (!s_tr.car[i].driveBy) {
+			const float* p = s_tr.car[i].pos;
+			const float dx = s_w.pos[0] - p[0], dy = s_w.pos[1] - p[1];
+			if (dx * dx + dy * dy < 25.0f && rel > 25.0f && now > s_tr.car[i].lastDriveBy + 3.0f) {
+				float f = (rel - 25.0f) / 75.0f;
+				f = f < 0 ? 0 : f > 1 ? 1 : f;
+				// TRAFFIC_MIN_WOOSH_VOLUME (r13-0x6e7c, 0x3a98) to TRAFFIC_MAX_WOOSH_VOLUME (-0x6e80, 0x6784).
+				int32_t q[5];
+				q[0] = (int)(tr_rand() * 3.0f);
+				if (q[0] > 2) q[0] = 2;
+				q[1] = clampi((int)(0x3a98 + f * (0x6784 - 0x3a98)), 0, 0x7fff);
+				q[2] = clampi((int)(f * 1100.0f) + 0xd48, 0, 0x1fa0);
+				q[3] = clampi(world_azim(p), 0, 0xffff);
+				q[4] = 0;
+				s_tr.car[i].driveBy = aemsCreate(aemsClass("ENV_STATIC"), q);
+				s_tr.car[i].lastDriveBy = now;
+				s_tr.driveBys++;
+			}
+		} else if (rel <= 25.0f || aemsRefCount(s_tr.car[i].driveBy) < 2)
+			fx_release(&s_tr.car[i].driveBy);
+		// Update: the horn.
+		if (!s_tr.car[i].horn) {
+			if (now > s_tr.car[i].hornEnd + 3.0f && now > s_tr.car[i].lastCheck + 3.0f &&
+			    sqrtf(s_w.vel[0] * s_w.vel[0] + s_w.vel[1] * s_w.vel[1] + s_w.vel[2] * s_w.vel[2]) > 25.0f &&
+			    tr_in_range(i)) {
+				if (tr_rand() < 0.3f || now > s_tr.lastHonk + 5.0f) {
+					// CSIS_BeginHonk: horn 5 / 6, a large car's 7.
+					int32_t q[5];
+					tr_horn_params(i, q);
+					q[0] = tr_large(s_tr.car[i].type) ? 7 : 5 + (tr_rand() < 0.5f ? 0 : 1);
+					s_tr.car[i].hornId = q[0];
+					s_tr.car[i].horn = aemsCreate(aemsClass("ENV_STATIC"), q);
+					s_tr.car[i].hornStart = s_tr.lastHonk = now;
+					s_tr.car[i].hornLen = 1.2f + tr_rand() * 2.8f;
+					s_tr.honks++;
+				} else
+					s_tr.car[i].lastCheck = now;
+			}
+		} else if (now < s_tr.car[i].hornStart + s_tr.car[i].hornLen) {
+			int32_t q[5];
+			tr_horn_params(i, q);
+			q[0] = s_tr.car[i].hornId;
+			aemsSetMemberData(s_tr.car[i].horn, q);
+		} else {
+			// EndCarHonk / CSIS_EndHonk.
+			fx_release(&s_tr.car[i].horn);
+			s_tr.car[i].hornEnd = now;
+		}
+	}
+}
+
+void ugengine_traffic_set(int slot, int carType, const float pos[3], const float vel[3]) {
+	if (slot < 0 || slot >= UG_TRAFFIC_MAX)
+		return;
+	s_tr.car[slot].seen = true;
+	s_tr.car[slot].type = carType;
+	memcpy(s_tr.car[slot].pos, pos, sizeof s_tr.car[slot].pos);
+	memcpy(s_tr.car[slot].vel, vel, sizeof s_tr.car[slot].vel);
+}
+
+static void world_update(float dt) {
+	if (!s_w.on)
+		return;
+	if (s_w.road) road_update();
+	if (s_tr.env)
+		sphere_update();
+	wind_update(dt);
+	amb_objects_update();
+	coll_update(dt);
+	ai_update(dt);
+	traffic_update(dt);
+	if (++s_w.logN % 300 == 1) {
+		int ai = 0, coll = 0;
+		for (int i = 0; i < UG_AI_MAX; i++) ai += s_w.ai[i].inst != NULL;
+		for (int i = 0; i < UG_COLL_MAX; i++) coll += s_w.coll[i].impact || s_w.coll[i].scrape;
+		elog("world: road loops %d/%d (terrain %d/%d), wind %s, AI engines %d, collisions %d, traffic honks %d "
+		     "drive-bys %d", s_w.loop[0], s_w.loop[1], s_w.lastTerrain[0], s_w.lastTerrain[1],
+		     s_w.windInst ? "on" : "-", ai, coll, s_tr.honks, s_tr.driveBys);
+		int objs = 0;
+		for (int i = 0; i < s_am.nObj; i++) objs += s_am.obj[i].inst != NULL;
+		elog("world: sound objects %d/%d, sphere sounds %d, wind sweep %d, tunnel %s (entered %d, wooshes %d, "
+		     "flag %d, ratio %d)", objs, s_am.nObj, s_am.nSpheres, s_am.ws.mode, s_am.refl ? "in" : "out",
+		     s_am.nTunnel, s_am.nWoosh, s_am.wooshFlag, s_am.ratio);
+	}
+}
+
+
+void ugengine_update(float dt) {
+	if (s_e.inst) {
+		// UpdateCarPhysics 0x80142a84 / UpdateRPM: rpm / max x 10000 (state 0: no shift curve).
+		const float nrpm = s_e.maxRpm > 0.0f ? s_e.rpm / s_e.maxRpm * 10000.0f : 0.0f;
+		// UpdateTorque: state 0 averages the throttle (x 100) into +0x1f10. PORT: Average's
+		// window as a ~0.1 s smoothing.
+		const float k = dt >= 0.1f ? 1.0f : dt / 0.1f;
+		s_e.avgThr += (s_e.thr * 100.0f - s_e.avgThr) * k;
+		// RotationUpdate 0x80142734: the angle folded to 0..0x7fff, >> 5. UpdatePov 0x80142a2c sets
+		// +0x288 for the drive camera (mover type 1 / 0x11) and +0x284 from the Camera's +0x24
+		// (PORT: taken as the POV type): the bumper's is settings +0x3e, the others' + settings +0x3c.
+		int rot = s_e.rel;
+		if (rot > 0x7fff) rot = 0xffff - rot;
+		rot >>= 5;
+		rot = s_x.pov == 2 ? rd16(s_e.set + 0x3e) : rot + rd16(s_e.set + 0x3c);
+		rot = clampi(rot, 0, 0x400);
+		const int gear = s_fx.newGear;
+		x_accel(dt);
+		x_dyn(nrpm, gear, dt);
+		if (s_x.chatBank) x_chatter(nrpm, rot, dt);
+		// UpdateEngineVol 0x8013f4bc.
+		// PORT: at rotation 0 retail reads the word past the table (32767), so the engine layer
+		// flips full / silent as the chase camera wobbles about 0; the table's own end (0) here.
+		float eng = (float)(rd16(s_e.set + 10) * k_q15[rot ? (0x400 - rot) >> 1 : 511] >> 15);
+		float exh = (float)(rd16(s_e.set + 0xc) * k_q15[rot >> 1] >> 15);
+		if (s_x.dynAdd) {
+			eng += s_x.dynAdd;
+			exh += s_x.dynAdd;
+		}
+		if (s_x.dynV != 0.0f) {
+			const float mix = rdf(s_e.set + 0x4c);
+			if (s_x.pov == 2) {
+				const float d = eng - exh;
+				if (d > 0.0f) {
+					const float inc = s_x.dynV * mix * d;
+					eng += inc;
+					exh *= inc / eng + 1.0f;
+				}
+			} else {
+				const float d = exh - eng;
+				if (d > 0.0f) eng += s_x.dynV * mix * d;
+			}
+		}
+		if (!s_x.swell.done) {  // the post-shift swell (+0x1bd0)
+			interp_update(&s_x.swell, dt);
+			eng += eng * s_x.swell.v;
+			exh += exh * s_x.swell.v;
+		}
+		if (s_x.pov != 2 && s_x.duck.v < 1.0f) {  // the spark chatter's duck (+0x10a4)
+			eng *= s_x.duck.v;
+			exh *= s_x.duck.v;
+		}
+		// SetEngineVol 0x801424b4.
+		int32_t p[19] = { 0 };
+		p[1] = s_e.cls;
+		p[2] = s_e.level;
+		p[4] = p[5] = clampi((int)(nrpm * 0.1024f), 0, 0x400);
+		p[6] = p[7] = clampi((int)(s_e.avgThr * 1024.0f * 0.01f), 0, 0x400);
+		p[8] = clampi((int)eng, 0, 0x7fff);
+		p[9] = clampi((int)exh, 0, 0x7fff);
+		p[16] = rot;
+		p[17] = 0;  // the azimuth: the player's car is straight ahead of the listener
+		p[18] = clampi(rd16(s_e.set + 0x52), -0x3fff, 0x3fff);
+		aemsSetMemberData(s_e.inst, p);
+		tunnel_update(p, nrpm, dt);
+		fx_update(nrpm, rot, dt);
+		if (++s_e.logN % 300 == 1)  // PORT: the engine in the log every 300 frames
+			elog("rpm %d load %d eng %d exh %d rot %d (pov %d), dyn %d/%.2f, chatter %d, %d voice(s), %d "
+			     "instance(s)", p[4], p[6], p[8], p[9], p[16], s_x.pov, s_x.dynState, (double)s_x.dynV, s_x.nChat,
+			     aemsVoicesPlaying(), aemsLiveInstances());
+	}
+	world_update(dt);
+	aemsUpdate(dt);
+}
+
+// EAXFrontEnd's drive-on sounds (FE_MB's FEDriveOn): per car index (GarageMainScreen +0x10c, two
+// so the car driving off and the one driving on overlap) its idle (0x53), drive-on (0x54) and
+// drive-off (0x55). FE_MB is loaded on the first use in the front end and freed when a race starts
+// (ugengine_start / ugengine_world_start) or by ugengine_fe_free.
+static const int k_driveOnVol[3] = { 5000, 23500, 23500 };  // DriveOnVolumes 0x802c1ef0
+static struct {
+	AemsBank* bank;
+	bool tried;
+	AemsInst inst[2][3];
+	bool ending[2][3];
+	int id[2][3];       // the instance's sample (member data [0])
+	float endT[2][3];   // EndDriveOnSnd's cInterpLine (300 ms) left
+	int idx;            // the shown car's index, 0 / 1
+	bool shown;         // a car was on show last frame
+} s_fd;
+
+static void fe_destroy(int car, int st) {
+	fx_release(&s_fd.inst[car][st]);
+	s_fd.ending[car][st] = false;
+}
+
+void ugengine_fe_free(void) {
+	for (int c = 0; c < 2; c++)
+		for (int s = 0; s < 3; s++)
+			fx_release(&s_fd.inst[c][s]);
+	if (s_fd.bank) aemsUnload(s_fd.bank);
+	memset(&s_fd, 0, sizeof s_fd);
+}
+
+// GetDriveOnIndexOffsetForCarType 0x801375c8: the class's first sample.
+static int fe_class_offset(int carType) {
+	switch (k_classMap[aems_car_index(carType)]) {
+	case 0: return 3;
+	case 1: return 9;
+	case 3: return 6;
+	default: return 0;
+	}
+}
+
+static bool fe_bank(const char* gameDir) {
+	if (!s_fd.bank && !s_fd.tried) {
+		s_fd.tried = true;
+		char path[256];
+		snprintf(path, sizeof path, "%s/SOUND/FE/FE_MB.AEM", gameDir);
+		s_fd.bank = aemsLoad(path, AUDIO_BUS_SFX);
+		elog("FE: FE_MB %s", s_fd.bank ? "ok" : "missing -- no drive-on sounds");
+	}
+	return s_fd.bank != NULL;
+}
+
+// PlayDriveOnSnd 0x80137648.
+static void fe_play(int st, int car, int carType) {
+	fe_destroy(car, st);
+	int32_t p[4] = { clampi(st + fe_class_offset(carType), 0, 0x32), 0, 0, 0 };
+	s_fd.id[car][st] = p[0];
+	s_fd.inst[car][st] = aemsCreate(aemsClass("FEDriveOn"), p);
+}
+
+// EndDriveOnSnd 0x801377b0: destroyed once its 300 ms cInterpLine is done (UpdateDriveOn).
+static void fe_end(int st, int car) {
+	if (s_fd.inst[car][st] && !s_fd.ending[car][st]) {
+		s_fd.ending[car][st] = true;
+		s_fd.endT[car][st] = 0.3f;
+	}
+}
+
+void ugengine_fe_drive(const char* gameDir, bool on, int carType) {
+	if (!fe_bank(gameDir))
+		return;
+	if (on) {
+		// TriggerDriveOn 0x800bda04: the new car (the other index) idles and drives on.
+		s_fd.idx ^= 1;
+		fe_play(0, s_fd.idx, carType);
+		fe_play(1, s_fd.idx, carType);
+	} else {
+		// TriggerDriveOff 0x800bd950.
+		fe_end(0, s_fd.idx);
+		fe_play(2, s_fd.idx, carType);
+	}
+	elog("FE: %s, car type %d, index %d, sample %d", on ? "FE_DriveON" : "FE_DriveOff", carType, s_fd.idx + 1,
+	     fe_class_offset(carType) + (on ? 1 : 2));
+}
+
+// UpdateDriveOn 0x801373e4. PORT: the FE volume (+0x64) and master (+0x10) as full; the SFX bus
+// carries the options' volume.
+static void fe_update(float dt) {
+	for (int c = 0; c < 2; c++)
+		for (int s = 0; s < 3; s++) {
+			if (!s_fd.inst[c][s])
+				continue;
+			if (s_fd.ending[c][s])
+				s_fd.endT[c][s] -= dt;
+			if (aemsRefCount(s_fd.inst[c][s]) < 2 || (s_fd.ending[c][s] && s_fd.endT[c][s] <= 0.0f)) {
+				fe_destroy(c, s);
+				continue;
+			}
+			int32_t p[4] = { s_fd.id[c][s], k_driveOnVol[s], 0x1000, 0 };
+			aemsSetMemberData(s_fd.inst[c][s], p);
+		}
+}
+
+void ugengine_fe(const char* gameDir, const u8* cti, float dt) {
+	if (s_e.inst)
+		ugengine_stop();  // back from a race
+	if (cti && !s_fd.shown && fe_bank(gameDir)) {
+		// PORT: the car already on show as the garage opens idles (retail starts the idle only
+		// with a drive-on).
+		const int type = (int)(cti[0xc50] | cti[0xc51] << 8 | cti[0xc52] << 16 | (u32)cti[0xc53] << 24);
+		bool idling = false;
+		for (int c = 0; c < 2; c++)
+			idling |= s_fd.inst[c][0] && !s_fd.ending[c][0];
+		if (!idling)
+			fe_play(0, s_fd.idx, type);
+	} else if (!cti && s_fd.shown)
+		for (int c = 0; c < 2; c++)
+			fe_end(0, c);  // the garage left: the idle stops
+	s_fd.shown = cti != NULL;
+	fe_update(dt);
+	aemsUpdate(dt);
+}
+
+void ugengine_mute(bool mute) {
+	audioSetBusVolume(AUDIO_BUS_ENGINE, mute ? 0.0f : s_e.gain);
+}

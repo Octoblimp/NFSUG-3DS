@@ -1,0 +1,71 @@
+// racescene -- what a race shows on the top screen: the track's streamed world (trackworld.c),
+// the drivers' cars on the starting grid (carrender.c) and the camera (TASKS.md #67). New for
+// NFSUG-3DS; see racescene.c.
+#pragma once
+#include <3ds.h>
+#include <citro3d.h>
+#include <stdbool.h>
+
+#include "carbuild.h"
+#include "carsim.h"
+#include "quickrace.h"
+#include "race.h"
+#include "racestats.h"
+
+// GameFlowLoadingTrackSpecificPart1 (Speed.elf 0x80049bb0) for the event's track: its TRACKB and
+// region stream (TrackInfo +0x40, "L1RA"), then each driver's car from `cars[k]` (driver k: [0]
+// the player, [1..] ev's opponents; carbuild.c's outputs, the caller may free them after; NULL
+// entries get no car) on its start position's grid slot. False when the world cannot load.
+// TheDifficultyInfo for the AI racers (qr_difficulty_info); set before racescene_load.
+void racescene_set_difficulty(const u8* info);
+// The traffic cars' models (ev->trafficCars[i], built like the opponents'), set before
+// racescene_load; the array is read during the load only (NULL entries get no car).
+void racescene_set_traffic_cars(const CarBuild* const traffic[], int n);
+bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* const cars[]);
+void racescene_free(void);
+bool racescene_ready(void);
+
+// One frame: `dt` seconds, the pad after hidScanInput(). Moves the camera and pages the world.
+void racescene_update(float dt, u32 held);
+
+// Draws the frame on `top` (the target the caller began; it has a depth buffer). Leaves citro3d
+// state changed: call C2D_Prepare() before drawing 2D after it.
+void racescene_draw(C3D_RenderTarget* top);
+
+// The race (race.c), for the HUD: NULL when no race is loaded. racescene_loading: still in
+// RaceCoordinator's loading state (before the countdown).
+const Race* racescene_race(void);
+bool racescene_loading(void);
+// PORT, a test hook (nfsug_config.txt DebugFinishRace): `secs` > 0 after GO the race ends as
+// SimulateRaceFinish ends it. Set after racescene_load.
+void racescene_debug_finish_after(float secs);
+// PORT test hook (DebugAutoDrive): the player's car drives itself, full throttle along the route.
+void racescene_debug_auto_drive(bool on);
+// PORT, a test hook (nfsug_config.txt DebugCountdownStep): `secs` > 0 replaces the countdown's
+// seconds per number (Race +0x0c). Set after racescene_load, before the countdown starts.
+void racescene_debug_countdown_step(float secs);
+// RaceCoordinator's post-race state (8): the race has finished and its loading wait has run.
+bool racescene_post_race(void);
+// The finished race's cFinishedRaceStats, once TheRaceHasFinished has run; NULL before.
+const RaceStats* racescene_stats(void);
+
+// The line the bottom screen shows under the race (the drivable section and the camera mode).
+const char* racescene_status(void);
+// DetectWrongWay's answer for the player (Player +0x48c): the HUD's wrong-way warning.
+bool racescene_wrong_way(void);
+// The HUD's (main.c hud_*): the player's car (GetHudCar 0x800ad94c; NULL with no car), whether
+// the debug world camera is on (DetermineHudFeatures 0x8002e480 gives the HUD nothing for mover
+// types 2..4) and whether the transmission is manual.
+const CarSim* racescene_player_sim(void);
+bool racescene_debug_camera(void);
+bool racescene_manual(void);
+
+// NFSUG-3DS (#63): what the HUD track map (trackmap.c) reads. The race's TrackInfo record; the
+// World timer (ticks, 4000 a second); the player view's camera direction and lookback angle
+// (false: the debug camera, no car); and car i's position, heading and forward axis (0 the player,
+// then the AI racers; false: no such car).
+const u8* racescene_track_info(void);
+int racescene_world_timer(void);
+bool racescene_map_camera(float dir[3], u16* lookback);
+int racescene_num_cars(void);
+bool racescene_map_car(int i, float pos[3], u16* heading, float fwd[3]);

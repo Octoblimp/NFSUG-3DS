@@ -1,0 +1,266 @@
+// collworld -- the race cars against the track and against each other: retail's CollisionBody /
+// witness / contact machinery (Speed.elf physics/Collision*.cpp, GJK*.cpp) for up to
+// CW_MAX_CARS dynamic car bodies and the static TrackPolygonCollisionBodies the topology gives
+// them. New for NFSUG-3DS, ported from the GameCube build function by function; see collworld.c
+// and docs/retail_collision.md sections 6 and 7.
+//
+// What keeps a car off a wall in UG1 is the topology: every TrackPolygon near the car whose
+// plane the car's bounding volumes reach becomes a TrackPolygonCollisionBody (a GJKWafer), a
+// witness tracks the GJK distance between it and the car's hull (collision.h's CollPolytope),
+// and a hit is backed up to its contact time, pushed apart, given an impulse, and moved on. Two
+// cars whose 2D boxes meet get a witness too (GJK between the two hulls), and their contacts go
+// in the same time-sorted list as the track contacts.
+//
+// ---- how racescene calls it ------------------------------------------------------------------
+//
+//   static CollWorld s_coll;   // big (track bodies, witnesses, a TopoCoord per car): keep static
+//
+// One car (the player alone; coll_car_world_step steps slot 0 only):
+//   once, after carsim_init and coll_car_body_init (and topo_load):
+//     coll_world_init(&s_coll, &s_body);
+//   every frame, INSTEAD OF carsim_update(&s_sim, &in, ground_probe, &s_probeCoord, dt):
+//     coll_car_world_step(&s_coll, &s_sim, &in, ground_probe, &s_probeCoord, dt);
+//   after any teleport (carsim_place / carsim_reset, a route reset):
+//     coll_world_reset(&s_coll);
+//
+// Every race car in one world (car-vs-car; World::DoTimestep moves every car, then collides):
+//   coll_world_init(&s_coll, body0 or NULL);  coll_world_set_car(&s_coll, slot, &body) per car;
+//   every frame, after every car's controls are set (RealDriver input, ai_step), one call:
+//     CwCarStep st[CW_MAX_CARS] = {0};  st[k] = {sim, in or NULL (AI), probe, probeUser};
+//     coll_world_multi_step(&s_coll, st, dt);
+//   after one car's teleport: coll_world_reset_car(&s_coll, slot).
+//
+// A step does World::DoTimestep's order:
+//   1. Car::BeginMovement 0x80024d68 per car: its TopoCoord's interest box (speed x 0.05 + 3 m).
+//   2. World::DoTimestepMove 0x8001ef68 -> CarCollisionBody::Move 0x8007247c per car: BeginMove
+//      (the pose / velocity snapshot), carsim's RealDriver::Drive + PhysicsMover::Move over dt,
+//      UpdatePosition (the 2D box).
+//   3. World::DoTimestepCollisions 0x8001f014: expire witnesses, make track bodies and witnesses
+//      (car-vs-track and car-vs-car), test every witness, then resolve the earliest contact (back
+//      up to its time, separate, impulse on both bodies, re-move the rest of the frame) and
+//      retest, at most 20 times a frame for the whole world and 2 per witness.
+//   4. Car::FinishMovement 0x80024f3c per car: acceleration, distance, odometer (carsim).
+// So for one car the result is carsim_update plus the collisions; with no contact it is exactly
+// carsim_update. The probe and its argument are used as carsim_update uses them (the re-moves
+// after an impulse probe the ground too). Each car slot owns its own TopoCoord (retail's Car
+// +0x518); racescene's probe coordinates are untouched.
+//
+// Body handles: a track body's index (>= 0) or a car's, CW_CAR_HANDLE(slot) = -1 - slot (CW_CAR
+// is slot 0). The witness and contact code asks them through body_* functions with retail's
+// virtual calls' meanings, so world objects and smokeables can become new handle kinds later.
+// Car::AddDamage / AnimateCollisionReaction, the collision effects / sounds and
+// CheckForWildCollision are not ported; the stats say what each frame did.
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "carsim.h"
+#include "collision.h"
+#include "topology.h"
+
+#define CW_MAX_CARS      12   // PORT: RACE_MAX_CARS (Race::Race's RacingCar[4]) + opponents.h's
+                              // TRAFFIC_MAX traffic cars (racescene: slots 4..11)
+#define CW_MAX_BODIES    160  // TrackPolygonCollisionBody slot pool (InitCollisionBody 0x8006e040)
+#define CW_MAX_WITNESSES 256  // CollisionBodyWitnessSlotPool (0x100, every pair's)
+#define CW_MAX_CONTACTS  CW_MAX_WITNESSES
+#define CW_CAR_HANDLE(slot) (-1 - (slot))  // a car's body handle (else a track body's index)
+#define CW_CAR           CW_CAR_HANDLE(0)
+
+// bMatrix4 as the witness keeps it: rows 0-2 the rotation, row 3 the translation.
+typedef struct {
+	float r[3][3];
+	float t[3];
+} CwMatrix;
+
+// GJKWafer (0x1f0 bytes; ctor 0x8007cc40, Init 0x8007cd1c): a track polygon's points, and the
+// same pushed back along -normal by the thickness while it is "thick".
+typedef struct {
+	float p[8][3];         // +0x18 GJKVertex[9] +0x10 (FillGJKWafer's ninth is never made)
+	int16_t idx[8];        // the vertices' +0xc
+	int count;             // +0x14
+	int thick;             // +0x1c8
+	float thickness;       // +0x1cc
+	float centre[3];       // +0x1d0 the face's points' average
+	float centreThick[3];  // +0x1e0 every point's average
+} CwWafer;
+
+// GJKPrimitive*: a car hull (GJKPolytope / GJKBoxPoly) or a wafer.
+typedef struct {
+	const CollPolytope* poly;
+	CwWafer* wafer;
+} CwPrim;
+
+// SCEA_GJKsimplexPair (GJKWitness +0x4c): the two simplices and what DistanceSqr found.
+typedef struct {
+	float a[4][3], b[4][3];  // +0x4c / +0x8c world points
+	float ca[3], cb[3];      // +0xcc / +0xdc the closest points
+	float dir[3];            // +0xec B - A
+	int ia[4], na;           // +0xfc / +0x10c the A points' vertex indices
+	int ib[4], nb;           // +0x110 / +0x120
+} CwSimplexPair;
+
+// GJKWitness (CollisionBodyWitness +8).
+typedef struct {
+	float dist;                       // +0x00
+	int near, colliding;              // +0x04 (<= 0.005) / +0x08 (<= 0.0001)
+	float closestA[3], closestB[3];   // +0x0c / +0x1c
+	float posA[3], posB[3];           // +0x2c / +0x3c
+	CwSimplexPair s;                  // +0x4c
+	int warm;                         // +0x124
+	CwMatrix mA, mB;                  // +0x128 / +0x1a8 (their transposes +0x168 / +0x1e8)
+	int dirty;                        // +0x228
+	int thickState;                   // +0x22c
+	CwPrim A, B;                      // +0x230 / +0x234
+} CwGjk;
+
+// TrackPolygonCollisionBody (StaticCollisionBody, type 3; ctor 0x80072a14).
+typedef struct {
+	bool used;
+	TrackPolygon poly;          // +0x60 (retail: the pool's polygon; here a copy, keyed by rec)
+	CwWafer wafer;              // +0x0c's primitive
+	float bbMin[2], bbMax[2];   // +0x20 / +0x28 (SetBBoxMinMax: the polygon's box)
+	int witnesses;              // +0x18
+	int collisions;             // +0x1a
+} CwTrackBody;
+
+// CollisionBodyWitness (0x264 bytes; ctor 0x8006e224) with its Collision (0x8006c9e8).
+typedef struct {
+	bool used;
+	int a, b;                   // +0x244 / +0x248 body handles (a: the car whose
+	                            // MaybeCreateWitnesses made it; b: a track body or another car)
+	CwGjk gjk;                  // +0x008
+	int resolved;               // +0x24c contacts resolved this frame
+	int normalCache;            // +0x260 FindWaferNormal's cached side (smokeables only)
+	bool collision;             // +0x250 != 0
+	float collStart;            // Collision +0x08 (PORT: seconds of CollWorld clock, not ticks)
+	float collLastImpulse;      // Collision +0x0c
+	float collPoint[3];         // Collision +0x24 the last contact point
+	float collScrape;           // Collision +0x34 the last tangential speed
+	float collImpulse[3];       // Collision +0x38 the impulses on A, summed
+	float collImpulseSum;       // Collision +0x48 their lengths, summed
+} CwWitness;
+
+// Contact (0x2c bytes; ctor 0x8007350c).
+typedef struct {
+	float t;                    // +0x08 how far back the contact was (s)
+	float sep[3];               // +0x18 Crowbar's push apart
+	int a, b;                   // +0x0c / +0x10
+	int witness;                // +0x14
+} CwContact;
+
+typedef struct {
+	int tests;          // TestForContact calls
+	int contacts;       // ... that found a contact
+	int resolutions;    // contacts resolved (MAX_CONTACT_RESOLUTIONS 20)
+	int carHits;        // ... of them between two cars
+	int crowbarFails;   // Crowbar gave up (20 pushes)
+	int bodies;         // live track bodies after the frame
+	int witnesses;      // live witnesses after the frame (a car's: its own)
+	float lastT;        // the last resolved contact's backup time
+	int lastRec;        // its track polygon's record (TrackPolygon.rec); -1 for a car
+	int lastOther;      // a car's: the other car's slot in its last contact, -1 a track body
+	float lastNormal[3];// its normal (the world's: A to B; a car's: away from the car)
+	float lastJ[3];     // the last impulse on the car (the world's: on any car)
+	float maxJ;         // the largest |impulse| on the car this frame
+} CwStats;
+
+// A car slot's CarCollisionBody / DynamicCollisionBody state.
+typedef struct {
+	bool used;                  // coll_world_set_car gave it a body
+	bool active;                // stepped this frame with a hull (else AreCollisionsEnabled false)
+	bool physics;               // +0x1b: in physics mode (a racer always; a traffic car once
+	                            // SetToPhysicsMode ran). Only these make witnesses of their own.
+	void (*toPhysics)(void* ctx);  // this frame's CwCarStep.toPhysics / .ctx
+	void* ctx;
+	CollCarBody* vol;           // its bounding volumes and hull (+0x0c, +0xd4.., +0x114)
+	CarSim* sim;                // the Car / RigidBody (the last step's)
+	TopoCoord coord;            // Car +0x518: the topology near the car
+	float snapR[3][3];          // +0x74 BeginMove's rotation
+	float snapPos[3];           // +0xb4
+	float snapVel[3];           // +0xc4
+	float dt;                   // +0x70 the move's time (GetMaxBackupTime)
+	float bbMin[2], bbMax[2];   // +0x20 / +0x28 the 2D box (UpdatePosition)
+	float centre[3];            // +0x104 the hull's centre at the snapshot, world
+	int witnesses;              // +0x18
+	int collisions;             // +0x1a (Car::ResetDampenMode's test)
+	float lastPenetration;      // Car +0x12c (PORT: seconds; -1 never)
+	float lastBlinkPass;        // Car +0x130 (PORT: seconds; -1 never): a blinking pair's overlap
+	CwStats stats;              // this car's part of the last step
+	CwStats total;              // summed since it was set / reset
+} CwCar;
+
+typedef struct CollWorldS {
+	CwCar car[CW_MAX_CARS];
+	CwTrackBody body[CW_MAX_BODIES];
+	CwWitness witness[CW_MAX_WITNESSES];
+	int order[CW_MAX_WITNESSES];     // the witness list, oldest first
+	int nOrder;
+	CwContact contact[CW_MAX_CONTACTS];  // the sorted contact list
+	int nContacts;
+	float clock;                     // PORT: the world ticker (r13-0x5508), seconds
+	bool enabled;                    // !r13-0x7874 and !CollisionBody +0x19
+	CwStats stats;                   // the last step's
+	CwStats total;                   // summed since init / reset (bodies / witnesses: peaks)
+	// NFSUG-3DS (style points): called from Collision::AddImpulse for each of its impulses, with
+	// the witness's index (MiscStyleManager::RegisterCollisionImpulse's caller). NULL: none.
+	void (*impulseHook)(void* ctx, const struct CollWorldS* w, int witness);
+	void* impulseCtx;
+} CollWorld;
+
+// One car's part of a multi-car step.
+typedef struct {
+	CarSim* sim;             // NULL: the slot sits this frame out (no move, collisions off)
+	const CarSimInput* in;   // NULL: an AI car (controls already set by PsychoDriver::Drive)
+	CarSimProbe probe;
+	void* user;              // the probe's argument
+	// NFSUG-3DS (traffic, TASKS.md #62): all NULL for the player and the racers.
+	// move: Car::Move's mover when it is not the PhysicsMover (a traffic car's TrafficMover,
+	// traffic.c): called instead of carsim_drive_and_move. Such a car is not in physics mode: it
+	// makes no witnesses of its own, but the cars that are find it (MaybeCreateWitnesses).
+	// toPhysics: Car::SetToPhysicsMode, which Contact::Resolve calls on a car not in physics mode
+	// before it backs the car up (then the car is in physics mode for the rest of the frame).
+	void (*move)(void* ctx, float dt);
+	void (*toPhysics)(void* ctx);
+	void* ctx;
+} CwCarStep;
+
+// `body` becomes car slot 0 (coll_car_body_init's; it must outlive the world); NULL leaves every
+// slot empty. Collisions are on.
+void coll_world_init(CollWorld* w, CollCarBody* body);
+// PORT: car slot `slot` (0..CW_MAX_CARS-1) gets `body` (NULL empties it); drops what the slot
+// had. False for a bad slot.
+bool coll_world_set_car(CollWorld* w, int slot, CollCarBody* body);
+// Drops every witness, Collision and track body (after a teleport of the one car).
+void coll_world_reset(CollWorld* w);
+// PORT: drops car `slot`'s witnesses (car-vs-track and car-vs-car) and Collisions, and the track
+// bodies left with none (after that car's teleport).
+void coll_world_reset_car(CollWorld* w, int slot);
+// One frame of every car in `step` (indexed by slot) with collisions; see the top of this file.
+// A slot with no body or no hull that has a sim still moves, without collisions.
+void coll_world_multi_step(CollWorld* w, const CwCarStep step[CW_MAX_CARS], float dt);
+// NFSUG-3DS: car `slot`'s CollisionBody +0x1a (its live Collisions) and the largest of those
+// Collisions' +0x48 impulse sums: what TrafficController::CheckForMajorCollisions 0x8018faac reads
+// (traffic_set_collisions). 0 / 0 for an empty or bad slot.
+void coll_world_car_collisions(const CollWorld* w, int slot, int* count, float* maxImpulseSum);
+// NFSUG-3DS: one of car `slot`'s live Collisions has a wallish track polygon (Collision::
+// IsWallInvolved 0x8006dd0c), what the AI's nitrous reads (AiCar.wallContact).
+bool coll_world_car_touches_wall(const CollWorld* w, int slot);
+// NFSUG-3DS (style points): witness k as MiscStyleManager reads it. False when the slot is not
+// in use or HasExpired 0x8006e89c says so. *a / *b: car slots, or -1 for a track body; *wall:
+// Collision::IsWallInvolved 0x8006dd0c; *near: GJKWitness::IsColliding 0x8007bdec's answer;
+// *dist the GJK distance (+0x08); *collision whether it has a Collision (+0x250), with its
+// +0x48 impulse sum and +0x08 start (CollWorld clock seconds).
+typedef struct {
+	int a, b;
+	bool wall, near, collision;
+	float dist, impulseSum, start;
+} CwWitnessInfo;
+bool coll_world_witness_info(const CollWorld* w, int k, CwWitnessInfo* out);
+// The live witnesses in list order (r13-0x5944: oldest first): index i of n.
+int coll_world_witness_count(const CollWorld* w);
+int coll_world_witness_at(const CollWorld* w, int i);
+// Car slot `slot`'s body's linear velocity (the RigidBody's; vt +0x24), false with none.
+bool coll_world_car_velocity(const CollWorld* w, int slot, float v[3]);
+// One frame of car slot 0 alone (the other slots sit it out). `in` NULL: an AI car.
+void coll_car_world_step(CollWorld* w, CarSim* c, const CarSimInput* in, CarSimProbe probe, void* user,
+                         float dt);

@@ -1,0 +1,76 @@
+/* NFSUG-3DS ugengine.h -- new for UG1 (TASKS.md #75): the player car's engine sound.
+ *
+ * Retail (GC Speed.elf): EAXTunerCar (0x8013a568..0x80142ca8). Initialize 0x8013aaf4 picks the
+ * car's sound class (gncarclassmap 0x802bed50 [GetAemsCarIndex 0x80134384 (CarTypeInfo +0xc50)])
+ * and its engine upgrade level (the upgrade spec's engine path); InitializeEngine 0x8013f348
+ * makes a PLAYER_CAR Csis instance, which the two banks of PC SOUND/CAR_<class>/ENG_UG_<level>
+ * (C<class>U<level>_M0_ENG_MB, _EXH_MB: four RPM loops each) answer; every frame SetEngineVol
+ * 0x801424b4 sends it the RPM, the load, the engine and exhaust volumes (UpdateEngineVol
+ * 0x8013f4bc: CarTypeInfo +0x9c0 + level x 100's levels, crossfaded on the car's angle to the
+ * listener, RotationUpdate 0x80142734), the azimuth and the pitch offset. The banks are the PC's,
+ * converted by tools/abk3ds.py; aems.c runs them.
+ */
+#pragma once
+#include <3ds.h>
+#include <stdbool.h>
+
+// Loads the banks of car type `cti` (GLOBALB's CarTypeInfo record, read in place) with upgrade
+// spec `spec` (PhysicsUpgradeSpecification, 0x58 bytes; NULL = stock) and starts its engine
+// idling. `gain` scales its bus share (1 in a race). The engine already running for the same
+// class and level is kept. False when the banks are missing (no sound, nothing else changes).
+bool ugengine_start(const char* gameDir, const u8* cti, const u8* spec, float gain);
+
+// Stops the engine and frees its banks (the memory rule: every load frees what it does not use).
+void ugengine_stop(void);
+
+bool ugengine_running(void);
+
+// This frame's state: the tachometer's RPM, the CarPhysicsInfo's maximum RPM (+0x1f8, what
+// EAXTunerCar divides by), the throttle 0..1 (EAXTunerCar's +0x1efc, the load), and the angle
+// of the car's heading from the listener's line to it (EA u16; 0 = the listener right behind).
+void ugengine_set(float rpm, float maxRpm, float throttle, u16 relAngle);
+// The drive camera's POV type (DriveCamPov.type; 2 = bumper), for RotationUpdate.
+void ugengine_set_pov(int povType);
+
+// Sends the member data and runs aems.c's ticks for `dt` seconds. Call once a frame.
+void ugengine_update(float dt);
+
+// The front end's car sounds (EAXFrontEnd's FEDriveOn, FE_MB): `cti` the car on show in the garage
+// (NULL = none; PORT: its idle starts as the garage opens). Runs the audio ticks: call every FE frame.
+void ugengine_fe(const char* gameDir, const u8* cti, float dt);
+// GarageMainScreen's TriggerDriveOn (`on`: the new car of CarType `carType` idles and drives on)
+// and TriggerDriveOff (the shown car's idle ends, it drives off).
+void ugengine_fe_drive(const char* gameDir, bool on, int carType);
+// Frees FE_MB (a race's load does it itself).
+void ugengine_fe_free(void);
+
+// The race's effects (EAXTunerCar's shifting, nitrous, turbo and skids) for the car the engine
+// started with: loads their banks (freed by ugengine_stop). `drift` picks the drift skids.
+void ugengine_fx_start(const char* gameDir, const u8* cti, const u8* spec, bool drift);
+// This frame's car for them: the gear (0 R, 1 N, 2 first ...), the nitrous flag, the speed (m/s),
+// the yaw (CarState::GetYaw, rad) and each wheel's sliding slip (FL FR RR RL; along, across).
+void ugengine_fx_set(int gear, bool nitro, float speed, float yaw, const float slip[4][2]);
+
+// The race's world sounds (EAXRoadNoise, EAXS_WindNoise, EAXCollision, EAXAITunerCar): loads
+// IG_GLOBAL's road / wind / impact / scrape / ENV banks and the track's sound objects / spheres
+// (race track id, reverse direction; freed by ugengine_stop). After ugengine_start and trackworld_load.
+void ugengine_world_start(const char* gameDir, int track, bool reverse);
+// This frame's listener (the camera's eye), the player's car (position, heading) and its wheels'
+// terrain (eTerrainType) and ground contact, FL FR RR RL. The speed and slips are fx_set's.
+void ugengine_world_set(const float eye[3], const float carPos[3], const float carVel[3], u16 heading,
+                        const int terrain[4], const bool ground[4]);
+// Traffic car `slot` (0..7) this frame (EAXTrafficCar: its horn and drive-by): its CarType,
+// position and velocity (m/s). A slot not set in a frame goes quiet.
+void ugengine_traffic_set(int slot, int carType, const float pos[3], const float vel[3]);
+// A live Collision with the player's car this frame (call each frame it lasts): its witness and
+// start (together, which Collision), +0x48 impulse sum, +0x34 scrape speed (m/s), +0x24 point and
+// +0x38 summed impulse, and whether the other body is a car.
+void ugengine_collision(int witness, float start, float impulseSum, float scrape, const float point[3],
+                        const float impulse[3], bool carHit);
+// AI racer `slot` (0..3)'s engine (EAXAITunerCar::Initialize): loads its class / level's banks when
+// the player's are not the same. Then each frame its RPM, max RPM, throttle 0..1 and position.
+void ugengine_ai_start(const char* gameDir, int slot, const u8* cti, const u8* spec);
+void ugengine_ai_set(int slot, float rpm, float maxRpm, float throttle, const float pos[3]);
+
+// Silences the engine bus (the pause menu), or gives it back.
+void ugengine_mute(bool mute);

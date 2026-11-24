@@ -1,0 +1,154 @@
+; The front-end car's light (TASKS.md #93 stage 3), pass 2 of 3: CLR1, the specular half of
+; epCalculateSphericalHarmonics (Speed.elf 0x8000bb08), as a program of its own with no
+; branch (NFSU2-3DS #309: the 3DS hung on a branch of carsh for this). New for NFSUG-3DS; the
+; NFSU2-3DS gloss pass's layout, with UG1's formulas, which are not UG2's port's:
+;
+;   R        = 2 d N - V                       (d = N.V, not floored)
+;   l(d)     = 0.666667 d + 0.4 d^2 + 0.285714 d^3
+;   F(x)     = clamp(1 / (1 + 0.249999 x + 0.0312576 x^2 + 0.00259137 x^3)^4, 0, 1)
+;   I        = 0.5 clamp(clamp(SH(R).a, 0.01, 1)^SpecPower, 0.01, 1)
+;   CLR1.rgb = SH(R).rgb * (SpecMin + SpecRange F(EnvPower l(d))) * I
+;
+; (the ps_merge11 at the spec scale takes the ENV power's half of the (Ps, Pe) l(d) pair; CLR1.a,
+; 2 F(SpecPower l(d)), is carenv.v.pica's). The power is the GameCube's bit-pattern one: the float
+; bits of a times SpecPower plus (1 - SpecPower) bits(1.0) (UpdatePlatInfo's plat+0x40), read
+; back as a float -- a log2 and an exp2 that are straight lines between powers of two, done here
+; with flr. ps_res/ps_rsqrte's missing Newton steps are left out (about 1/256).
+;
+; out.rgb = CLR1.rgb   stored as sat(v * 128)
+; out.a   = CLR0.a     stored, so the combiner can take 4 tex.a CLR0.a CLR1 (mode 7's S1) and
+;                      the blend and cutout the same 2 A0 as pass 1
+;
+; The declarations up to the outputs are carsh.v.pica's, in its order (see there).
+
+.fvec mvp[4]
+.fvec sh[10]
+.fvec eye
+.fvec matD0
+.fvec matD1
+.fvec matS0
+.fvec matS1
+.fvec envm[3]
+
+.constf kc(0.0, 1.0, 0.5, 0.50196078)
+.constf kl(0.6666667, 0.4, 0.2857143, 2.0)
+.constf kf(0.249999, 0.0312576, 0.00259137, 0.01)
+.alias  zeros kc.xxxx
+.alias  ones  kc.yyyy
+
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+
+.alias inpos v0
+.alias innrm v1
+.alias intex v2
+
+.proc main_carspec
+	mov r0.xyz, inpos
+	mov r0.w,   ones
+	dp4 r15.x, mvp[0], r0
+	dp4 r15.y, mvp[1], r0
+	dp4 r15.z, mvp[2], r0
+	dp4 r15.w, mvp[3], r0
+	mov outpos, r15
+	mov outtc0, intex
+
+	; N, V = normalize(eye - P), d = N.V in all four.
+	mov r1.xyz, innrm
+	mov r1.w,   zeros
+	add r2, eye, -r0
+	dp3 r3, r2, r2
+	rsq r3, r3.x
+	mul r2, r2, r3
+	dp3 r3, r1, r2
+
+	; R = 2 d N - V, and SH(R) into r11.
+	mul r4, r3, r1
+	add r4, r4, r4
+	add r10, r4, -r2
+	call sheval_spec
+
+	; l(d) = d (k1 + d (k2 + d k3)) into r6.
+	mov r7, kl
+	mul r6, r3, r7.zzzz
+	add r6, r6, r7.yyyy
+	mul r6, r6, r3
+	add r6, r6, r7.xxxx
+	mul r6, r6, r3
+	; F(EnvPower l) into r12.
+	mul r6, matS1.wwww, r6
+	call falloff_spec
+
+	; a = clamp(SH(R).a, 0.01, 1); the GameCube's a^SpecPower into r7:
+	; la = e + (a 2^-e - 1), e = floor(log2 a); y = SpecPower la; 2^floor(y) (1 + frac(y)).
+	mov r14, kf
+	max r7, r14.wwww, r11.wwww
+	min r7, ones, r7
+	lg2 r8, r7.x
+	flr r9, r8
+	ex2 r13, -r9.x
+	mul r13, r7, r13
+	add r8, r9, r13
+	add r8, -ones, r8
+	mul r8, matS0.wwww, r8
+	flr r9, r8
+	add r13, r8, -r9
+	add r13, ones, r13
+	ex2 r9, r9.x
+	mul r7, r9, r13
+	; I = 0.5 clamp(that, 0.01, 1)
+	max r7, r14.wwww, r7
+	min r7, ones, r7
+	mul r7, kc.zzzz, r7
+
+	; CLR1.rgb = SH(R).rgb (SpecMin + SpecRange F) I
+	mov r5, matS0
+	mad r5, r12, matS1, r5
+	mul r5, r5, r11
+	mul r5, r5, r7
+	; CLR0.a = MinA + RangeA d
+	mov r6, matD0
+	mad r6, r3, matD1, r6
+	mov r5.w, r6.w
+	mul r5, kc.wwww, r5
+	max r5, zeros, r5
+	min r5, ones, r5
+	mov outclr, r5
+	end
+.end
+
+; SH(n) for the unit vector in r10, RGBA into r11. Uses r8 and r9. (carsh.v.pica's sheval)
+.proc sheval_spec
+	mul r8, r10, r10
+	mul r9, r10.xxyy, r10.yzzz
+	mov r11, sh[0]
+	mad r11, r8.xxxx, sh[1], r11
+	mad r11, r8.yyyy, sh[2], r11
+	mad r11, r8.zzzz, sh[3], r11
+	mad r11, r9.xxxx, sh[4], r11
+	mad r11, r9.yyyy, sh[5], r11
+	mad r11, r9.zzzz, sh[6], r11
+	mad r11, r10.xxxx, sh[7], r11
+	mad r11, r10.yyyy, sh[8], r11
+	mad r11, r10.zzzz, sh[9], r11
+.end
+
+; F(x) for x in r6 (all four), into r12 (all four). Uses r13 and r14. (carenv.v.pica has a copy.)
+.proc falloff_spec
+	mov r14, kf
+	mul r13, r6, r14.zzzz
+	add r13, r13, r14.yyyy
+	mul r13, r13, r6
+	add r13, r13, r14.xxxx
+	mul r13, r13, r6
+	add r13, ones, r13
+	mul r13, r13, r13
+	mul r13, r13, r13
+	rcp r12, r13.x
+	max r12, zeros, r12
+	min r12, ones, r12
+.end
+
+; One of the shared worldsh blob's programs (shaders.h); its main has the file's name.
+.entry main_carspec

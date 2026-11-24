@@ -1,0 +1,113 @@
+; The front-end car's light (TASKS.md #93 stage 2/3), pass 1 of 3: the CLR0 half of the GameCube's
+; per-vertex harmonics pass, epCalculateSphericalHarmonics (Speed.elf 0x8000bb08), moved from the
+; CPU into the vertex stage. carspec.v.pica (CLR1, the specular) and carenv.v.pica (the
+; reflection's weights) are passes 2 and 3; model3d.c adds them over this one.
+;
+; Cut down from NFSU2-3DS 3DS Files/source/carsh.v.pica (the sheval procedure and the stored-byte
+; scaling are its). NFSUG-3DS changes: only the CLR0 half is here; d is N.V as the GameCube takes
+; it, neither floored nor clamped (UG2's shader floors it at 0.01, which is the PC's); CLR0's
+; alpha has no SH term.
+;
+; Per vertex retail works out (loop 0x8000bcc0..0x8000c008)
+;
+;   d        = N . normalize(eye - P)
+;   CLR0.rgb = SH(N).rgb * (DiffMin + DiffRange d)
+;   CLR0.a   = MinA + RangeA d
+;
+; each stored as a byte of sat(v * 128) (GQR6 0x07040704), and ps_Model mode 7 (0x8000f274) takes
+; 2 tex CLR0 for the colour and A0 = tex.a CLR0.a for the alpha (out.a = 2 A0): model3d.c's
+; combiner for this pass.
+;
+; The three car programs declare the same uniforms and constants in the same order, so picasso
+; gives each the same register in all three and model3d.c uploads them once for every pass.
+;
+; CPU side (model3d.c) uploads, all in the car's model space:
+;   mvp          projection * view * model
+;   sh[10]       the light context's ten RGBA coefficients, basis
+;                1, x2, y2, z2, xy, xz, yz, x, y, z (elSetupLights 0x80160c40)
+;   eye          ctx+0xc0: 2.78 from the model origin toward the camera (elSetupEnvMap
+;                0x80160a34), w = 1
+;   matD0/matD1  the batch's light material (UpdatePlatInfo 0x8000c830): (DiffMin, MinA),
+;                (DiffRange, RangeA)
+;   matS0/matS1  (SpecMin, SpecPower), (SpecRange, EnvPower)
+;   envm[3]      the model-view rotation's rows (the reflection's TEXMTX1, carenv.v.pica)
+
+.fvec mvp[4]
+.fvec sh[10]
+.fvec eye
+.fvec matD0
+.fvec matD1
+.fvec matS0
+.fvec matS1
+.fvec envm[3]
+
+; 0, 1, 1/2, and 128/255: a byte of sat(v * 128) read back as a colour.
+.constf kc(0.0, 1.0, 0.5, 0.50196078)
+; l(d)'s testl1..3 (0x803c092c/34/3c), and 2.
+.constf kl(0.6666667, 0.4, 0.2857143, 2.0)
+; F's teste1..3 (0x803c0944/4c/54), and the intensity's floor DAT_802669f8.
+.constf kf(0.249999, 0.0312576, 0.00259137, 0.01)
+.alias  zeros kc.xxxx
+.alias  ones  kc.yyyy
+
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+
+.alias inpos v0
+.alias innrm v1
+.alias intex v2
+
+.proc main_carsh
+	mov r0.xyz, inpos
+	mov r0.w,   ones
+	dp4 r15.x, mvp[0], r0
+	dp4 r15.y, mvp[1], r0
+	dp4 r15.z, mvp[2], r0
+	dp4 r15.w, mvp[3], r0
+	mov outpos, r15
+	mov outtc0, intex
+
+	; N, and V = normalize(eye - P). eye.w and P.w are both 1.
+	mov r1.xyz, innrm
+	mov r1.w,   zeros
+	add r2, eye, -r0
+	dp3 r3, r2, r2
+	rsq r3, r3.x
+	mul r2, r2, r3
+	dp3 r3, r1, r2
+	; (DiffMin + DiffRange d, MinA + RangeA d)
+	mov r5, matD0
+	mad r5, r3, matD1, r5
+
+	mov r10, r1
+	call sheval
+	mul r6.xyz, r11, r5
+	mov r6.w,   r5.w
+	mul r6, kc.wwww, r6
+	max r6, zeros, r6
+	min r6, ones, r6
+	mov outclr, r6
+	end
+.end
+
+; SH(n) for the unit vector in r10, RGBA into r11. Uses r8 and r9. (carspec.v.pica has a copy,
+; sheval_spec: the shared blob's procedure names are one namespace, and picasso does not check a
+; call into another file.)
+.proc sheval
+	mul r8, r10, r10
+	mul r9, r10.xxyy, r10.yzzz
+	mov r11, sh[0]
+	mad r11, r8.xxxx, sh[1], r11
+	mad r11, r8.yyyy, sh[2], r11
+	mad r11, r8.zzzz, sh[3], r11
+	mad r11, r9.xxxx, sh[4], r11
+	mad r11, r9.yyyy, sh[5], r11
+	mad r11, r9.zzzz, sh[6], r11
+	mad r11, r10.xxxx, sh[7], r11
+	mad r11, r10.yyyy, sh[8], r11
+	mad r11, r10.zzzz, sh[9], r11
+.end
+
+; One of the shared worldsh blob's programs (shaders.h); its main has the file's name.
+.entry main_carsh

@@ -1,0 +1,308 @@
+// carrender -- one car's models and how they are drawn (TASKS.md #67). New for NFSUG-3DS: the
+// code is miniworld.c's (#93 stages 1-3, #70), moved here unchanged so a race draws its cars
+// the way the front end draws its one; see carrender.h.
+//
+// Retail: CarRenderInfo (Speed.elf), Render 0x80171cdc:
+// - the simple shadow grid under %s_SHADOWFE (tools/car_pack.py shadow_model): x and y the car's,
+//   z the ground's, drawn before the car;
+// - the neon (#70): the same grid's second layer under %s_NEON, in the neon part's colour pulsing
+//   on the RealTimer (neon_colour);
+// - the body, then each wheel: [RotZ(180)] RotY(spin) T(pos) in the car's space;
+// - the car's light flares after it (RenderFEFlares 0x80175514; flares.c).
+// NFSUG-3DS: the grids are turned with the car (the front end's car is never turned, so its
+// draws are as before). Not yet: the ground probe's tilt of the neon's alpha (f21, 0 in the
+// front end), the in-game shadow (%s_SHADOWIG).
+#include "carrender.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_WHEELS 4
+
+struct CarRender {
+	Model3D* car;
+	Model3D* wheel;
+	// NFSUG-3DS: the race's LODs B..D (carbuild's lodBody / lodWheel; NULL when not built) and the
+	// one carrender_pick_lod chose (0 = A; -1 not drawn).
+	Model3D* lodCar[3];
+	Model3D* lodWheel[3];
+	int lod;
+	Model3D* shadow;
+	Model3D* neon;
+	s16 neonAttr[8];  // CarRenderInfo +0x4c0..0x4ce
+	float rideHeight;
+	// The wheel table (carbuild.c's NFSW, tools/car_pack.py wheel_table): per wheel, the RotZ(180)
+	// of the +Y side, the radius and the position in the car's space; the spin goes between them.
+	int nwheels;
+	u32 flip[MAX_WHEELS];
+	float radius[MAX_WHEELS];
+	float pos[MAX_WHEELS][3];
+	float spin[MAX_WHEELS];  // radians
+};
+
+static void clog_(void (*log)(const char*), const char* fmt, ...) {
+	if (!log)
+		return;
+	char b[240];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(b, sizeof(b), fmt, ap);
+	va_end(ap);
+	log(b);
+}
+
+static bool load_wheel_table(CarRender* cr, const u8* b, u32 got) {
+	u32 ver, n;
+	if (!b || got < 12 || memcmp(b, "NFSW", 4))
+		return false;
+	memcpy(&ver, b + 4, 4);
+	memcpy(&n, b + 8, 4);
+	if (ver != 1 || n == 0 || n > MAX_WHEELS || got < 12 + n * 20)
+		return false;
+	for (u32 i = 0; i < n; i++) {
+		const u8* r = b + 12 + i * 20;
+		memcpy(&cr->flip[i], r, 4);
+		memcpy(&cr->radius[i], r + 4, 4);
+		memcpy(cr->pos[i], r + 8, 12);
+		cr->spin[i] = 0.0f;
+	}
+	cr->nwheels = (int)n;
+	return true;
+}
+
+CarRender* carrender_create(const CarBuild* car, void (*log)(const char* line)) {
+	if (!car || !car->body.len)
+		return NULL;
+	CarRender* cr = (CarRender*)calloc(1, sizeof(CarRender));
+	if (!cr)
+		return NULL;
+	cr->car = model3d_load_mem("car", car->body.data, car->body.len);
+	if (!cr->car) {
+		free(cr);
+		return NULL;
+	}
+	cr->rideHeight = car->rideHeight;
+	clog_(log, "car loaded, ride height %.4f; %d batch(es) without their texture", car->rideHeight,
+		model3d_missing_batches(cr->car));
+	cr->wheel = car->wheel.len ? model3d_load_mem("wheel", car->wheel.data, car->wheel.len) : NULL;
+	static const char* const lodName[3][2] = { { "car B", "wheel B" }, { "car C", "wheel C" }, { "car D", "wheel D" } };
+	for (int i = 0; i < 3; i++) {
+		const CarBlob* b = &car->lodBody[i];
+		const CarBlob* w = &car->lodWheel[i];
+		cr->lodCar[i] = b->len ? model3d_load_mem_shared(lodName[i][0], b->data, b->len, cr->car) : NULL;
+		cr->lodWheel[i] = w->len && cr->wheel ? model3d_load_mem_shared(lodName[i][1], w->data, w->len, cr->wheel) : NULL;
+	}
+	cr->shadow = car->shadow.len ? model3d_load_mem("shadow", car->shadow.data, car->shadow.len) : NULL;
+	if (!cr->shadow)
+		clog_(log, "the car has no shadow (no BODY model or no %%s_SHADOWFE, as retail)");
+	cr->neon = car->neon.len ? model3d_load_mem("neon", car->neon.data, car->neon.len) : NULL;
+	for (int i = 0; i < 8; i++)
+		cr->neonAttr[i] = car->neonAttr[i];
+	if (cr->wheel && !load_wheel_table(cr, car->wheels.data, car->wheels.len))
+		clog_(log, "the wheel table is missing or bad -- the car has no wheels");
+	else if (!cr->wheel)
+		clog_(log, "the car has no wheel model -- no wheels");
+	return cr;
+}
+
+void carrender_free(CarRender* cr) {
+	if (!cr)
+		return;
+	for (int i = 0; i < 3; i++) {  // before the LOD A models, whose textures they borrow
+		model3d_free(cr->lodCar[i]);
+		model3d_free(cr->lodWheel[i]);
+	}
+	model3d_free(cr->car);
+	model3d_free(cr->wheel);
+	model3d_free(cr->shadow);
+	model3d_free(cr->neon);
+	free(cr);
+}
+
+float carrender_ride_height(const CarRender* cr) {
+	return cr ? cr->rideHeight : 0.0f;
+}
+
+float carrender_calc_h(float fovRad) {
+	return 256.0f / tanf(fovRad * 0.5f);
+}
+
+int carrender_pick_lod(CarRender* cr, float H, const float eye[3], const float fwd[3], const float pos[3]) {
+	if (!cr)
+		return 0;
+	// eView::GetPixelSize (0x80163908) with radius 3.0 (Render).
+	const float radius = 3.0f;
+	const float d[3] = { pos[0] - eye[0], pos[1] - eye[1], pos[2] - eye[2] };
+	int px = 0;
+	if (d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2] >= -radius) {
+		const float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - radius;
+		px = dist > radius * 0.5f ? (int)(radius * H / dist) : (int)(H + H);
+	}
+	// Render: CarBodyLodSwapSize (0x8028366c), capped at 3; 3 px or fewer is not drawn.
+	static const int swap[4] = { 120, 45, 20, 0 };
+	int lod = 0;
+	while (lod < 3 && px < swap[lod])
+		lod++;
+	cr->lod = px <= 3 ? -1 : lod;
+	return px;
+}
+
+int carrender_lod(const CarRender* cr) {
+	return cr ? cr->lod : 0;
+}
+
+void carrender_roll(CarRender* cr, float distance) {
+	if (!cr)
+		return;
+	for (int i = 0; i < cr->nwheels; i++) {
+		cr->spin[i] += distance / cr->radius[i];
+		while (cr->spin[i] > 2.0f * (float)M_PI)
+			cr->spin[i] -= 2.0f * (float)M_PI;
+		while (cr->spin[i] < 0.0f)
+			cr->spin[i] += 2.0f * (float)M_PI;
+	}
+}
+
+// bSin(float) 0x80167ae4: radians x 10430.4 (0x80281a54) to a 16-bit angle, then bSin(u16).
+static float bsin_f(float rad) {
+	const u16 a = (u16)(int)(rad * 10430.4f);
+	return sinf((float)a * (float)(2.0 * M_PI / 65536.0));
+}
+
+// CarRenderInfo::Render's neon colour (0x801739a8..0x80173c04), each frame: t the RealTimer x
+// 0.00025 = `t`; flicker = (int)(|bSin(6.1 t)| |bSin(7.2 t)| 1.2); p = |bSin(4.7 t)|; R = RED +
+// (int)(p (RED2 - RED)), G and B the same, A = (int)((ALPHA + (int)(p (ALPHA2 - ALPHA)) +
+// flicker) f28), each clamped to 0..254. f28 = min(max(the car matrix's [2][2], 0), 1) (1 - f21)
+// is 1 for an upright car with f21 (the ground probe's) 0. An alpha of 0 skips the layer
+// (0x80173c30). The strips' psModulate takes 2 x the colour, clamped (as flares.c), so *rgba is
+// that.
+static bool neon_colour(const CarRender* cr, float t, u32* rgba) {
+	const float a1 = fabsf(bsin_f(t * 6.1f)), a2 = fabsf(bsin_f(t * 7.2f)), p = fabsf(bsin_f(t * 4.7f));
+	const int flicker = (int)(a1 * a2 * 1.2f);
+	int c[4];
+	for (int i = 0; i < 4; i++)
+		c[i] = cr->neonAttr[i] + (int)(p * (float)cr->neonAttr[4 + i]);
+	c[3] = (int)((float)(c[3] + flicker) * 1.0f);
+	for (int i = 0; i < 4; i++)
+		c[i] = c[i] < 0 ? 0 : c[i] > 0xfe ? 0xfe : c[i];
+	if (!c[3])
+		return false;
+	u32 out = 0;
+	for (int i = 0; i < 4; i++)
+		out |= (u32)(c[i] * 2 > 255 ? 255 : c[i] * 2) << (8 * i);
+	*rgba = out;
+	return true;
+}
+
+// Each wheel: [RotZ(180)] RotY(spin) T(pos) in the car's space (row vectors), then the car's.
+static void draw_wheels(const CarRender* cr, const Model3D* wheel, const C3D_Mtx* vp, const float carRot[3][3],
+	const float carOrigin[3], const float eye[3], const Model3DLight* light, Model3DPass pass) {
+	// NFSUG-3DS (PORT, performance): the wheels go to model3d in one call, which sets each
+	// layer's state once for all of them; they look as four calls drew them.
+	float rots[MODEL3D_LIT_MAX][3][3], orgs[MODEL3D_LIT_MAX][3];
+	const float (*rp[MODEL3D_LIT_MAX])[3];
+	const float* op[MODEL3D_LIT_MAX];
+	const int n = cr->nwheels < MODEL3D_LIT_MAX ? cr->nwheels : MODEL3D_LIT_MAX;
+	for (int i = 0; i < n; i++) {
+		const float c = cosf(cr->spin[i]), s = sinf(cr->spin[i]);
+		const float f = cr->flip[i] ? -1.0f : 1.0f;
+		// RotY rows (c 0 -s; 0 1 0; s 0 c), the first two rows negated by RotZ(180) before it.
+		const float w[3][3] = { { f * c, 0.0f, -f * s }, { 0.0f, f, 0.0f }, { s, 0.0f, c } };
+		float (*rot)[3] = rots[i];
+		float* org = orgs[i];
+		for (int a = 0; a < 3; a++) {
+			for (int j = 0; j < 3; j++)
+				rot[a][j] = w[a][0] * carRot[0][j] + w[a][1] * carRot[1][j] + w[a][2] * carRot[2][j];
+			org[a] = carOrigin[a] + cr->pos[i][0] * carRot[0][a] + cr->pos[i][1] * carRot[1][a] +
+			         cr->pos[i][2] * carRot[2][a];
+		}
+		rp[i] = (const float (*)[3])rot;
+		op[i] = org;
+	}
+	model3d_draw_lit_n(wheel, vp, n, rp, op, eye, light, pass);
+}
+
+// The grid's place: the car's x, y and heading, the ground's z.
+static void grid_mvp(C3D_Mtx* out, const C3D_Mtx* vp, const float rot[3][3], const float origin[3], float groundZ) {
+	C3D_Mtx at;
+	Mtx_Zeros(&at);
+	// C3D_Mtx is column-vector (out = M v): column j of the 3x3 is the car's row j. (C3D_FVec
+	// keeps w, z, y, x in c[0..3], so the named fields.)
+	const float t[3] = { origin[0], origin[1], groundZ };
+	for (int r = 0; r < 3; r++) {
+		at.r[r].x = rot[0][r];
+		at.r[r].y = rot[1][r];
+		at.r[r].z = rot[2][r];
+		at.r[r].w = t[r];
+	}
+	at.r[3].w = 1.0f;
+	Mtx_Multiply(out, vp, &at);
+}
+
+// NFSUG-3DS (PORT, performance): carrender_draw's parts in ticks, for the race scene's log.
+static CarRenderProf s_prof;
+void carrender_prof_take(CarRenderProf* out) {
+	*out = s_prof;
+	memset(&s_prof, 0, sizeof(s_prof));
+}
+
+void carrender_draw(const CarRender* cr, const C3D_Mtx* vp, const float rot[3][3], const float origin[3],
+	float groundZ, const float eye[3], const Model3DLight* light, const FlareView* fv, float seconds) {
+	if (!cr)
+		return;
+	if (cr->lod < 0) {
+		s_prof.culled++;
+		return;
+	}
+	// NFSUG-3DS: the LOD's models (carrender_pick_lod); a LOD not built draws the one above it.
+	// Render draws no wheels at LOD D.
+	const Model3D* body = cr->car;
+	const Model3D* wheel = cr->lod < 3 ? cr->wheel : NULL;
+	for (int l = cr->lod; l > 0; l--)
+		if (cr->lodCar[l - 1]) {
+			body = cr->lodCar[l - 1];
+			break;
+		}
+	for (int l = cr->lod < 3 ? cr->lod : 0; l > 0; l--)
+		if (cr->lodWheel[l - 1]) {
+			wheel = cr->lodWheel[l - 1];
+			break;
+		}
+	s_prof.drawnAt[cr->lod]++;
+	u64 t = svcGetSystemTick(), t1;
+	if (cr->shadow) {
+		C3D_Mtx m;
+		grid_mvp(&m, vp, rot, origin, groundZ);
+		model3d_draw(cr->shadow, &m, MODEL3D_BLENDED);
+	}
+	u32 neonRgba;
+	if (cr->neon && neon_colour(cr, seconds, &neonRgba)) {
+		C3D_Mtx m;
+		grid_mvp(&m, vp, rot, origin, groundZ);
+		model3d_draw_tinted(cr->neon, &m, MODEL3D_BLENDED, neonRgba);
+	}
+	t1 = svcGetSystemTick();
+	s_prof.grid += t1 - t;
+	t = t1;
+	model3d_draw_lit(body, vp, rot, origin, eye, light, MODEL3D_OPAQUE);
+	t1 = svcGetSystemTick();
+	s_prof.bodyOpaque += t1 - t;
+	t = t1;
+	if (wheel)
+		draw_wheels(cr, wheel, vp, rot, origin, eye, light, MODEL3D_OPAQUE);
+	t1 = svcGetSystemTick();
+	s_prof.wheels += t1 - t;
+	t = t1;
+	model3d_draw_lit(body, vp, rot, origin, eye, light, MODEL3D_BLENDED);
+	t1 = svcGetSystemTick();
+	s_prof.bodyBlended += t1 - t;
+	t = t1;
+	if (wheel)
+		draw_wheels(cr, wheel, vp, rot, origin, eye, light, MODEL3D_BLENDED);
+	s_prof.wheels += svcGetSystemTick() - t;
+	if (fv)
+		flares_draw_car(fv, rot, origin);
+}
