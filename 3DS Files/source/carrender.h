@@ -16,6 +16,11 @@ typedef struct CarRender CarRender;
 // build after); NULL when it has no body. `log` takes each line (the caller's prefix).
 CarRender* carrender_create(const CarBuild* car, void (*log)(const char* line));
 void carrender_free(CarRender* cr);  // NULL is fine; call between frames
+// NFSUG-3DS: RenderFlares 0x801755c8 -> CarRenderInfo::RenderFlare 0x801717cc, in game, after
+// every car: the car's headlights and brake lights (its NFSF set, kept from the CarBuild).
+// `traffic` a traffic car (Car +0x24 4); `brake` the driver's brake (CarDriver +0x1c0).
+void carrender_draw_flares(const CarRender* cr, const FlareView* fv, const float rot[3][3], const float origin[3],
+	bool traffic, float brake);
 
 float carrender_ride_height(const CarRender* cr);
 
@@ -33,13 +38,24 @@ int carrender_lod(const CarRender* cr);
 float carrender_calc_h(float fovRad);
 // The wheels roll `distance` metres (each turns distance / its radius).
 void carrender_roll(CarRender* cr, float distance);
+// The fronts' steer (bWare u16, CarState +0x372) and each wheel's render compression (m, up +;
+// CarState +0x2fc) for the next draws. The front end's car keeps 0 and none.
+void carrender_set_wheels(CarRender* cr, u16 steer, const float lift[4]);
 
 // CarRenderInfo::Render's order: the shadow's grid, the neon's (both at (origin x, y, groundZ),
 // turned by `rot`), the body and wheels opaque, then blended, then the car's flares (flares.c's
 // car, when `fv` is not NULL). `rot` is the car's rows (row vectors: x' = x row0 + y row1 +
 // z row2), `origin` its place, `light` its lights, `seconds` the RealTimer for the neon's pulse.
+// NFSUG-3DS (Cars): frees the %s_SHADOWFE grid. Render in game draws %s_SHADOWIG's (the 0x80172d..
+// simple shadow; only traffic types have one), so a racer has none there.
+void carrender_drop_fe_shadow(CarRender* cr);
 void carrender_draw(const CarRender* cr, const C3D_Mtx* vp, const float rot[3][3], const float origin[3],
 	float groundZ, const float eye[3], const Model3DLight* light, const FlareView* fv, float seconds);
+
+// NFSUG-3DS (#56): RenderCarReflections' draw of one car (carrender.c): LOD D, mirrored in its
+// own up axis about `origin`, for the wet road's picture.
+void carrender_draw_reflection(const CarRender* cr, const C3D_Mtx* vp, const float rot[3][3],
+	const float origin[3], const float eye[3], const Model3DLight* light);
 
 // NFSUG-3DS (PORT, performance): carrender_draw's parts summed in ticks since the last take --
 // the shadow and neon grids, the body's opaque pass, the wheels (both passes) and the body's

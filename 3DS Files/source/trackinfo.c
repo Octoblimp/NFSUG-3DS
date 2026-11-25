@@ -9,6 +9,12 @@
 
 static const u8* s_table; // r13-0x7a18
 static int s_count;       // r13-0x7a14
+// LoaderSun 0x80165770: chunk 0x34202's SunInfo records (0x110 bytes each, from the chunk's
+// header + 0x17 rounded down to 16 -- the PC file keeps that alignment), r13-0x6d28 / -0x6d24.
+static const u8* s_sun;
+static int s_sunCount;
+#define SUN_CHUNK  0x00034202u
+#define SUN_RECORD 0x110
 
 static void tlog(const char* fmt, ...) {
 	char b[200];
@@ -53,6 +59,20 @@ bool ti_init(const u8* globalB, u32 len) {
 	}
 	s_table = c;
 	s_count = (int)(size / TI_RECORD_SIZE);
+	s_sun = NULL;
+	s_sunCount = 0;
+	u32 sunSize = 0;
+	const u8* sc = find_chunk(globalB, 0, len, SUN_CHUNK, &sunSize, 0);
+	if (sc) {
+		const u32 hdr = (u32)(sc - 8 - globalB);
+		const u32 a = (hdr + 0x17) & ~0xfu;
+		const u32 skip = a - (hdr + 8);
+		if (sunSize >= skip) {
+			s_sun = globalB + a;
+			s_sunCount = (int)((sunSize - skip) / SUN_RECORD);
+		}
+	}
+	tlog("LoaderSun: %d SunInfo records", s_sunCount);
 	char list[400];
 	int n = 0;
 	list[0] = 0;
@@ -145,4 +165,28 @@ float ti_map_float(const u8* ti, int which) {
 u16 ti_map_angle(const u8* ti, int which) {
 	const u8* p = ti + 0x98 + 2 * (which < 0 ? 0 : which > 2 ? 2 : which);
 	return (u16)(p[0] | p[1] << 8);
+}
+
+static float rdf(const u8* p) {
+	const u32 v = rd32(p);
+	float f;
+	memcpy(&f, &v, 4);
+	return f;
+}
+
+bool ti_sun_position(const u8* ti, float pos[3]) {
+	if (!ti || !s_sun)
+		return false;
+	const u32 want = rd32(ti + 0x70);
+	if (!want)
+		return false;
+	const u8* hit = NULL;
+	for (int i = 0; i < s_sunCount; i++)
+		if (rd32(s_sun + i * SUN_RECORD + 4) == want)
+			hit = s_sun + i * SUN_RECORD;  // SetCurrentSunInfo keeps the last match
+	if (!hit || rd32(hit) != 2)
+		return false;
+	for (int k = 0; k < 3; k++)
+		pos[k] = rdf(hit + 0x2c + 4 * k);
+	return true;
 }

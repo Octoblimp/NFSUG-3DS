@@ -5,13 +5,10 @@
 #include <string.h>
 
 // FinishedRaceStatsEntry::Construct(RacingCar*, bool) 0x800ba1ec. Not yet (PORT: zero):
-//   +0x2c / +0x50 / +0xc8 / +0xf4 / +0x120 the per-lap scores, positions and running totals
-//   (lap scores need the drift scorer, positions the Player's +0xa3c table);
-//   +0xbc / +0xc0 the style points (StylePointsAccumulator)
-//   and the DriverInfo's +0x730; +0xc4 GetBestLapScore; +0x148 / +0x14c drift's numbers;
+//   +0xbc / +0xc0 the style points (StylePointsAccumulator) and the DriverInfo's +0x730;
 //   for an opponent that completed the race (status 1) with no 0-60 / quarter time, the random
 //   ones from its RideInfo (+0x438..+0x440, bRandom) and drag's GetTheoreticalTopSpeed one.
-static void construct_entry(RaceStatsEntry* e, const Race* r, const RacingCar* rc) {
+static void construct_entry(RaceStatsEntry* e, const Race* r, const RacingCar* rc, const RaceStatsDrift* d) {
 	memset(e, 0, sizeof *e);
 	const bool human = r->input && r->input[rc->car].isPlayer;
 	e->rank = rc->rank;
@@ -21,6 +18,11 @@ static void construct_entry(RaceStatsEntry* e, const Race* r, const RacingCar* r
 	e->topSpeed = rc->topSpeed;
 	e->avgSpeed = rc->avgSpeed;
 	e->lapsDone = rc->lapsDone;
+	float best = 0.0f;  // GetBestLapScore: +0xe0's 11 floats, from DAT_8026afc8 (0)
+	for (int i = 0; i < RACE_MAX_LAPS; i++)
+		if (rc->lapScore[i] > best)
+			best = rc->lapScore[i];
+	e->bestLapScore = (int)best;
 	e->progress = rc->progress;
 	if (r->input)
 		e->distance = r->input[rc->car].distance;  // Car +0x3b4
@@ -32,11 +34,26 @@ static void construct_entry(RaceStatsEntry* e, const Race* r, const RacingCar* r
 	if (rc->lapsDone > 0)
 		e->bestLap = rc->bestSplit[r->finishBoundary];  // GetBestLapTime 0x800358a8
 	e->player = human ? 0 : -1;  // Player +0x22 (PORT: one player)
-	// Laps 1..TheRaceParameters +0x30 (at most 10).
+	// +0x148 0, +0x14c 0.0; a human in a drift race (TheRaceParameters +0x64 or r13-0x7a58): the
+	// accumulator's first moment (DRIFT) +0x34 as an int and +0x30.
+	if (human && r->params.drift && d) {
+		e->bestDrift = (int)d->bestPoints;
+		e->longestDrift = d->bestDur;
+	}
+	// Laps 1..TheRaceParameters +0x30 (at most 10): the times, the lap score rounded (+ 0.5,
+	// DAT_802740f0), its running total from +0xf4, a human's place after the lap (+0xa3c).
 	for (int l = 1; l <= r->params.laps && l <= 10; l++) {
 		e->lapTime[l] = rc->lapTime[l];
 		e->lapTotal[l] = rc->lapTotal[l];
+		e->lapScore[l] = (int)(rc->lapScore[l] + 0.5f);
+		e->lapScoreSum[l] = e->lapScoreSum[l - 1] + e->lapScore[l];
+		if (human && d)
+			e->driftLapPos[l - 1] = d->lapPos[l - 1];
 	}
+	// A drift race: the entry's place is its place after the last lap (+0x120[laps - 1]; an AI's
+	// 0).
+	if (r->params.drift && r->params.laps >= 1 && r->params.laps <= 10)
+		e->rank = e->driftLapPos[r->params.laps - 1];
 	if (e->status == RACE_FINISH_KNOCKED_OUT)
 		e->raceTime = 0;
 }
@@ -57,8 +74,9 @@ static bool sort_by_time(const RaceStatsEntry* a, const RaceStatsEntry* b, int l
 // cFinishedRaceStats::CalculatePositionsForEachLap 0x800ba838: a list of the entries in race
 // order; for each lap 1..min(laps, 11) bList::Sort 0x8016749c (a bubble sort: a pair out of order
 // swaps, passes until none does) by SortRacingCarByTime, then each entry's position after that
-// lap is its place in the list and first place counts a lap led. Not yet: the drift branch
-// (TheRaceParameters +0x64 or r13-0x7a58: laps led by SortRacingCarByScore and the lap scores).
+// lap is its place in the list and first place counts a lap led. A drift race (TheRaceParameters
+// +0x64 or r13-0x7a58) counts again: laps led are the laps whose +0x120 place is 1 (retail sorts
+// the list by SortRacingCarByScore each lap first, which the count does not read).
 static void calc_positions_for_each_lap(RaceStats* s, const Race* r) {
 	RaceStatsEntry* list[RACE_MAX_CARS];
 	const int n = s->count;
@@ -87,13 +105,22 @@ static void calc_positions_for_each_lap(RaceStats* s, const Race* r) {
 				list[i]->lapsLed++;
 		}
 	}
+	if (r->params.drift) {
+		for (int i = 0; i < n; i++)
+			s->e[i].lapsLed = 0;
+		for (int l = 1; l <= laps; l++)
+			for (int i = 0; i < n; i++)
+				// NFSUG-3DS: retail's lap 11 reads +0x148; the port keeps it out.
+				if (l <= 10 && s->e[i].driftLapPos[l - 1] == 1)
+					s->e[i].lapsLed++;
+	}
 }
 
-void racestats_construct(RaceStats* s, const Race* r) {
+void racestats_construct(RaceStats* s, const Race* r, const RaceStatsDrift* d) {
 	s->count = 0;
 	for (int i = 0; i < r->numCars && i < RACE_MAX_CARS; i++)
 		if (r->order[i])
-			construct_entry(&s->e[s->count++], r, r->order[i]);
+			construct_entry(&s->e[s->count++], r, r->order[i], d);
 	calc_positions_for_each_lap(s, r);
 }
 
@@ -102,6 +129,16 @@ const RaceStatsEntry* racestats_for_driver(const RaceStats* s, int car) {
 		if (s->e[i].car == car)
 			return &s->e[i];
 	return NULL;
+}
+
+void racestats_add_fake_drifter(RaceStats* s, int id, int rank) {
+	if (s->count >= RACE_MAX_CARS)
+		return;
+	RaceStatsEntry* e = &s->e[s->count++];
+	memset(e, 0, sizeof *e);
+	e->rank = rank;
+	e->car = id;
+	e->player = -1;
 }
 
 const RaceStatsEntry* racestats_finisher(const RaceStats* s, int rank) {

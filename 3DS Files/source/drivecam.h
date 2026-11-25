@@ -70,6 +70,12 @@ typedef struct {
 	float nearZ;                // Camera +0xbc
 	bool carNotToRender;        // Camera +0x274 (the car when the POV is not outside)
 	bool renderDash;            // Camera +0x278
+	// PORT: the player's tShaker (CameraShakers[0] 0x8034d34c, 0x20 bytes; one player here).
+	float shakeDir[3];          // +0x0: -(the start vector)
+	bool shakeOn;               // +0x10: the envelope (ShakeAmplitudePoints) or none
+	float shakeT;               // +0x14: the envelope time, 0 .. 1
+	float shakeDur;             // +0x18: seconds
+	float shakeFreq;            // +0x1c: the on / off flicker, per envelope time
 } DriveCam;
 
 // DriveCameraMover::__ct 0x800970ec as Player::ChangeCameraMover 0x8002bf0c makes it (lookback

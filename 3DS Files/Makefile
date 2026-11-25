@@ -45,8 +45,8 @@ APP_AUTHOR		:= Octoblimp
 # 0.1.0: first boot-to-menu build (TASKS.md #40-#44). 0.2.0: in-game audio (#75).
 # MINOR has 6 bits (0..63), MICRO 4 (0..15).
 APP_VERSION_MAJOR	:= 0
-APP_VERSION_MINOR	:= 2
-APP_VERSION_MICRO	:= 0
+APP_VERSION_MINOR	:= 3
+APP_VERSION_MICRO	:= 1
 
 # The HOME Menu banner (a spinning 3D logo, CGFX), its stereo sound and the
 # icon, made from the PC data by tools/make_banner.py (build_cia.ps1 runs it
@@ -129,7 +129,7 @@ PICAFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.v.pica)))
 # switches in a frame.
 # UG1 (#93 stage 3): the backdrop's programs (UG2's list was: scene scenehl scenerf carsh carenv
 # car envmap particle post carge).
-export SHADER_GROUP := scene carsh carspec carenv envmap hudmap
+export SHADER_GROUP := scene carsh carspec carenv envmap hudmap wetroad
 PICAFILES	:=	$(filter-out $(addsuffix .v.pica,$(SHADER_GROUP)),$(PICAFILES))
 WORLDSH		:=	$(if $(strip $(SHADER_GROUP)),worldsh,)
 

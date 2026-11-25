@@ -218,6 +218,8 @@ static void parse_objd(const u8* payload, size_t n, FngParseState* st) {
 				w->posY = read_float(data, 0x20);
 				w->posDepth = read_float(data, 0x24);
 				w->hasPos = true;
+				for (int c = 0; c < 3; c++)
+					w->pivot[c] = read_float(data, 0x10 + 4 * c);
 			}
 			if (length >= 0x38) {
 				// Rotation quaternion (see fng.h), reduced to the

@@ -2,8 +2,7 @@
  * Speed.elf). See race.h for the class map. Every function names its Speed.elf address; constants
  * cite theirs (DAT_8026xxxx). PORT marks what has no retail counterpart, NFSUG-3DS changes.
  *
- * Not yet (each named where it would run): the drift
- * score (UpdateDriftScore: DriftManager / StylePointsAccumulator), the replay manager's events
+ * Not yet (each named where it would run): the replay manager's events
  * (MonitorLeadership, CrossFinishLine) and its playback branch, SetInitialRoutesForAI, the AI top
  * speed estimate, traffic cars' movement mode at the start, the FE's start-race screens, the car
  * blink (BlinkBlinkPoof) and the AI goal a finished AI car gets, GracePeriodIsActive (catch-up).
@@ -312,6 +311,31 @@ static bool check_boundary_crossing(const Race* r, const RacingCar* rc, float cu
 }
 
 // RacingCar::UpdateLapCounts 0x80034df8.
+// RacingCar::UpdateDriftScore 0x80034bd8 (a drift race: TheRaceParameters +0x64 or r13-0x7a58).
+// Finishing, a human's DriftManager::Update, MiscStyleManager::Update, ForceFinishAll and the
+// accumulator's Update run once more and the DRIFT moment is switched off (Race::driftFinish). The
+// score is a human's DRIFT total (an AI's 0); the lap's (lapScore[the completed lap, or the next
+// one, at most the race's laps]) takes the most of it since the lap began (+0x10c), which moves on
+// with each completed lap.
+static void update_drift_score(Race* r, RacingCar* rc, bool finishing) {
+	if (!r->params.drift)
+		return;
+	const RaceCarInput* in = car_in(r, rc);
+	float score = 0.0f;
+	if (in->isPlayer)
+		score = finishing && r->driftFinish ? r->driftFinish(r->driftCtx) : in->driftScore;
+	int lap = rc->lapsDone;
+	if (!rc->lapCompleted)
+		lap = lap + 1 < r->laps ? lap + 1 : r->laps;
+	if (lap < 0 || lap >= RACE_MAX_LAPS)
+		return;
+	const float d = score - rc->scoreBase;
+	if (d > rc->lapScore[lap])
+		rc->lapScore[lap] = d;
+	if (rc->lapCompleted)
+		rc->scoreBase = score;
+}
+
 static void update_lap_counts(Race* r, RacingCar* rc) {
 	const RaceCarInput* in = car_in(r, rc);
 	rc->newBoundary = 0;
@@ -390,7 +414,7 @@ static void update_lap_counts(Race* r, RacingCar* rc) {
 	if (r->clock->elapsed > 0.0f)  // WorldTimeElapsed; DAT_8026afa8 / afac
 		rc->progressRate = ((rc->progress - prev) / r->clock->elapsed) * 0.667f + rc->progressRate * 0.333f;
 	rc->prevPercent = cur;
-	// UpdateDriftScore(false) would run here: not yet (drift scoring).
+	update_drift_score(r, rc, false);
 }
 
 // RacingCar::Init 0x80034688.
@@ -632,7 +656,7 @@ void race_finish_car(Race* r, int idx, int rank, bool blink, int reason) {  // F
 	}
 	rc->finishReason = (int16_t)reason;
 	rc->leaderKey = rc->progress;
-	// UpdateDriftScore(true): not yet (drift scoring).
+	update_drift_score(r, rc, true);
 	if (rank == 0) {
 		rc->finishRank = (int8_t)next_finish_rank(r);
 		if (rc->lapsDone == r->laps)
@@ -677,7 +701,14 @@ void race_update(Race* r) {  // Race::Update 0x80036c58
 			RacingCar* rc = r->order[i];
 			if (rc->finishReason == 0 && car_in(r, rc)->isPlayer && r->forcePlayer == rc->car) {
 				race_finish_car(r, i, r->forceRank, false, 1);
-				// (the drift race's forced lap score, DAT_8026b1b4: not yet)
+				// 0x80036df0..0x80036e3c: a drift race forced to first place -- the last lap's score
+				// (+0xe0[Race +0x540]) 1e6 (DAT_8026b1b4) and the Player's +0xa3c[laps - 1] the place.
+				if (r->params.drift && r->forceRank == 1) {
+					if (r->laps >= 0 && r->laps < RACE_MAX_LAPS)
+						rc->lapScore[r->laps] = 1e6f;
+					if (r->driftLapPos)
+						r->driftLapPos(r->driftCtx, r->laps, r->forceRank);
+				}
 				break;
 			}
 		}

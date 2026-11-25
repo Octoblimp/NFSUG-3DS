@@ -44,6 +44,7 @@ FILES = [
     ("FRONTEND/FRONTB.LZC", "BeginGameFlowLoadingFrontEnd 0x80049338"),
     ("GLOBAL/INGAMEB.LZC", "BeginGameFlowLoadingTrackCommon 0x8004985c: the in-game FE packages"),
     ("GLOBAL/INGAMEB.BUN", "the same load's textures file (InGameTextures: the HUD's)"),
+    ("FRONTEND/MAGAZINE_TEXTURES.BIN", "LoadMagazineTextures 0x80128288: the career magazine covers (MagazineScreen, #66)"),
     ("MOVIES/NA_BOOT.MAD", "LS_EAlogo, EAlogoBumperScreen 0x800ed06c"),
     ("MOVIES/PSA.MAD", "LS_PSAMovie, PSAMovieScreen 0x800ed190"),
     ("MOVIES/E3_TITLE.MAD", "LS_IntroFMV, IntroFMVScreen 0x800ecf80"),
@@ -56,6 +57,9 @@ FILES = [
     ("SOUND/GLOBAL/FE_COMMON_MB.ABK", "EAXCommon's bank: the menu sounds (fesound.c, #31)"),
     ("SOUND/STRMBANK/STRM_MUSIC_UG0_MB.ABK", "the music streams' offsets (femusic.c, #31)"),
     ("SNDSTREAMS/STRM_MUSIC_UG0_MB.AST", "EA Trax: the music, 27 streams, 133 MB (femusic.c, #31)"),
+    ("SOUND/STRMBANK/STRM_ENGLISH_SPEECH_MB.ABK", "the speech streams' offsets (fespeech.c, #75)"),
+    ("SPEECHSTREAMS/STRM_ENGLISH_SPEECH_MB.AST", "the front end's speech, 277 streams, 18 MB (fespeech.c, #75; "
+     "the PC ships only English)"),
 ]
 
 # The car files carbuild.c reads (#93 step B): the shared ones, then each player car's (the 20

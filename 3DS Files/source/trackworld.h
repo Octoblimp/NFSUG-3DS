@@ -41,6 +41,9 @@ void trackworld_set_stream_position(const float pos[2], const float vel[2]);
 // Draws what WhatSectionsShouldWeDraw would: the camera's drivable section's visible sections
 // and every loaded Z (26xx) section. `vp` is projection x view. Between model3d_begin/_end.
 void trackworld_draw(const C3D_Mtx* vp);
+// NFSUG-3DS (#56): the reflection view's scenery (track_pack.py's mirrored runs 3..5), for the
+// wet road's picture. The same `vp` as trackworld_draw; between model3d_begin/_end.
+void trackworld_draw_reflection(const C3D_Mtx* vp);
 // DrawAScenery's LODs (trackworld.c): the view's position and H (256 / tan(fov / 2)) for the
 // next trackworld_draw.
 void trackworld_set_lod_view(const float eye[3], float H);

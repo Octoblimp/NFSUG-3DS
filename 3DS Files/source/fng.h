@@ -86,6 +86,8 @@ typedef struct {
 	// 640x480 canvas, +Y down); posDepth is z-order, not a screen axis. See
 	// the comment block above for how this was pinned down.
 	float posX, posY, posDepth;
+	// SA +0x10..+0x18: the pivot (cFEngRender::MakeRenderMatrix turns the object about it).
+	float pivot[3];
 	// SA offset +0x00..+0x10: the object's Color track, four u32 channels in
 	// B,G,R,A order, each 0-255 -- an FEColor laid out verbatim. Track index
 	// 0 in the same GetDataOffset__8FEObject18FEKeyTrack_Indices layout the
@@ -237,10 +239,11 @@ typedef struct {
 	bool hasJustify;
 	u32 justify;
 	// Sw tag: FEString+0x74 (ReadObjectTags 0x8013bbac), the word-wrap
-	// width. FEngFont's line walkers -- GetLineWidth (0x8014ca0c),
-	// GetNumWordWrappedLines (0x8014cf54), RenderString (0x8014c1f0) -- end a
-	// line once the sum of its glyph advances, in the font's own unscaled
-	// units, reaches it, going back to the last space. 0 means no wrap.
+	// width. FEngFont's line walkers -- GetLineWidth (0x80102138) and
+	// RenderString (0x80101bbc) -- end a line once the sum of its glyph
+	// advances, in the font's own unscaled units, passes it, going back to the
+	// last space (main.c wrap_line). 0 means no wrap. (The addresses here once
+	// read 0x8014ca0c / 0x8014cf54 / 0x8014c1f0: those are sound code.)
 	bool hasMaxWidth;
 	u32 maxWidth;
 	// Sl tag: FEString+0x70 (ReadObjectTags' 0x6c53 arm), extra space between

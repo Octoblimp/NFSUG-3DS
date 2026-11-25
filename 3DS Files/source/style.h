@@ -15,8 +15,10 @@
 //   (0x80033090). Constants are named where they are used (style.c).
 //
 // The port has one player, offline: the moments enabled are those whose record mask has bit 1
-// (the ctor's mask for a game neither online, split-screen nor DAT_802f56fc). Drift races and
-// their DriftManager are not ported, so DRIFT and its levels never trigger.
+// (the ctor's mask for a game neither online, split-screen nor DAT_802f56fc). A drift race's
+// DriftManager (drift.c) runs between the MiscStyleManager and the accumulator, as
+// Player::UpdateGameState orders them, and drives DRIFT, BONUS ZONE, WALL IMPACT, CHAINED DRIFT and
+// the KING DRIFT levels (4..10) through the functions at the end of this header.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -57,6 +59,10 @@ typedef struct {
 	int nosStart;             // CarState +0x3b8's Timer: a new value is a new burn
 	const CollWorld* coll;    // the collision world (the near-miss scan)
 	bool carBlink[CW_MAX_CARS];  // each car slot's Car::IsBlinking
+	// A drift race's (TheRaceParameters +0x64): DriftManager::Update runs (drift.c).
+	bool drift;
+	int terrain[4];           // Car +0x350: each wheel's eTerrainType (3 a bonus zone)
+	bool wrongWay;            // Player +0x48c: DetectWrongWay's answer
 } StyleInput;
 
 // One moment as FEUpdateStylePoints hands it to the HUD (the frame's list).
@@ -71,8 +77,9 @@ typedef struct {
 
 // LoaderStyleMomentsInfo over GLOBALB. False without the chunk.
 bool style_load(const uint8_t* globalB, uint32_t len);
-// Player's ctor: a new StylePointsAccumulator and MiscStyleManager (the race's start).
-void style_start(void);
+// Player's ctor: a new StylePointsAccumulator and MiscStyleManager (the race's start); the
+// moments on are those of the race's kind (drift, drag, else a circuit / sprint / knockout).
+void style_start(bool drift, bool drag);
 // Player::UpdateGameState's MiscStyleManager::Update then StylePointsAccumulator::Update, once a
 // frame after the race's step. `hud` false: FEUpdateStylePoints' feature bit is off (the list is
 // not kept).
@@ -87,3 +94,28 @@ int style_take_hud_list(StyleHudMoment* out, int max);
 uint32_t style_name(int type);
 // PORT: the per-type totals (StyleMoment +0x2c), for the log.
 float style_moment_total(int type);
+// StyleMoment +0x30 (the longest it ran, seconds) and +0x34 (its most points in one go), as
+// FinishedRaceStatsEntry::Construct 0x800ba1ec reads them off the accumulator's first moment.
+float style_moment_best_dur(int type);
+float style_moment_best_points(int type);
+
+// ---- what DriftManager (drift.c) reaches into ----
+void style_trigger(int type, float intensity);   // TriggerMoment 0x8003871c
+void style_abort(int type);                      // AbortMoment 0x80038750
+void style_clear_multiplier(int type);           // ClearMultiplier 0x8003879c
+void style_set_multiplier(int type, int mult);   // StyleMoment::SetMultiplier 0x800383b0
+void style_force_finish_all(void);               // ForceFinishAll 0x800387d0
+// The accumulator's Update alone (UpdateDriftScore's pass; the HUD list kept).
+void style_update_accumulator(float dt);
+int style_moment_state(int type);                // StyleMoment +0x10
+float style_moment_points(int type);             // StyleMoment +0x24
+void style_moment_set_enabled(int type, bool on);  // StyleMoment +0x14
+void style_moment_set_counts(int type, bool on);   // StyleMoment +0x18 (in the race's total)
+float style_info_value8(int type);               // its StyleMomentsInfo +0x08 (KING DRIFT: the points)
+void style_dirty_clean_run(void);                // MiscStyleManager::DirtyCleanRun 0x8003a2b0
+float style_time_since_collision(void);          // GetTimeSinceLastCollision 0x8003a234
+float style_last_impulse(void);                  // MiscStyleManager +0x3c
+int style_last_collision_type(void);             // MiscStyleManager +0x40 (3 a wall)
+float style_car_yaw(const StyleInput* in);       // CarState::GetYaw 0x8006be80
+// MiscStyleManager::Update alone (UpdateDriftScore's pass).
+void style_update_misc(const StyleInput* in);

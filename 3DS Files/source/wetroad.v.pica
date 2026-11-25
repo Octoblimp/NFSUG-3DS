@@ -1,0 +1,56 @@
+; NFSUG-3DS wetroad.v.pica -- the wet road (TASKS.md #56, docs/retail_wet_road.md).
+;
+; Retail (ps_Model 2, epRenderStrips 0x80006100): a road solid (eSolid flag 0x40) gets texgen 1 =
+; its position through the reflection projection (C_MTXLightPerspective(fovy, aspect, 0.5, -0.5,
+; 0.5, 0.5) x view): clip space to texture space, so each point samples the reflection picture
+; where it lands on the screen. Here the picture was drawn with the same projection x view (mvp),
+; so the texcoord is the clip position's (x, y) scaled and offset by w:
+;
+;   s = wet.x * x + wet.z * w,  t = wet.y * y + wet.w * w,  q = w
+;
+; on texture unit 0 in projection mode (the only unit that divides by texcoord0w). The road's own
+; texture goes on unit 1 (texcoord1). The colour is the baked light, as scene.v.pica hands it on
+; with model3d.c's uniforms (ambient 0, gain 1, 1/gamma 1).
+
+.fvec mvp[4]
+.fvec posoff
+.fvec wet
+
+.constf myconst(0.0, 1.0, -1.0, 0.5)
+.alias  ones  myconst.yyyy
+
+.out outpos position
+.out outtc0 texcoord0
+.out outtcw texcoord0w
+.out outtc1 texcoord1
+.out outclr color
+
+.alias inpos v0
+.alias inclr v1
+.alias intex v2
+
+.proc main_wetroad
+	add r0.xyz, -posoff, inpos
+	mov r0.w,   ones
+
+	dp4 r1.x, mvp[0], r0
+	dp4 r1.y, mvp[1], r0
+	dp4 r1.z, mvp[2], r0
+	dp4 r1.w, mvp[3], r0
+	mov outpos, r1
+
+	; (wet.x x, wet.y y) + (wet.z w, wet.w w). One uniform per op: wet goes to a temporary.
+	mov r2, wet
+	mul r3.xy, r2.xyyy, r1.xyyy
+	mul r4.xy, r2.zwww, r1.wwww
+	add r3.xy, r3.xyyy, r4.xyyy
+	mov outtc0, r3.xyyy
+	mov outtcw, r1.wwww
+	mov outtc1, intex
+
+	mov outclr.xyz, inclr
+	mov outclr.w, ones
+	end
+.end
+
+.entry main_wetroad

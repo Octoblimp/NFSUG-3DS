@@ -110,6 +110,7 @@ typedef struct LodGroup {
 	u8 pad[3];
 } LodGroup;
 #define LOD_H (256.0f / 0.8390996f) // track_pack.py LOD_H
+#define RUN_REFLECT 3 // track_pack.py RUN_REFLECT: the reflection view's runs are 3..5
 #define GROUP_RECORD_SIZE 0x28 // track_pack.py GROUP_RECORD
 
 static float s_lodEye[3];
@@ -1024,16 +1025,18 @@ static bool box_in_planes(const float lo[3], const float hi[3]) {
 	return true;
 }
 
-static void lod_list(const C3D_Mtx* vp, WSec* s) {
+// `reflect` (#56): the reflection view's runs instead (track_pack.py RUN_REFLECT + the run).
+static void lod_list(const C3D_Mtx* vp, WSec* s, bool reflect) {
 	s->nlist = 0;
 	if (s_planesFor != vp) {
 		clip_planes(vp);
 		s_planesFor = vp;
 	}
-	const u8 dirRun = s_reverse ? 2 : 1;
+	const u8 base = reflect ? RUN_REFLECT : 0;
+	const u8 dirRun = base + (s_reverse ? 2 : 1);
 	for (int k = 0; k < s->ngroups; k++) {
 		const LodGroup* g = &s->groups[k];
-		if (!g->count || (g->run != 0 && g->run != dirRun))
+		if (!g->count || (g->run != base && g->run != dirRun))
 			continue;
 		float d2 = 0.0f;
 		for (int a = 0; a < 3; a++) {
@@ -1049,6 +1052,26 @@ static void lod_list(const C3D_Mtx* vp, WSec* s) {
 			s->list[s->nlist++] = (u16)(g->first + b);
 		s_lodDrawn++;
 	}
+}
+
+// NFSUG-3DS (#56): the reflection view's scenery (StuffScenery for eView 4 with cull flag 0x800):
+// each section's reflection runs, mirrored by track_pack.py. Only packs with LOD groups have them.
+void trackworld_draw_reflection(const C3D_Mtx* vp) {
+	if (!s_ready || !s_lodView)
+		return;
+	s_planesFor = NULL;
+	for (int pass = MODEL3D_OPAQUE; pass <= MODEL3D_BLENDED; pass++) {
+		for (int i = 0; i < s_nsec; i++) {
+			WSec* s = &s_sec[i];
+			if (s->state != SEC_LOADED || s->want != WANT_CURRENT || !s->groups ||
+			    !box_visible(vp, s->bbmin, s->bbmax))
+				continue;
+			if (pass == MODEL3D_OPAQUE)
+				lod_list(vp, s, true);
+			model3d_draw_list(s->m, vp, (Model3DPass)pass, s->list, s->nlist);
+		}
+	}
+	s_planesFor = NULL;
 }
 
 void trackworld_draw(const C3D_Mtx* vp) {
@@ -1067,7 +1090,7 @@ void trackworld_draw(const C3D_Mtx* vp) {
 				continue;
 			if (s->groups && s_lodView) {
 				if (pass == MODEL3D_OPAQUE)
-					lod_list(vp, s);
+					lod_list(vp, s, false);
 				model3d_draw_list(s->m, vp, (Model3DPass)pass, s->list, s->nlist);
 				continue;
 			}

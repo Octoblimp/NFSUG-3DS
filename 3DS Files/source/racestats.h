@@ -21,6 +21,13 @@ typedef struct {
 	int lapTime[11];     // +0x20: [lap] RacingCar +0x88 (lap 1..laps; [0] 0)
 	int lapTotal[11];    // +0x4c: [lap] RacingCar +0xb4
 	int lapsDone;        // +0x78: RacingCar +0x09
+	int bestLapScore;    // +0xc4: (int)GetBestLapScore 0x800358c4, the most of lapScore[] (from 0)
+	int lapScore[11];    // +0xc8: [lap] (int)(RacingCar +0xe0[lap] + 0.5) (lap 1..laps; [0] 0)
+	int lapScoreSum[11]; // +0xf4: [lap] the running total of lapScore[]
+	int driftLapPos[10]; // +0x120: [lap - 1] a human's Player +0xa3c (DriftManager's leaderboard
+	                     //         place after the lap); 0 for an AI
+	int bestDrift;       // +0x148: a drift race's human: (int) the DRIFT moment's +0x34 (best points)
+	float longestDrift;  // +0x14c: and its +0x30 (the longest drift, seconds)
 	float progress;      // +0x7c: RacingCar +0x14
 	int lapPos[10];      // +0x80: [lap - 1] the race position after that lap
 	                     //        (CalculatePositionsForEachLap)
@@ -43,7 +50,18 @@ typedef struct {
 // cFinishedRaceStats::Construct 0x800ba72c for a finished race (RacingCar::GetPlayer: the input
 // car's isPlayer), then CalculatePositionsForEachLap 0x800ba838. Not yet: the entry fields listed in
 // racestats.c.
-void racestats_construct(RaceStats* s, const Race* r);
+// The player's drift numbers (DriftManager +0x38, the DRIFT moment's +0x34 / +0x30); NULL: none.
+typedef struct {
+	int lapPos[10];
+	float bestPoints;
+	float bestDur;
+} RaceStatsDrift;
+void racestats_construct(RaceStats* s, const Race* r, const RaceStatsDrift* d);
+// AddFakeDrifter 0x800ba6e8 (ConstructFakeDrifter 0x800ba1b0): an entry for drift leaderboard
+// driver `id` (100..) -- +0x00 its leaderboard place, +0x04 the id, the rest 0. CalculateUnofficial-
+// ResultsRace 0x801b8978 / CommitResultsRace add 100, 101, 102 after a drift race (FERaceEvent
+// +0x58a4 3). No room: nothing.
+void racestats_add_fake_drifter(RaceStats* s, int id, int rank);
 // GetStatsForDriver 0x800ba7b4 (by +0x04), GetFinisher 0x800ba7f4 (by +0x00). NULL if none.
 const RaceStatsEntry* racestats_for_driver(const RaceStats* s, int car);
 const RaceStatsEntry* racestats_finisher(const RaceStats* s, int rank);

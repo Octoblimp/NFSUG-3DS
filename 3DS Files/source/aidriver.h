@@ -32,21 +32,27 @@
 #define AI_TICKS_PER_SECOND 4000  // WorldTimer ticks (r13 - 0x5508; 0.00025 s each)
 #define AI_MAX_RACERS 8           // the think round robin is frame % 8
 #define AI_MAX_NEARBY 16          // NearbyAvoidableList: 16 entries of 0x38 bytes (+0x8..+0x388)
+#define AI_MAX_HITS 8             // PORT: the Collisions with other cars the caller passes
 #define AI_MAX_AVOIDABLES 16      // PORT: the AvoidableList (r13 - 0x5524) is a linked list
 
 // AIActionType (the values ChooseNewAction 0x80068374 switches on).
 enum {
 	AI_ACTION_PASS = 0,
 	AI_ACTION_AVOID_AVOIDABLE = 1,
+	AI_ACTION_AVOID_CROSS_TRAFFIC = 2, // AIActionAvoidCrossTraffic (the ambient cross traffic)
 	AI_ACTION_AVOID_AS_TRAFFIC = 3,    // AIActionAvoidAvoidableAsTraffic (a traffic car's)
 	AI_ACTION_DRAFT = 4,
 	AI_ACTION_BLOCK = 5,
 	AI_ACTION_JUST_DRIVE = 7,
 	AI_ACTION_DRIVE_TRAFFIC_LANE = 8,  // AIActionDriveTrafficLane (a traffic car's default)
 	AI_ACTION_PULL_OVER = 9,
+	AI_ACTION_I_JUST_GOT_HIT = 12,     // AIActionIJustGotHit
+	AI_ACTION_I_JUST_GOT_HIT_DRAG = 13, // AIActionIJustGotHitDragRace
+	AI_ACTION_HIT_WALL_DRAG = 16,      // AIActionHitWallDragRace
 	AI_ACTION_GET_UNSTUCK = 10,
 	AI_ACTION_ACCIDENT_RECOVERY = 14,
 	AI_ACTION_END_OF_RACE = 17,
+	AI_ACTION_OBEY_INTERSECTIONS = 0x12,  // AIActionObeyTrafficIntersections (a traffic car's)
 	AI_ACTION_CHOOSE = 0x14  // "let the goal choose" (AICarController +0x3f4's idle value)
 };
 
@@ -89,6 +95,7 @@ typedef struct {
 	bool drag;               // a drag race: DAT_802f5730 (TheRaceParameters +0x60) or r13 - 0x7a54
 	int laps;                // TheRaceParameters +0x30 (DAT_802f5700): the race's laps
 	float startPercent;      // Race +0x550[+0x54e]: the start line's track percent (0..100)
+	float secsToGo;          // Race::GetNumSecondsUntilGoWillBeDisplayed 0x80037ba4 (race.c)
 	int numRacers;           // World +0x20 - +0x1c: the AI racers in the round robin
 	int numTraffic;          // World +0x18 - +0x24: the traffic cars in theirs
 	const uint8_t* difficulty;  // TheDifficultyInfo 0x8030740c (GLOBALB chunk 0x34B00), LE
@@ -96,6 +103,19 @@ typedef struct {
 	uint32_t seed;           // World::Random's seed (World +0x?, bRandom)
 	AiAvoidable* avoidables[AI_MAX_AVOIDABLES];  // the AvoidableList (r13 - 0x5524), in order
 	int numAvoidables;
+	// DecideBoostFactor 0x8004c534's inputs (the catch-up rubber band), set by the caller.
+	bool catchUp;            // TheRaceParameters +0x128 (DAT_802f57f8): the catch-up option
+	bool pointToPoint;       // +0x2c (DAT_802f56fc)
+	int traffic;             // +0x10 (DAT_802f56e0): the traffic option (2 / 3: the other graphs)
+	int numPlayers;          // +0x34 (DAT_802f5704)
+	float trackLength;       // TheTrackPathManager +0x00, m
+	uint32_t raceTime;       // Race +0x14, ticks
+	bool havePlayer;         // player 1's RacingCar (r13 - 0x7ab4, numPlayers == 1)
+	float playerProgress;    // its RacingCar +0x14 (laps + the lap fraction)
+	int playerRank;          // its RacingCar +0x0a (1 = leader)
+	float playerSpeed;       // its Car +0x3d0, m/s
+	float playerSpeedRatio;  // Player::GetSpeedRatio 0x80031bd4: Player +0xa8's mean
+	float playerWeight;      // TheRaceParameters +0x12c[player] (InitWithDefaults 0x80033128: 1)
 } AiWorld;
 
 // AIAction (0x1ec..0x1f4 bytes: AIPlan +0..+0x10, the DriveTarget at +0x14).
@@ -126,6 +146,22 @@ typedef struct {
 	uint32_t passTick; // Pass +0x1f0: when the target was (re)chosen
 	float avTime;      // AvoidAvoidableAsTraffic +0x1ec: the time to the car ahead
 	float avThresh;    // AvoidAvoidableAsTraffic +0x1f0: the following distance (30)
+	// AvoidAvoidable (+0x1e8 is `av`, the car it avoids).
+	float aaF;         // +0x1ec: the ctor's float (ChooseNewAction passes the score's bool, 0 / 1)
+	bool aaOk;         // +0x1f0: the last MakeNewChoice / IsDriveable found a way
+	uint32_t aaTick;   // +0x1f4: when the choice was last made
+	uint32_t aaStart;  // +0x1f8
+	float aaEnd;       // +0x1fc: the ctor's float + 2: done that many seconds after the start
+	bool aaSide;       // +0x200: the choice is on the preferred side
+	// AvoidCrossTraffic (+0x1e8 `av`, the car; +0x1ec `avTime`, the time to it).
+	const struct CrossTrafficEmitter* ctEmitter;  // +0x1f0: its emitter (a traffic car's +0x4d0)
+	float ctWindow;    // +0x1f4: the ctor's float (ChooseNewAction's DAT_8026d080: 2 s)
+	uint32_t ctStart;  // +0x1f8
+	float ctEnd;       // +0x1fc: the time to it + 2 (DAT_8026d878)
+	// ObeyTrafficIntersections.
+	struct TrafficIntersection* oiInter;  // +0x1e8: the intersection ahead
+	bool oiStopped;    // +0x1ec: came to a stop at it (MustStopBeforeProceeding then lets it go)
+	int oiWay;         // +0x1f0: DecideWayToProceed's eIntersectionWayToProceed (unused retail)
 } AiAction;
 
 // NearbyAvoidable (0x38 bytes): one car around, relative to the FuturePoints.
@@ -164,6 +200,12 @@ typedef struct AiCar {
 	int lapsDone;            // PORT: RacingCar +0x09 (Car +0x1c +9), set by the caller
 	bool wallContact;        // PORT: one of the car's Collisions has a wallish track polygon
 	                         // (IsWallInvolved 0x8006dd0c), set by the caller
+	// PORT: the car's live Collisions with other cars (CollisionBody +0x1a, GetCollision; the
+	// Collision's +0x48 impulse sum), in list order, set by the caller (coll_world_car_hits).
+	const AiAvoidable* hitAv[AI_MAX_HITS];
+	float hitImpulse[AI_MAX_HITS];
+	int numHits;
+	float dragLaunch;        // +0x494: a drag race's launch time (0 unset; < 0: s before the GO)
 
 	// DrivingInformation (AICarController +0x2c).
 	DrivingLocation loc;     // +0x38c
@@ -198,7 +240,14 @@ typedef struct AiCar {
 	int personality;         // PORT: GetPersonalityType (DriverInfo +0x72e), 0 unless set
 	int lastLoggedAction;    // PORT: for the action-change log line
 	float thinkTimer;        // +0x3f0
-	float boost;             // +0x4ac: DecideBoostFactor's (catch-up: not yet, 1)
+	float boost;             // +0x4ac: DecideBoostFactor's factor (unclamped; the line speed's)
+	float carBoost;          // Car +0x400: the same, at least 1 (the caller's carsim_set_boost)
+	bool boostOn;            // +0x46c: 1 from the ctor (a racer); traffic: 0
+	uint32_t boostTick;      // +0x420: the last update
+	bool boostTarget;        // +0x470: the player it rubber-bands to (player 1 here)
+	float progress;          // PORT: its RacingCar +0x14, set by the caller
+	int rank;                // PORT: its RacingCar +0x0a, set by the caller
+	float boostDist, boostPos, boostSpeed;  // PORT: the factor's parts, for the log
 	int stuckTimer;          // +0x42c: ticks to the next stuck sample (6000)
 	AiAverage stuckAvg;      // +0x430: Average(10) of the progress rate
 	int unstuckTimer;        // AIDriver +0x4c0 (6000)
@@ -225,6 +274,17 @@ typedef struct AiCar {
 	// count, each Collision's +0x48 impulse sum), set by the caller before ai_traffic_step.
 	int collCount;
 	float collMaxImpulse;
+
+	// Car's headlights and horn (Car::HonkAndOrBlinkHeadlights 0x80027d10, UpdateHeadlightsAndHorn
+	// 0x80027d90): a traffic car flashes and honks at the player it slows for.
+	bool hbLights;           // Car +0x81c: flash the headlights while on
+	bool hbHorn;             // Car +0x820: sound the horn while on
+	bool hbTwice;            // Car +0x824: 0 a second burst after a gap of d1
+	uint32_t hbTick;         // Car +0x828: when it started
+	float hbD1, hbD3, hbD2;  // Car +0x82c / +0x830 / +0x834: the on time, the second burst's, the gap
+	bool brightLights;       // Car +0x83c: the headlights' +1 (CarRenderInfo::RenderFlare)
+	bool hornOn;             // the driver's honk (vtable +0x9c / +0xa4 / +0xac)
+	int hbCount;             // PORT: bursts started (the test log)
 } AiCar;
 
 // AIDriver::AIDriver(Car*) 0x80067f78 (+ AICarController / CarController ctors). `slot` is the
@@ -236,6 +296,9 @@ void ai_just_reset(AiCar* a);
 // One frame: AIDriver::Think 0x800682bc (the controller's think on its round-robin frame), then
 // PsychoDriver::Drive 0x80063b50, then the controls into the CarSim (pd_apply).
 void ai_step(AiCar* a, float dt);
+// Car::UpdateHeadlightsAndHorn 0x80027d90 (Car::FinishMovement, every frame, any car but a
+// human's): brightLights and hornOn from the last HonkAndOrBlinkHeadlights.
+void ai_update_headlights_and_horn(AiCar* a);
 // The start-line state (PsychoDriver::EnableStartLineState 0x800698bc / Disable 0x800698c8):
 // on during the countdown (revs in neutral, brakes on), off at the GO (low gear, launch).
 void ai_set_start_line(AiCar* a, bool on);

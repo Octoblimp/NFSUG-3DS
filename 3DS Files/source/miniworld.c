@@ -313,7 +313,7 @@ static const struct {
 #define BLEND_MIN 0.3f         // 0x80271818
 #define DRIVE_TIME 1.5f        // HandleTick's states 1 and 3
 
-enum { MV_BLEND, MV_DRAMATIC, MV_WATCH_CAR, MV_ORBIT, MV_HOLD };
+enum { MV_BLEND, MV_DRAMATIC, MV_WATCH_CAR, MV_ORBIT, MV_HOLD, MV_MAGAZINE };
 static struct {
 	int mode;                                 // +0x2c
 	int idx;                                  // +0x30, the dramatic camera
@@ -323,6 +323,7 @@ static struct {
 	float lookX;                              // +0x150, the driving car's x
 	bool lookingAt;                           // +0x34, a part is looked at
 	float look[CD_N];                         // +0xd4..+0x100, its shot ([8] unused)
+	float mag[CD_N];                          // +0x108..+0x134, mode 5's shot (SetMagazineOrientation)
 	// PORT: the yaw L/R and the tilt the C-stick give the dramatic shots (retail has no orbit there), and
 	// the last input sent, as the scanner sends an event only on a change.
 	float yaw, pitch, inH, inV;
@@ -595,6 +596,10 @@ void miniworld_set_dramatic_mode(int mode) {
 void miniworld_input(u32 held, int cx, int cy) {
 	if (!miniworld_ready())
 		return;
+	// GarageMainScreen::HandleTick puts the magazine's shot back every tick while one is shown, so an
+	// orbit event has no effect there.
+	if (s_mv.mode == MV_MAGAZINE)
+		return;
 	// ORBIT_LEFT / ORBIT_RIGHT (0x3a / 0x3b): H = -+v/255, full on. LEFTRIGHT / UPDOWN (0x40 /
 	// 0x41) from the C-stick: H = -(v - 128)/128, V = -(v - 128)/128 with v = 0x80 + x and
 	// 0x80 - y, so right turns Z down and up raises the camera; v is a byte, so 1/128 steps.
@@ -839,6 +844,11 @@ static void autorotate_reset(void) {
 // x 0.05) (0x8027473c..0x80274750); both are ignored while the camera watches the driving car.
 static void autorotate_tick(void) {
 	const u64 now = osGetTime();
+	if (s_mv.mode == MV_MAGAZINE) {  // HandleTick with a magazine: r13-0x7498 0, the timers now
+		s_ar.on = false;
+		s_ar.lastInput = s_ar.phase = now;
+		return;
+	}
 	const bool idle = (float)(now - s_ar.lastInput) / 1000.0f > (s_ar.longDelay ? 120.0f : 30.0f);
 	if (!s_ar.on || !idle)
 		s_ar.phase = now;
@@ -963,11 +973,27 @@ static void draw_env_face(void* ctx, const C3D_Mtx* vp, const float eye[3], cons
 		model3d_draw(s_roadEnv, &mvp[k], MODEL3D_BLENDED);
 }
 
+// Update 0x80094788: mode 5 renders from +0x108 (the magazine's shot) in place of +0x38.
+static const float* mover_data(void) {
+	return s_mv.mode == MV_MAGAZINE ? s_mv.mag : s_mv.cur;
+}
+
+void miniworld_set_magazine_orientation(const float cd[13]) {
+	s_mv.mode = MV_MAGAZINE;
+	memcpy(s_mv.mag, cd, sizeof s_mv.mag);
+}
+
+void miniworld_reset_after_magazine(void) {
+	if (s_mv.mode == MV_MAGAZINE)
+		wlog("camera: ResetAfterMagazine -- the orbit");
+	s_mv.mode = MV_ORBIT;
+}
+
 void miniworld_draw(C3D_RenderTarget* top) {
 	if (!miniworld_ready())
 		return;
 	float eye[3], target[3], up[3];
-	camera_from_data(s_mv.cur, eye, target, up);
+	camera_from_data(mover_data(), eye, target, up);
 	dramatic_yaw(eye, target, up);
 	dramatic_pitch(eye, target);
 	// TheOnlyEnvMap, from the car + EnvMapEyeOffset (0, 0, 0.95) (0x80283654), turned to this
@@ -995,7 +1021,7 @@ void miniworld_draw(C3D_RenderTarget* top) {
 	} else
 		model3d_set_car_env(NULL, NULL);
 	C3D_Mtx proj, view, vp;
-	Mtx_PerspTilt(&proj, C3D_AngleFromDegrees(s_mv.cur[4]), CAM_ASPECT, CAM_NEAR,
+	Mtx_PerspTilt(&proj, C3D_AngleFromDegrees(mover_data()[4]), CAM_ASPECT, CAM_NEAR,
 		CAM_FAR, false);
 	Mtx_LookAt(&view, FVec3_New(eye[0], eye[1], eye[2]), FVec3_New(target[0], target[1], target[2]),
 		FVec3_New(up[0], up[1], up[2]), false);
@@ -1034,7 +1060,7 @@ void miniworld_draw(C3D_RenderTarget* top) {
 	const float d[3] = { f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0] };
 	// CalculateH (0x80005654): 256 / tan(fov / 2), the camera's vertical angle.
 	FlareView fv = { .vp = &vp, .type = FLARE_VIEW_MAIN };
-	fv.h = 256.0f / tanf(s_mv.cur[4] * (float)M_PI / 360.0f);
+	fv.h = 256.0f / tanf(mover_data()[4] * (float)M_PI / 360.0f);
 	for (int k = 0; k < 3; k++) {
 		fv.eye[k] = eye[k];
 		fv.right[k] = r[k];

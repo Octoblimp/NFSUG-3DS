@@ -11,9 +11,9 @@
 #include <citro3d.h>
 #include <stdbool.h>
 
-// eRenderLightFlare's flareType: 0 a normal view, 1 an env-map face (2, the reflection views,
-// is not used by the port).
-enum { FLARE_VIEW_MAIN = 0, FLARE_VIEW_ENV = 1 };
+// eRenderLightFlare's flareType: 0 a normal view, 1 an env-map face, 2 the wet road's reflection
+// view (the flare mirrored in the ground plane `plane`, stretched in z).
+enum { FLARE_VIEW_MAIN = 0, FLARE_VIEW_ENV = 1, FLARE_VIEW_REFLECT = 2 };
 
 // The view a set is drawn in: projection x view, the camera's position and its right, down and
 // forward axes in the world (bWare's camera frame), and H = 256 / tan(fov / 2) (CalculateH
@@ -23,7 +23,11 @@ typedef struct {
 	float eye[3], right[3], down[3], fwd[3];
 	float h;
 	int type;
+	float plane;  // FLARE_VIEW_REFLECT: the ground's height under the set (flare +0x1c)
 } FlareView;
+
+// The number of reflection-view flare quads drawn since the last call (racescene.c's log).
+u32 flares_reflect_take(void);
 
 // The road's set from FRONTEND/FE_ROAD.FLR; the car's from `carFlr` (carbuild.c's NFSF, NULL for
 // none).
@@ -36,3 +40,12 @@ void flares_set_car(const u8* carFlr, u32 carFlrLen);
 void flares_draw_road(const FlareView* v, const float (*seg)[3], int nseg);
 // The car's flares, placed by `rot` (its axes in the world, as rows) and `origin`.
 void flares_draw_car(const FlareView* v, const float rot[3][3], const float origin[3]);
+
+// NFSUG-3DS: in game, GLOBALB's three flare textures only, from `pack` (FRONTEND/FE_FLARES.NFSC,
+// carshadow.c's, borrowed: flares_free leaves it); the race draws no road set.
+struct Model3D;
+bool flares_use_textures(const struct Model3D* pack);
+// CarRenderInfo::RenderFlare 0x801717cc for one car's NFSF set (carbuild.c's .FLR, read in
+// place): the headlights (type 0) at `head`, the brake lights (type 1) at `brake`.
+void flares_draw_set(const FlareView* v, const u8* flr, u32 len, const float rot[3][3], const float origin[3],
+	float head, float brake);

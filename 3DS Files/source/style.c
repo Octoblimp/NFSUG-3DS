@@ -5,6 +5,8 @@
 #include "style.h"
 
 #include <math.h>
+
+#include "drift.h"
 #include <string.h>
 
 #include "trackpath.h"
@@ -273,6 +275,14 @@ float style_moment_total(int type) {
 	return type >= 0 && type < STYLE_MOMENTS ? s_acc.m[type].total : 0.0f;
 }
 
+float style_moment_best_dur(int type) {
+	return type >= 0 && type < STYLE_MOMENTS ? s_acc.m[type].bestDur : 0.0f;
+}
+
+float style_moment_best_points(int type) {
+	return type >= 0 && type < STYLE_MOMENTS ? s_acc.m[type].bestPoints : 0.0f;
+}
+
 // Update 0x80038544: the total again, the moments shown or ended this frame to the HUD
 // (FEUpdateStylePoints 0x800b4e54, only with feature 0x20000), then each moment's own update
 // (the ended ones deactivated first).
@@ -345,8 +355,9 @@ static void detect_clean_run(const StyleInput* in) {
 			clear_mult(STYLE_CLEAN_LAP);
 		} else
 			trigger(STYLE_CLEAN_LAP, 1.0f);
-		// Online: GetLeaderBoardPos != 0; offline the race position (DriverInfo +0x0a) is 1.
-		if (rc->rank == 1)
+		// A drift race (TheRaceParameters +0x64) or online: GetLeaderBoardPos != 0 (0x8003a3e0 --
+		// any place on the leaderboard); else the race position (DriverInfo +0x0a) is 1.
+		if (in->drift ? drift_leaderboard_pos(0) != 0 : rc->rank == 1)
 			trigger(STYLE_LEAD_LAP, 1.0f);
 		else
 			clear_mult(STYLE_LEAD_LAP);
@@ -426,7 +437,7 @@ static void detect_near_miss(const StyleInput* in) {
 
 // CarState::GetYaw 0x8006be80: 0 below 1 m/s forward (DAT_8026efc8), else GetYawAlways 0x8006bec0:
 // the heading less the velocity's direction (bATan), as an s16 x 2pi/65536, in -pi..pi.
-static float car_yaw(const StyleInput* in) {
+float style_car_yaw(const StyleInput* in) {
 	if (!(in->fwdSpeed >= 1.0f))
 		return 0.0f;  // DAT_8026efcc
 	const float a = atan2f(in->vel[1], in->vel[0]);
@@ -441,7 +452,7 @@ static float car_yaw(const StyleInput* in) {
 // DetectPowerSlide 0x8003a8e0: four wheels down, over 25 m/s, sliding over 5 degrees: POWERSLIDE
 // at speed x |yaw| / 20, at most 1.
 static void detect_power_slide(const StyleInput* in) {
-	const float yaw = fabsf(car_yaw(in));
+	const float yaw = fabsf(style_car_yaw(in));
 	if (5.0f * 0.0174533f < yaw && 25.0f < in->speed && in->wheelsDown == 4) {  // b3e4 / b3e8 / b3ec
 		float k = in->speed * yaw / 20.0f;                                       // DAT_8026b3f0
 		if (1.0f - k < 0.0f)                                                     // DAT_8026b3e0
@@ -563,12 +574,12 @@ static void misc_update(const StyleInput* in) {
 	if (s_misc.finishDone)
 		return;
 	s_misc.finishDone = 1;
-	if (r->numCars < 2) {
+	if (r->numCars < 2 && !in->drift) {  // drift (+0x64): the leaderboard's place (0x8003a0e0)
 		// A lap time to beat (goal 2, its time set, +0x90 0): TIME BONUS, the seconds under it.
 		const bool goalSet = r->params.goalTime != 0 && r->params.goalTime != RACE_TIMER_UNSET;
 		if (r->params.goal == 2 && goalSet && rc->raceTime < r->params.goalTime)
 			trigger(STYLE_TIME_BONUS, (float)(r->params.goalTime - rc->raceTime) * TICK);
-	} else if (rc->finishRank == 1) {  // DriverInfo +0x0c
+	} else if (in->drift ? drift_leaderboard_pos(0) == 1 : rc->finishRank == 1) {  // DriverInfo +0x0c
 		trigger(STYLE_VICTORY, 1.0f);
 	}
 	if (0.0f < race_points(true)) {  // DAT_8026b394
@@ -583,7 +594,11 @@ static void misc_update(const StyleInput* in) {
 
 // StylePointsAccumulator::StylePointsAccumulator 0x800383c4 and MiscStyleManager's ctor
 // 0x80039f18. PORT: TrackPathManager::ResetZoneVisitInfos too, so each race's shortcuts count.
-void style_start(void) {
+// Each moment is enabled by its info's game kinds (+7) against the race's: 4 a drift race
+// (0x802f5734 / r13 -0x7a58), 2 a drag race (0x802f5730 / r13 -0x7a54), 8 online (0x802f56fc;
+// not ported), else 1.
+void style_start(bool drift, bool drag) {
+	const uint8_t kind = drift ? 4 : drag ? 2 : 1;
 	memset(&s_acc, 0, sizeof s_acc);
 	memset(&s_misc, 0, sizeof s_misc);
 	for (int i = 0; i < STYLE_MOMENTS; i++) {
@@ -592,7 +607,7 @@ void style_start(void) {
 		m->type = i;
 		m->counts = 1;
 		moment_reset(m);
-		m->enabled = s_loaded && (s_info[i].mask & 1) != 0;  // one player, offline
+		m->enabled = s_loaded && (s_info[i].mask & kind) != 0;
 	}
 	s_misc.cleanSection = s_misc.cleanLap = s_misc.cleanRace = 1;
 	s_misc.lastType = -1;
@@ -615,5 +630,88 @@ void style_update(const StyleInput* in, bool hud) {
 		trigger(STYLE_NOS_PURGE, 1.0f);
 	s_lastNos = in->nosStart;
 	misc_update(in);
+	if (in->drift)
+		drift_update(in);  // Player::UpdateGameState 0x80031690: DriftManager::Update
 	acc_update(in->dt, hud);
+}
+
+// ---- DriftManager's reach (drift.c) -------------------------------------------------------------
+
+void style_trigger(int type, float intensity) {
+	trigger(type, intensity);
+}
+
+void style_abort(int type) {  // AbortMoment 0x80038750: a shown or counting moment cancelled
+	StyleMoment* m = &s_acc.m[type];
+	if (m->enabled && (m->state == 0 || m->state == 1))
+		moment_cancel(m, 1);
+}
+
+void style_clear_multiplier(int type) {
+	clear_mult(type);
+}
+
+void style_set_multiplier(int type, int mult) {
+	s_acc.m[type].mult = mult;
+}
+
+void style_force_finish_all(void) {  // ForceFinishAll 0x800387d0
+	for (int i = 0; i < STYLE_MOMENTS; i++) {
+		StyleMoment* m = &s_acc.m[i];
+		if (!m->enabled)
+			continue;
+		if (m->state == 0)
+			moment_force_done(m, 1);
+		else if (m->state == 1)
+			moment_cancel(m, 1);
+	}
+}
+
+void style_update_accumulator(float dt) {
+	acc_update(dt, true);
+}
+
+void style_update_misc(const StyleInput* in) {
+	if (!s_loaded)
+		return;
+	s_now = in->race->clock->timer;
+	s_last = *in;
+	s_in = &s_last;
+	misc_update(in);
+}
+
+int style_moment_state(int type) {
+	return s_acc.m[type].state;
+}
+
+float style_moment_points(int type) {
+	return s_acc.m[type].points;
+}
+
+void style_moment_set_enabled(int type, bool on) {
+	s_acc.m[type].enabled = on;
+}
+
+void style_moment_set_counts(int type, bool on) {
+	s_acc.m[type].counts = on;
+}
+
+float style_info_value8(int type) {
+	return s_info[type].minDur;
+}
+
+void style_dirty_clean_run(void) {
+	dirty_clean_run();
+}
+
+float style_time_since_collision(void) {
+	return time_since_collision();
+}
+
+float style_last_impulse(void) {
+	return s_misc.lastImpulse;
+}
+
+int style_last_collision_type(void) {
+	return s_misc.lastType;
 }

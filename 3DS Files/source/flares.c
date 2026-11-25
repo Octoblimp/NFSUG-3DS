@@ -23,9 +23,12 @@
 // written. That is why the road's flares do not show: FrontB puts its TRFE_ROAD02_FLARE markers
 // 13.67 m up (14 m with PositionZ), over the tunnel's ceiling (about 10 m), which hides them; with
 // the test off (a debug build, not kept) they line up along the ceiling as they should.
-// eRenderLightFlare's TopologyCoordinate::GetElevation step (0x80162628..) only fills the flare's
-// +0x1c, the height of the plane the reflection views (flareType 2) mirror it in; the port draws no
-// reflection views, so it is left out.
+// flareType 2 (the wet road's reflection view, #56): eRenderLightFlare's GetElevation step
+// (0x80162628..) puts g, the ground under P, in the flare's +0x1c, then 2g - z there, or 9999
+// (0x802816c4: no reflection) when |g - z| < 0.05 (0x802816c0); P's z becomes that, the box P +-
+// reflectionStretch 10 (0x803c1920) must be in the view, D's z is negated, and RenderSingleFlare
+// multiplies the quad's R and U z by reflectionStretch (a streak down the wet road). Near / far as
+// type 0. PORT: g is the car's ground height (racescene.c's), not a probe under each flare.
 // UNVERIFIED: the field names of eLightFlareParams (no DWARF; the layout is RenderSingleFlare's)
 // and the sign of the camera's column 1 (bWare's camera frame is right, down, forward, as
 // model3d_light_fe takes it; it only flips the 128x64 INNER/OUTER textures).
@@ -71,6 +74,13 @@ static const int kTypeParams[10][2] = {
 // eLightFlareTextureNameHashes (0x802c2c84).
 static const u32 kTexHash[3] = { 0x8868656f, 0x88d8e8a2, 0x3394fe62 };
 
+#define REFLECT_STRETCH 10.0f  // reflectionStretch 0x803c1920
+static u32 s_reflectQuads;  // the log's count (flares_reflect_take)
+u32 flares_reflect_take(void) {
+	const u32 n = s_reflectQuads;
+	s_reflectQuads = 0;
+	return n;
+}
 #define ENV_EXPAND 2.0f  // LightFlareEnvmapExpandSize
 
 typedef struct {
@@ -87,6 +97,7 @@ typedef struct {
 static Model3D* s_texPack;
 static const C3D_Tex* s_tex[3];
 static FlareSet s_road, s_car;
+static bool s_borrowed;  // s_texPack is another module's (flares_use_textures)
 
 static void flog(const char* fmt, ...) {
 	char b[256];
@@ -173,7 +184,9 @@ void flares_set_car(const u8* carFlr, u32 carFlrLen) {
 }
 
 void flares_free(void) {
-	model3d_free(s_texPack);
+	if (!s_borrowed)
+		model3d_free(s_texPack);
+	s_borrowed = false;
 	s_texPack = NULL;
 	memset(s_tex, 0, sizeof(s_tex));
 	free(s_road.f);
@@ -248,6 +261,11 @@ static void single(const FlareView* v, const FlareParams* p, const float P[3], c
 		R[i] = v->right[i] * s;
 		U[i] = v->down[i] * s;
 	}
+	if (v->type == FLARE_VIEW_REFLECT) {
+		R[2] *= REFLECT_STRETCH;
+		U[2] *= REFLECT_STRETCH;
+		s_reflectQuads++;
+	}
 	float rgb[3];
 	for (int i = 0; i < 3; i++) {
 		rgb[i] = lerpf(p->col0[i], p->col1[i], t);
@@ -283,7 +301,15 @@ static void render(const FlareView* v, const Flare* f, const float rot[3][3], co
 	for (int i = 0; i < 3; i++)
 		P[i] = origin[i] + f->pos[0] * rot[0][i] + f->pos[1] * rot[1][i] + f->pos[2] * rot[2][i];
 	float D[3] = { 0.0f, 0.0f, 0.0f };
-	if (v->type == FLARE_VIEW_ENV) {
+	if (v->type == FLARE_VIEW_REFLECT) {
+		if (fabsf(v->plane - P[2]) < 0.05f)
+			return;
+		P[2] = 2.0f * v->plane - P[2];
+		if (!box_visible(v->vp, P, REFLECT_STRETCH))
+			return;
+		memcpy(D, f->dir, sizeof(D));
+		D[2] = -D[2];
+	} else if (v->type == FLARE_VIEW_ENV) {
 		if (!box_visible(v->vp, P, ENV_EXPAND))
 			return;
 	} else {
@@ -324,6 +350,35 @@ void flares_draw_road(const FlareView* v, const float (*seg)[3], int nseg) {
 	for (int k = 0; k < nseg; k++)
 		for (int i = 0; i < s_road.n; i++)
 			render(v, &s_road.f[i], kIdentity, seg[k], 1.0f);  // MiniWorld::RenderFlares: 1.0
+	model3d_flares_end();
+}
+
+bool flares_use_textures(const struct Model3D* pack) {
+	flares_free();
+	s_texPack = (Model3D*)pack;
+	s_borrowed = pack != NULL;
+	for (int i = 0; i < 3; i++)
+		s_tex[i] = model3d_texture(s_texPack, kTexHash[i]);
+	flog("in game: textures %s%s%s", s_tex[0] ? "INNER " : "", s_tex[1] ? "OUTER " : "",
+		s_tex[2] ? "GLOW" : (s_texPack ? "" : "(FE_FLARES.NFSC missing)"));
+	return s_texPack != NULL;
+}
+
+void flares_draw_set(const FlareView* v, const u8* flr, u32 len, const float rot[3][3], const float origin[3],
+		float head, float brake) {
+	u32 ver = 0, n = 0;
+	if (!s_texPack || !flr || len < 16 || memcmp(flr, "NFSF", 4))
+		return;
+	memcpy(&ver, flr + 4, 4);
+	memcpy(&n, flr + 8, 4);
+	if (ver != 1 || n >= 256 || len < 16 + n * sizeof(Flare) || !n)
+		return;
+	model3d_flares_begin(v->vp);
+	for (u32 i = 0; i < n; i++) {
+		Flare f;
+		memcpy(&f, flr + 16 + i * sizeof(Flare), sizeof(Flare));
+		render(v, &f, rot, origin, f.type == 1 ? brake : head);
+	}
 	model3d_flares_end();
 }
 

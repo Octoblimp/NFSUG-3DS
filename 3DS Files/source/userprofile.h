@@ -109,6 +109,52 @@ bool up_read_options(const char* name, u8 img[UP_OPT_SIZE]);
 // on the PC (0x140 on the GC), each put in EventDescTable[256] at its own +0x00 (the PC skips one
 // of 256 or more). Pointers into `frontB`, which stays loaded. Returns the number of records.
 int career_events_init(const u8* frontB, u32 len);
+// LoaderRankingLadders 0x801b8f68 over FRONTB's chunk 0x34A03 (read in place).
+void career_ladders_init(const u8* frontB, u32 len);
+// GetTheRightRankLadder 0x801b7bcc: category `cat`'s 10 character ids for the career's progress
+// (rank n is [10 - n]); NULL before any event is won or without the chunk.
+const u8* career_rank_ladder(const u8* career, int cat);
+// GetRankLadderCharacterName 0x801b9078 ("" for an unknown id). The text lives until the next call.
+const char* career_ladder_name(int id);
+
+// ---- HighScoresDatabase (UP_S_HISCORES; GC Speed.elf 0x800b6b60..0x800b7210) ----
+// eHighScoresRaceTypes (CalcRaceTypeForHighScores 0x800b8778), and the counters after the 0x140
+// track records: +0xa00 float metres driven, +0xa04 starts, +0xa08 wins, +0xa0c losses (and pause
+// quits), per type t at +0xa10 + t * 0xc starts / wins / style points, +0xa40 two-player races,
+// +0xa44 / +0xa48 the last two-player result, +0xa4c drag races totalled.
+enum { HS_SPRINT = 0, HS_DRAG = 1, HS_DRIFT = 2, HS_CIRCUIT = 3 };
+#define HS_DISTANCE    0xa00
+#define HS_STARTS      0xa04
+#define HS_WINS        0xa08
+#define HS_LOSSES      0xa0c
+#define HS_TYPE_STARTS 0xa10
+#define HS_TYPE_WINS   0xa14
+#define HS_TYPE_STYLE  0xa18
+#define HS_TWO_PLAYER  0xa40
+#define HS_TOTALED     0xa4c
+// The player's FinishedRaceStatsEntry fields CommitHighScoresPostRace reads.
+typedef struct {
+	int rank;           // +0x00 (1 a win)
+	int status;         // +0x08 (7 totalled)
+	int bestLap;        // +0x10, ticks
+	float distance;     // +0xac, metres
+	float stylePoints;  // +0xbc (a drift race's score)
+	float styleMult;    // +0xc0: DriverInfo +0x730 at least 1
+	int bestLapScore;   // +0xc4: (int)GetBestLapScore 0x800358c4, the best lap's drift points
+	int lapsDone;       // +0x78: RacingCar +0x09
+} HsRaceResult;
+int hs_race_type(u32 tiFlags);
+// CommitHighScoresPreRace (NotifyStartNewRace 0x800b89cc).
+void hs_commit_pre_race(int type, bool twoPlayer);
+// CommitHighScoresPostRace (NotifyTheRaceIsOver 0x800b87ec) with MaybeAddTrackHighScore; true when
+// the track record was set. On hard (career +0x348 == 2) it then checks the best-time / drift-score
+// magazine tasks against the track's presets (magazine.c).
+bool hs_commit_post_race(int type, int track, int dir, int laps, const HsRaceResult* r);
+// CommitHighScoresPauseQuit (NotifyExitRaceToFrontend 0x800b8ad4, quit from the pause menu).
+void hs_commit_pause_quit(void);
+int hs_stat(int off);          // a counter above
+float hs_distance(void);       // +0xa00
+float hs_win_percentage(void); // GetWinPercentage 0x800b71ac: wins / starts, 0 with no starts
 // FECareerManager::IsCarUnlocked 0x801b6e44 (PC 0x5a1630) on the career state `career`
 // (up->state + UP_S_CAREER): unlocked when no event rewards car `carHash` (EventDesc::IsCarAReward:
 // the reward triples at +0x38, {u32 kind, u32 value, u32}, kind 2 a car, their count at +0x74),

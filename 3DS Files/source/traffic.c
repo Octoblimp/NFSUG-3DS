@@ -15,6 +15,7 @@
 #include "aiutil.h"
 #include "brandom.h"
 #include "trackpath.h"
+#include "trafficinter.h"
 
 #define MAX_SPEED 24.5865f  // DAT_80288fb4 / DAT_80284f94 / TrafficController +0x4cc (55 mph)
 
@@ -491,14 +492,24 @@ static void generate_random_point(TrafficWorld* t, TrackRoute** route, TrackRout
 	}
 }
 
-// ChooseRandomValidTrafficLaneInSingleDirection 0x801ac768: lanes 11..16 (forwards) or 17..22, ten
-// random tries (Random(600000) / 100000), then the first present; -1 none. The drag race's
-// copy-a-player's-lane branch: not yet (no drag traffic).
+// ChooseRandomValidTrafficLaneInSingleDirection 0x801ac768: lanes 11..16 (forwards) or 17..22. In a
+// drag race, half the time (Random(1) < 0.5, DAT_80288f40 / f44) a random player's lane (its
+// controller's driving line, as the same lane number that way) when the route has it. Else ten
+// random tries (Random(600000) / 100000), then the first present; -1 none.
 static int choose_lane_single(TrafficWorld* t, const TrackRoutePoint* pt, bool forwards) {
 	const TrackRoute* r = tr_point_route(pt);
 	if (!r)
 		return -1;
 	const int base = forwards ? TR_LINE_TRAFFIC_FWD : TR_LINE_TRAFFIC_BWD;
+	if (t->drag && t->numPlayers > 0 && rnd_f(t, 1.0f) < 0.5f) {
+		const int k = (int)((unsigned)rnd_i(t, t->numPlayers * 100000) / 100000u);
+		const int line = t->player[k < t->numPlayers ? k : 0].line;
+		if (line >= 0 && tr_is_traffic_lane(line)) {
+			const int n = line - (tr_is_forwards_traffic_lane(line) ? TR_LINE_TRAFFIC_FWD : TR_LINE_TRAFFIC_BWD);
+			if (r->hasLine[base + n])
+				return base + n;
+		}
+	}
 	for (int i = 0; i < 10; i++) {
 		const int lane = (int)((unsigned)rnd_i(t, 600000) / 100000u) + base;
 		if (r->hasLine[lane])
@@ -974,6 +985,78 @@ static bool place_new_car_onto_race_track(TrafficWorld* t, TrafficCar* tc) {
 	return false;
 }
 
+// IsEnoughRoomLeftOnRoute 0x801acd4c: over 9 points in from the route's start (backwards), or more
+// than 10 before its end (forwards).
+static bool enough_room_left_on_route(const TrackRoutePoint* pt, const TrackRoute* r, bool forwards) {
+	const int i = tr_point_index(r, pt);
+	return forwards ? i < r->numPoints - 10 : 9 < i;
+}
+
+// GetClosestPointToThisPosition 0x801acbf0: over routes 0..98 with traffic lanes that way, each one's
+// point ahead of `dist` at least `minAhead` on (FindClosestPointAheadAtLeastThisFarAway; `pos` may
+// be NULL), posted for traffic that way and with room left on the route; the one least ahead of
+// `dist` (0 < CompareDistances < 999999, DAT_80288f74 / f70). NULL none.
+static TrackRoutePoint* closest_point_to_this_position(float dist, float minAhead, const float* pos, bool fwd) {
+	TrackRoutePoint* best = NULL;
+	float bestCmp = 999999.0f;
+	for (int i = 0; i < 99; i++) {
+		TrackRoute* r = tr_get_route(i);
+		if (!r || !tr_route_has_traffic_lane_data(r, fwd))
+			continue;
+		TrackRoutePoint* pt = tr_route_find_closest_point_ahead(r, pos, dist, minAhead, 0, false);
+		if (!pt)
+			continue;
+		const bool posted = fwd ? tr_point_get_posted_for_traffic_forward(pt) : tr_point_get_posted_for_traffic_backward(pt);
+		if (!posted || !enough_room_left_on_route(pt, r, fwd))
+			continue;
+		const float c = tp_compare_distances(tr_point_get_distance_around_track(pt), dist);
+		if (0.0f < c && c < bestCmp) {
+			best = pt;
+			bestCmp = c;
+		}
+	}
+	return best;
+}
+
+// PlaceNewCarOntoDragTrack 0x801ac2f0: up to 100 tries i, the point at least (DriverInfo +1, the
+// car's number (50 + n) + i - 50) x TrackInfo +0xd4[dir] m past the track's start (distance 0,
+// DAT_80288f20; no position), a lane there (ForwardsOrBackwards' way), CanPlaceCarHere at that
+// spacing with the inactive cars counted; CreateNewCar at the lane's speed (x 2^16 x 2^-16).
+static bool place_new_car_onto_drag_track(TrafficWorld* t, TrafficCar* tc) {
+	const float spacing = ti_float(t, 0xd4 + t->direction * 4);
+	for (int i = 0; i < 100; i++) {
+		const bool fwd = forwards_or_backwards(t);
+		TrackRoutePoint* pt = closest_point_to_this_position(0.0f, (float)(tc->number + i - 50) * spacing, NULL, fwd);
+		if (!pt)
+			continue;
+		const int lane = choose_lane(t, pt, fwd);
+		if (lane == -1 || !can_place_car_here(t, spacing, pt, NULL, true))
+			continue;
+		create_new_car(t, tc, (float)pt->lineSpeed[lane], pt, lane, NULL);
+		return true;
+	}
+	return false;
+}
+
+static void teleport_car(TrafficWorld* t, TrafficCar* tc, float along, float maxSpeed, float speed,
+	TrackRoutePoint* pt, int lane, CrossTrafficEmitter* e);
+
+// TryToTeleportCarOntoDragTrack 0x801aca7c: the point at least 250 m (DAT_80288f58) ahead of the
+// player (its distance and position), a lane there, CanPlaceCarHere at minDist (the active cars
+// only); TeleportCar 0 m on (f54) at the lane's speed, top speed 24.5865 m/s (f6c).
+static bool try_onto_drag_track(TrafficWorld* t, float minDist, TrafficCar* tc, const TrafficPlayer* p) {
+	const bool fwd = forwards_or_backwards(t);
+	const float pos[2] = { p->sim->pos[0], p->sim->pos[1] };
+	TrackRoutePoint* pt = closest_point_to_this_position(p->coord->dist, 250.0f, pos, fwd);
+	if (!pt)
+		return false;
+	const int lane = choose_lane(t, pt, fwd);
+	if (lane == -1 || !can_place_car_here(t, minDist, pt, tc, false))
+		return false;
+	teleport_car(t, tc, 0.0f, MAX_SPEED, (float)pt->lineSpeed[lane], pt, lane, NULL);
+	return true;
+}
+
 // TeleportCar 0x801ad5a4: onto `pt` / `lane` at `along` m, the lane's direction, its
 // CrossTrafficEmitter `e` (NULL: the race track) and goal, then Car::ResetToRoutePoint 0x800266f8 at
 // `speed` and the TrafficMover.
@@ -1185,8 +1268,8 @@ static bool try_to_teleport_ambient_car(TrafficWorld* t, TrafficCar* tc, const T
 }
 
 // TryToTeleportCar 0x801ac930: a random player; the ambient (cross traffic) try when Random(1) is
-// under 1 (0.35 when the player is under 20 m/s); else, or when it fails, the race track with that
-// player's distance.
+// under 1 (0.35 when the player is under 20 m/s); else, or when it fails, the drag track (a drag
+// race) or the race track with that player's distance.
 static bool try_to_teleport_car(TrafficWorld* t, TrafficCar* tc, const float* minDist) {
 	const TrafficPlayer* p = random_player(t);
 	float chance = 1.0f;          // DAT_80288f48
@@ -1198,7 +1281,7 @@ static bool try_to_teleport_car(TrafficWorld* t, TrafficCar* tc, const float* mi
 	const int idx = p->index >= 0 && p->index < 3 ? p->index : 0;
 	const float d = minDist[idx];  // a human: DoTimestep's array by Player +0x10
 	if (t->drag)
-		return false;  // TryToTeleportCarOntoDragTrack 0x801aca7c: not yet
+		return try_onto_drag_track(t, d, tc, p);
 	return try_onto_race_track(t, d, tc, p);
 }
 
@@ -1255,9 +1338,11 @@ bool traffic_add_car(TrafficWorld* t, TrafficCar* tc, CarSim* sim, int carClass,
 	ai_traffic_init(&tc->ai, t->world, sim, carClass, tc->index, number, halfWidth);
 	if (bbMin && bbMax)  // the Avoidable's box: the CarCollisionBody's (CalculateMyHalfSizeL from it)
 		ai_set_bounding_box(&tc->ai, bbMin, bbMax);
-	// PlaceNewCar 0x801abdc4: the drag track (not yet), PlaceNewAmbientCar (with emitters), else
-	// the race track (not in a drag race).
-	bool ok = place_new_ambient_car(t, tc);
+	// PlaceNewCar 0x801abdc4: the drag track (a drag race), else PlaceNewAmbientCar (with
+	// emitters), else the race track (not in a drag race).
+	bool ok = t->drag && place_new_car_onto_drag_track(t, tc);
+	if (!ok)
+		ok = place_new_ambient_car(t, tc);
 	if (!ok && !t->drag)
 		ok = place_new_car_onto_race_track(t, tc);
 	if (ok) {
@@ -1276,8 +1361,9 @@ bool traffic_add_car(TrafficWorld* t, TrafficCar* tc, CarSim* sim, int carClass,
 }
 
 void traffic_step_teleporter(TrafficWorld* t, float dt) {
-	// DoTimestep 0x801ab8f8. ToggleTrafficOnOff (r13 - 0x6690) and the cross-traffic tweakables,
-	// UpdateTrafficIntersections: debug / not yet.
+	// DoTimestep 0x801ab8f8. ToggleTrafficOnOff (r13 - 0x6690) and the cross-traffic tweakables:
+	// debug, not ported.
+	tint_update_all();  // UpdateTrafficIntersections 0x801ae504: every frame, before the gates
 	if (t->density == 0 || t->numCars == 0 || !race_racing(t) || t->numPlayers == 0 || !t->enabled)
 		return;
 	const bool due = t->timer - dt <= 0.0f;  // DAT_80288ed4

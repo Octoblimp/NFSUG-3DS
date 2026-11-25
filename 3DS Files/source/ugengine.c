@@ -725,6 +725,7 @@ static struct {
 	float pvel[3];                 // the player's velocity (Car +0x6c)
 	u32 rng;
 	int honks, driveBys;
+	bool paused;                   // ugengine_mute: the pause menu is up
 } s_tr;
 
 static void world_stop(void) {
@@ -1735,6 +1736,8 @@ static void tr_horn_params(int i, int32_t p[5]) {
 }
 
 static void traffic_update(float dt) {
+	if (s_tr.paused)
+		return;  // ugengine_mute: nothing new while the pause menu is up
 	s_tr.clock += dt;
 	if (!s_tr.env)
 		return;
@@ -2033,4 +2036,15 @@ void ugengine_fe(const char* gameDir, const u8* cti, float dt) {
 
 void ugengine_mute(bool mute) {
 	audioSetBusVolume(AUDIO_BUS_ENGINE, mute ? 0.0f : s_e.gain);
+	// The traffic's horns and drive-bys are on the SFX bus, which the pause menu's own sounds use:
+	// pausing ends each (EndCarHonk, as the honk's time running out) and starts none until the
+	// race goes on (user, 2026-11-25: the horns kept sounding over the pause menu).
+	s_tr.paused = mute;
+	if (mute)
+		for (int i = 0; i < UG_TRAFFIC_MAX; i++) {
+			if (s_tr.car[i].horn)
+				s_tr.car[i].hornEnd = s_tr.clock;
+			fx_release(&s_tr.car[i].horn);
+			fx_release(&s_tr.car[i].driveBy);
+		}
 }

@@ -109,6 +109,10 @@ static void issue_events(FeScripts* f, int obj, int script, s32 start, s32 end) 
 		if (e->t < start || e->t >= end)
 			continue;
 		if (e->msg == FES_MSG_SET_BUTTON) {
+			char b[96];
+			snprintf(b, sizeof b, "SetCurrentButton event: object %d script 0x%08lx t %ld -> 0x%08lx", obj,
+			         (unsigned long)sc->hash, (long)e->t, (unsigned long)e->target);
+			dbglog_line("fescript: ", b);
 			fes_set_current_button(f, e->target ? find_guid(s, e->target) : -1);
 			continue;
 		}
@@ -273,6 +277,8 @@ void fes_start(FeScripts* f, const FngScreen* s) {
 		o->data[FES_POS + 0] = w->posX;
 		o->data[FES_POS + 1] = w->posY;
 		o->data[FES_POS + 2] = w->posDepth;
+		for (int c = 0; c < 3; c++)
+			o->data[FES_PIVOT + c] = w->pivot[c];
 		o->data[FES_ROT + 3] = 1.0f;
 		if (w->hasRot)
 			for (int c = 0; c < 4; c++)

@@ -701,6 +701,106 @@ void drivecam_init(DriveCam* c, const uint8_t* cameraInfo, int povType, const Dr
 	c->fov = 0x32dc;
 	c->nearZ = 0.5f;
 	m_identity(c->view);
+	// tShaker::Reset 0x80262770 (CameraShake.cpp's static init; ResetCameraShakers 0x8017c220).
+	c->shakeOn = false;
+	c->shakeT = 0.0f;
+	c->shakeDur = 1.0f;
+	c->shakeFreq = 17.0f;
+}
+
+// ---- CameraShake.cpp: tShaker and its tEnvelope ----------------------------------------------
+// ShakeAmplitudePoints 0x802c4ac0 (5 points, r13 - 0x5580's tEnvelope).
+static const float k_shakeEnv[5][2] = { { 0.0f, 1.0f }, { 0.1f, 0.7f }, { 0.3f, 0.5f }, { 0.5f, 0.4f }, { 1.0f, 0.0f } };
+
+// tEnvelope::OutOfRange 0x8017b9a0: before the first point or at / past the last.
+static bool shake_env_out(float t) {
+	return t < k_shakeEnv[0][0] || k_shakeEnv[4][0] <= t;
+}
+
+// tEnvelope::GetValue 0x8017ba2c (GetIndex 0x8017b954, GetSlope 0x8017b9dc): linear between the
+// points; out of range 0 (0x80284ddc).
+static float shake_env(float t) {
+	if (shake_env_out(t))
+		return 0.0f;
+	int i = 0;
+	while (k_shakeEnv[i][0] <= t && ++i < 5) {
+	}
+	if (i > 0)
+		i--;
+	const float slope = i <= 3 ? (k_shakeEnv[i + 1][1] - k_shakeEnv[i][1]) / (k_shakeEnv[i + 1][0] - k_shakeEnv[i][0]) : 0.0f;
+	return slope * (t - k_shakeEnv[i][0]) + k_shakeEnv[i][1];
+}
+
+// tShaker::GetAmplitude 0x8017c02c: the envelope's value now (0 with none).
+static float shake_amplitude(const DriveCam* c) {
+	return c->shakeOn ? shake_env(c->shakeT) : 0.0f;
+}
+
+// tShaker::GetValue 0x8017c110: the direction times the envelope on even flicker counts
+// ((int)(t x freq)), 0 on odd ones.
+static void shake_value(const DriveCam* c, float out[3]) {
+	const float v = (c->shakeOn && ((int)(c->shakeT * c->shakeFreq) & 1) == 0) ? shake_env(c->shakeT) : 0.0f;
+	for (int k = 0; k < 3; k++)
+		out[k] = c->shakeDir[k] * v;
+}
+
+// MaybeCameraShake(int player, bVector3* accel) 0x8017c3ec, for Car::MaybeCameraShake 0x800283ac
+// (World::DoTimestep 0x8001fabc, each car with a Player; the accel is Car +0x7c, which
+// FinishMovement 0x80024f3c sets to (velocity - last velocity) / dt). Not in the dash view
+// (Player::IsCameraPOVInCar 0x8002dc8c: a drive camera with POV 3). The accel is biased by
+// vShakeAccelBias (0.7, 0.5, 2: CameraShake.cpp's static init from 0x80284e40); from 250 to 600
+// m/s^2 (fShakeIntensityCoeffs 0x80284ec0) a shake of 0.08 .. 0.16 for 0.3 .. 0.7 s starts
+// (StartShaking 0x8017c06c: flicker 17, 0x80284e2c) unless the one running is still stronger.
+// PORT: Player +0x60 == 7 (x0.8 amplitude, x1.2 time) is not a quick race's player.
+static void shake_maybe(DriveCam* c, const float accel[3]) {
+	if (c->povType == 3)
+		return;
+	const float b[3] = { 0.7f * accel[0], 0.5f * accel[1], 2.0f * accel[2] };
+	float mag = sqrtf(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+	if (mag < 250.0f)
+		return;
+	if (mag > 600.0f)
+		mag = 600.0f;
+	const float f = (mag - 250.0f) / (600.0f - 250.0f);
+	const float amp = f * (0.16f - 0.08f) + 0.08f;
+	if (!(shake_amplitude(c) < amp))
+		return;
+	const float dur = f * (0.7f - 0.3f) + 0.3f;
+	const float s = amp / mag;  // bNormalize(out, in, amp)
+	for (int k = 0; k < 3; k++)
+		c->shakeDir[k] = -(b[k] * s);
+	c->shakeOn = true;
+	c->shakeT = 0.0f;  // 0x80284df0
+	c->shakeDur = dur;
+	c->shakeFreq = 17.0f;
+}
+
+// tShaker::Update 0x8017c0b0 (UpdateCameraShakers 0x8017c1a0, with the frame's time): the
+// envelope time runs at 1 / duration; out of range, the shake ends.
+static void shake_update(DriveCam* c, float dt) {
+	if (!c->shakeOn)
+		return;
+	c->shakeT = c->shakeT + dt / c->shakeDur;
+	if (shake_env_out(c->shakeT))
+		c->shakeOn = false;
+}
+
+// ApplyCameraShake(viewId, view) 0x8017c2a4 (view 1: shaker 0): with TheWorld's time scale
+// (+0x2e0) at 1 or more, GetShake (0x8017c274) turned into view axes (eMulVector, w 0) and the
+// view rotated by it -- x by vShakeRotation.x (z + y) = -1200 (z + y), y by 2000 x, z by
+// 0 (x + y) (0x80284e38 / 0x80284e3c / 0x80284e30) -- after the view (eMulMatrix(view, view, R)).
+static void shake_apply(DriveCam* c) {
+	float s[4];
+	shake_value(c, s);
+	s[3] = 0.0f;
+	float v[4];
+	m_mulv4(v, c->view, s);
+	M4 r;
+	m_identity(r);
+	m_rotx(r, r, (uint16_t)(int)(-1200.0f * (v[2] + v[1])));
+	m_roty(r, r, (uint16_t)(int)(2000.0f * v[0]));
+	m_rotz(r, r, (uint16_t)(int)(0.0f * (v[0] + v[1])));
+	m_mul(c->view, c->view, r);
 }
 
 void drivecam_set_pov(DriveCam* c, int povType) {
@@ -718,6 +818,11 @@ void drivecam_set_lookback_speed(DriveCam* c, float s) {
 void drivecam_update(DriveCam* c, const DriveCamCar* car, float dt, bool lookBack) {
 	// SetLookBack 0x800a55a4: 1.0 (0x80271f30) or 0 (0x80271f34).
 	c->lookbackTarget = lookBack ? 1.0f : 0.0f;
+
+	// PORT: the world's MaybeCameraShake (its timestep) and UpdateCameraShakers, once a frame
+	// ahead of the camera.
+	shake_maybe(c, car->accel);
+	shake_update(c, dt);
 
 	// DriveCameraMover::Update 0x80097698.
 	// Not yet: CameraFollowDefaultCar (r13 -0x7504, 1) off, which follows the car of
@@ -920,8 +1025,7 @@ void drivecam_update(DriveCam* c, const DriveCamCar* car, float dt, bool lookBac
 		m_mul(H, I0, t);
 	} else {
 		// The velocity, folded forward when it points back; at gDriftSpeed's length (none under
-		// 8 m/s, all from 13) added to the nose. A car at exactly zero velocity gives 0 / 0 here
-		// and bATan(NaN, NaN) = 0x4000, as retail.
+		// 8 m/s, all from 13) added to the nose.
 		const float* fw = car->mat[0];
 		float v[2] = { car->vel[0], car->vel[1] };
 		const float d = v[0] * fw[0] + v[1] * fw[1];
@@ -933,7 +1037,14 @@ void drivecam_update(DriveCam* c, const DriveCamCar* car, float dt, bool lookBac
 		}
 		const float len = bw_sqrt(v[0] * v[0] + v[1] * v[1]);
 		const float drift = drift_graph(len);
-		b_normalize2(v, v, drift);
+		// PORT: under 8 m/s the velocity's weight is 0, so it adds nothing -- except that a car at
+		// exactly zero velocity (the port's grid: the sim holds it still through the countdown)
+		// makes 0 / 0 here and bATan(NaN) = 0x4000, a fixed side-on view until the car moves
+		// (the hardware test, 2026-11-24). Retail's grid car is never exactly still.
+		if (drift == 0.0f)
+			v[0] = v[1] = 0.0f;
+		else
+			b_normalize2(v, v, drift);
 		const float w = 1.0f - drift;
 		const float dir[2] = { fw[0] * w + v[0], fw[1] * w + v[1] };
 		yaw = b_atan(dir[0], dir[1]);
@@ -1080,7 +1191,7 @@ void drivecam_update(DriveCam* c, const DriveCamCar* car, float dt, bool lookBac
 	static const uint16_t k_fovTable[5] = { 0x32dc, 0x32dc, 0x4000, 0x4000, 0x32dc };  // 0x802ba974
 	c->fov = (pov.type >= 0 && pov.type < 5) ? k_fovTable[pov.type] : 0x32dc;  // PORT: guarded
 	c->nearZ = pov.type == 3 ? 0.4f : 0.5f;  // NearClipInCar (r13 -0x74fc), 0x80271964
-	// Not yet: ApplyCameraShake(viewId, view) 0x8017c2a4.
+	shake_apply(c);  // ApplyCameraShake(viewId 1, view) 0x8017c2a4
 	// Not yet: Camera +0xb0 (TargetDistance = bDistBetween(the camera's last position, car pos)),
 	// and +0xb4 = 15 / +0xb8 = 65 (focal distance, depth of field) when +0x398 is 0 (the player's
 	// is 1). SetCameraMatrix(view, RealTimeElapsed) 0x800886cc is the caller's (c->view).

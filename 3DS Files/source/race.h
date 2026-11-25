@@ -68,6 +68,7 @@ typedef struct {
 	bool engineBlown;    // Car::IsEngineBlown (drag)
 	bool dragOut;        // Car +0x85c (drag)
 	int carClass;        // RideInfo::GetCarClass (Race::Init's TimeAroundTrackTable: player 0's)
+	float driftScore;    // a drift race: the player's DRIFT moment total (StyleMoment +0x2c), else 0
 } RaceCarInput;
 
 // TimeAroundTrackTable (misc/Race.cpp, 0x804 bytes; ctor 0x8003419c): how long a lap takes along
@@ -180,6 +181,13 @@ typedef struct {
 	RaceParams params;        // TheRaceParameters (PORT: a copy)
 	RaceClock* clock;         // the World clocks (PORT)
 	RaceCarInput* input;      // [numCars] (PORT)
+	// UpdateDriftScore(true)'s DriftManager / MiscStyleManager / ForceFinishAll / accumulator pass
+	// for a finishing human in a drift race (PORT: the caller's; returns the DRIFT total after it).
+	float (*driftFinish)(void* ctx);
+	void* driftCtx;
+	// Race::Update's forced finish in first place in a drift race: the Player's DriftManager lap
+	// table (+0xa3c[lap - 1]) gets the forced place (PORT: the caller's).
+	void (*driftLapPos)(void* ctx, int lap, int pos);
 } Race;
 
 // Race::Race (FigureOutBoundaries needs the track path and markers loaded).

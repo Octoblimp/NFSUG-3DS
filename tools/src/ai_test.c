@@ -14,6 +14,9 @@
  * first grid marker, 2.6 m either side of it, car 2 `gap` m (11th argument, default 12) behind car 0
  * and car 3 (if any) as far behind car 1. A test handicap so the ones behind can catch up: the
  * cars in front have their throttle capped at `frontThrottle` (12th argument, default 0.8).
+ * scenario 2: as 1, with stand-in contacts for IJustGotHit: two cars whose centres are under
+ * 4.4 m apart along the first's heading and 1.9 m across it "collide" (impulse 1) that frame
+ * (the cars still drive through each other).
  *
  * build (msys2 gcc, from the repo root):
  *   gcc -O2 -Wall -ffp-contract=off -Itools/src/host -I"3DS Files/source" tools/src/ai_test.c \
@@ -211,6 +214,7 @@ typedef struct {
 	bool nosOn;
 	int burns;
 	float burnSecs, burnFrom;
+	float draftSecs, draftMax;  // time with Car +0x464 > 0, and its peak
 } Racer;
 
 static Racer s_r[MAXCARS];
@@ -406,6 +410,7 @@ int main(int argc, char** argv) {
 	w.seed = 0x1234567u;
 	w.racing = true;
 	w.laps = laps;
+	w.drag = getenv("NFSUG_DRAG") != NULL;  // the drag goal (AIGoalWinDragRace) and launch
 
 	for (int i = 0; i < ncars; i++) {
 		Racer* r = &s_r[i];
@@ -417,7 +422,7 @@ int main(int argc, char** argv) {
 		topo_coord_init(&r->pr.tc);
 		r->pr.loc = &r->ai.loc;
 		Mark mk = s_marks[i];
-		if (scenario == 1) {
+		if (scenario == 1 || scenario == 2) {
 			// Side by side at marker 0, the rest behind them (car-space x forward, y left).
 			const float a = (float)s_marks[0].angle * (6.28318531f / 65536.0f), ca = cosf(a), sa = sinf(a);
 			const float back = i >= 2 ? -gap : 0.0f, left = (i & 1) ? -2.6f : 2.6f;
@@ -430,6 +435,8 @@ int main(int argc, char** argv) {
 		const float at[3] = {mk.pos[0], mk.pos[1], road + carsim_rest_height(c)};
 		carsim_place(c, at, (u16)mk.angle);
 		carsim_set_race_state(c, 2);
+		if (w.drag)
+			carsim_set_drag(c, true, skill);
 		ai_init(&r->ai, &w, c, cls, skill, i, 0.0f);
 		r->ai.carNumber = i + 1;
 		ai_set_start_line(&r->ai, true);
@@ -438,11 +445,13 @@ int main(int argc, char** argv) {
 	}
 
 	const float dt = 1.0f / 60.0f;
+	const bool noDraft = getenv("NFSUG_NODRAFT") != NULL;
 	const int countdown = 180;
 	const int total = countdown + (int)(seconds * 60.0f);
 	printf("countdown 3 s, then %.0f s of racing (%d cars, %d laps, skill %d)\n", seconds, ncars, laps, skill);
 	for (int f = 0; f < total; f++) {
 		ai_world_tick(&w, dt);
+		w.secsToGo = (float)(countdown - f) / 60.0f;  // GetNumSecondsUntilGoWillBeDisplayed
 		if (f == countdown) {  // the GO
 			w.canStart = true;
 			w.raceStartTick = w.tick;
@@ -454,12 +463,39 @@ int main(int argc, char** argv) {
 			}
 		}
 		ai_avoidables_update(&w);  // World::DoTimestep's AvoidableUpdate, before the cars
+		// Car::Think 0x8002491c: Car +0x464 (racescene.c drafts_update). NFSUG_NODRAFT=1: off.
+		for (int i = 0; i < ncars; i++) {
+			float fsum = 0.0f;
+			if (!noDraft)
+				for (int j = 0; j < ncars && fsum < 0.9f; j++)
+					if (j != i)
+						fsum += carsim_draft_from(s_r[i].sim.pos, s_r[j].sim.pos, s_r[j].sim.v);
+			fsum = fsum < 0.9f ? fsum : 0.9f;
+			carsim_set_draft(&s_r[i].sim, fsum);
+			if (fsum > 0.0f && f >= countdown)
+				s_r[i].draftSecs += dt;
+			if (fsum > s_r[i].draftMax)
+				s_r[i].draftMax = fsum;
+		}
 		for (int i = 0; i < ncars; i++) {
 			Racer* r = &s_r[i];
 			CarSim* c = &r->sim;
 			// World::GetDistanceToClosestPlayer: no human here.
 			r->ai.closestPlayer = 999999.0f;
 			r->ai.lapsDone = (int)(r->progress / length);
+			r->ai.numHits = 0;
+			if (scenario == 2 && f >= countdown)
+				for (int j = 0; j < ncars && r->ai.numHits < AI_MAX_HITS; j++) {
+					if (j == i)
+						continue;
+					const float dx = s_r[j].sim.pos[0] - c->pos[0], dy = s_r[j].sim.pos[1] - c->pos[1];
+					const float along = dx * c->R[0][0] + dy * c->R[0][1];
+					const float across = -dx * c->R[0][1] + dy * c->R[0][0];
+					if (fabsf(along) < 4.4f && fabsf(across) < 1.9f) {
+						r->ai.hitAv[r->ai.numHits] = &s_r[j].ai.self;
+						r->ai.hitImpulse[r->ai.numHits++] = 1.0f;
+					}
+				}
 			ai_step(&r->ai, dt);
 			const bool on = carsim_nitrous_on(c);
 			if (on != r->nosOn) {
@@ -488,7 +524,7 @@ int main(int argc, char** argv) {
 				r->ai.lastLoggedAction = r->ai.action.type;
 				r->changes[r->ai.action.type < 0x15 ? r->ai.action.type : 0x15]++;
 			}
-			if (scenario == 1 && i < 2 && c->drvThr > frontThrottle)
+			if ((scenario == 1 || scenario == 2) && i < 2 && c->drvThr > frontThrottle)
 				c->drvThr = frontThrottle;  // the test handicap (above)
 			ai_move_physics(c, probe, &r->pr, dt);
 			if (!finite_state(c)) {
@@ -561,10 +597,11 @@ int main(int argc, char** argv) {
 		       "probe misses), stalls %d, NaN %d%s\n",
 		       i, r->progress, r->progress / length, r->samples ? r->sumSpeed / r->samples * 2.237f : 0.0f, r->maxLat,
 		       r->resets, r->falls, r->pr.misses, r->stalls, r->nan, r->finished ? ", finished" : "");
-		printf("    actions taken: pass %d, block %d, draft %d, justdrive %d, getunstuck %d, accident %d\n",
+		printf("    actions taken: pass %d, block %d, draft %d, justdrive %d, getunstuck %d, accident %d, avoid %d, gothit %d\n",
 		       r->changes[AI_ACTION_PASS], r->changes[AI_ACTION_BLOCK], r->changes[AI_ACTION_DRAFT],
 		       r->changes[AI_ACTION_JUST_DRIVE], r->changes[AI_ACTION_GET_UNSTUCK],
-		       r->changes[AI_ACTION_ACCIDENT_RECOVERY]);
+		       r->changes[AI_ACTION_ACCIDENT_RECOVERY], r->changes[AI_ACTION_AVOID_AVOIDABLE], r->changes[AI_ACTION_I_JUST_GOT_HIT]);
+		printf("    draft: %.1f s in a draft, peak %.2f\n", r->draftSecs, r->draftMax);
 		if (nitrous > 0.0f)
 			printf("    nitrous: %d burns, %.2f s burnt%s\n", r->burns, r->burnSecs, r->nosOn ? " (one still on)" : "");
 		if (r->nan || r->progress < length * 0.5f)

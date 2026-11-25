@@ -72,5 +72,6 @@ void ugengine_collision(int witness, float start, float impulseSum, float scrape
 void ugengine_ai_start(const char* gameDir, int slot, const u8* cti, const u8* spec);
 void ugengine_ai_set(int slot, float rpm, float maxRpm, float throttle, const float pos[3]);
 
-// Silences the engine bus (the pause menu), or gives it back.
+// Silences the engine bus (the pause menu), or gives it back; muting also ends the traffic's
+// horns and drive-bys and holds new ones until unmuted.
 void ugengine_mute(bool mute);

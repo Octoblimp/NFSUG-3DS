@@ -61,6 +61,19 @@ void model3d_draw_runs(const Model3D* m, const C3D_Mtx* mvp, Model3DPass pass, i
 int model3d_num_batches(const Model3D* m);
 // NFSUG-3DS: the same for the `n` batches in `list`, ascending (trackworld.c's LOD groups).
 void model3d_draw_list(const Model3D* m, const C3D_Mtx* mvp, Model3DPass pass, const u16* list, int n);
+// Holds the texture animations' clock (the race's pause menu), or lets it run again.
+void model3d_pause_anims(bool paused);
+// NFSUG-3DS (#56): the wet road (docs/retail_wet_road.md). While set, an unlit model's batches
+// flagged as wet road (tools/track_pack.py ROAD_FLAG) draw ps_Model 2: road x (2 - a) +
+// reflection x a, a = the road texture's alpha / 2, the reflection picture `refl` (a projection-
+// mode texture drawn with the same projection x view) sampled at s = st[0] x + st[2] w,
+// t = st[1] y + st[3] w of the clip position. NULL: dry (every batch as before).
+void model3d_set_wet(C3D_Tex* refl, const float st[4]);
+// Wet batches drawn since the last take.
+u32 model3d_wet_take(void);
+// Fills the bound target with `rgba` (0xAABBGGRR) and its depth with the far end, drawn (no GX
+// fill). Between model3d_begin/_end.
+void model3d_clear(u32 rgba);
 // The same with one colour for every vertex: texture x `rgba` (0xAABBGGRR, RGB and alpha both;
 // the caller folds in psModulate's 2 x and its clamp), as the car's neon grid is drawn.
 void model3d_draw_tinted(const Model3D* m, const C3D_Mtx* mvp, Model3DPass pass, u32 rgba);
@@ -113,6 +126,17 @@ int model3d_num_tex_anims(void);
 void model3d_flares_begin(const C3D_Mtx* vp);
 void model3d_flare_quad(const C3D_Tex* tex, const float v[4][3], u32 rgba);
 void model3d_flares_end(void);
+
+// NFSUG-3DS (Cars): ground decals -- the race's car shadow (carshadow.c) and skids (skids.c).
+// Triangle strips (or fans) of `n` world-space vertices, each with its own texcoord (as eAddUV
+// gives it: V not yet negated), one texture times a constant RGBA (0xAABBGGRR); with `alpha` (0..1
+// per vertex) the alpha is the texture's times that instead of the constant's. Blended SRCALPHA /
+// INVSRCALPHA, depth-tested without a write. `eye` (the camera) anchors the vertices for the
+// PICA's precision. Between model3d_begin and model3d_end.
+void model3d_decal_begin(const C3D_Mtx* vp, const float eye[3]);
+void model3d_decal_strip(const C3D_Tex* tex, const float (*v)[3], const float (*uv)[2], const float* alpha,
+	int n, u32 rgba, bool fan);
+void model3d_decal_end(void);
 
 // NFSUG-3DS (#63): the HUD track map's polygons (trackmap.c), in the top screen's pixels over the
 // race, as eViewPlatInterface::Render (Speed.elf 0x80006770) draws an ePoly in screen space. A

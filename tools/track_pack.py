@@ -67,7 +67,18 @@ centre) into one group: (run, cell, lo, hi). The batches go group by group, and 
 the group table (header +0x3c, see GROUP_*) that trackworld.c draws from: a group is drawn when
 its box is in view and the camera's distance to the box's nearest point, times LOD_H / H, is in
 (lo, hi]. The nearest point keeps every instance at retail's detail or finer.
-Not yet: the 0x100 env offset; the reflection and 0x1000 views' models.
+Not yet: the 0x100 env offset; the 0x1000 view's models.
+
+The wet road (docs/retail_wet_road.md, TASKS.md #56)
+- The reflection view (eView 4, the player's camera, cull flag 0x800) draws SceneryInfo
+  NameHash[4] when P >= FarClipSize[4] (+0x20), the instance's matrix with its [10] (m22)
+  negated: the model mirrored in z about the instance's Position (a 0x200 instance as it is).
+  Those go into runs 3, 4 and 5 (RUN_REFLECT + the player run), the same exclude rules, banded to
+  the reflection view's far plane (DAT_80266570 = 450). trackworld.c draws them into the
+  reflection picture only.
+- A solid whose part record +0x0c has 0x00400000 (GC eSolid +2 flag 0x40) is a wet road: its
+  batches (the player runs) get ROAD_FLAG in their flags, and their textures keep their alpha
+  (the wetness, 0 dry .. 221; ps_Model 2 blends road x (2 - a) + reflection x a, a = alpha / 2).
 
 Textures: from the stream's own TPKs first, then Tracks/TEX<race>TRACK.BIN, then
 Global/GLOBALB.lzc, then Global/InGameB.lzc (the barriers'; 1,380 of the 1,398 L1RA asks resolved
@@ -140,6 +151,10 @@ INST_NO_MATRIX = 0x200
 INST_FLIP_ON_REVERSE = 0x400           # FlipObjectsOnBackwardsTrack
 
 RUN_ALWAYS, RUN_FORWARD, RUN_REVERSE = 0, 1, 2
+RUN_REFLECT = 3                        # + the run above: the reflection view's (3, 4, 5)
+REFLECT_FAR = 450.0                    # DAT_80266570: views 4 / 5's far plane
+SOLID_WET_ROAD = 0x00400000            # part record +0x0c (GC eSolid +2 0x40)
+ROAD_FLAG = 0x80000000                 # in a batch's flags: draw with the reflection
 
 # The LOD groups (see the docstring). LOD_H: the H the bands are worked out at (fov 80 degrees);
 # trackworld.c scales the camera's distance by LOD_H / H. LADDER: the band edges, 25% apart.
@@ -214,6 +229,7 @@ class Info(tuple):
     def __new__(cls, d, b):
         t = super().__new__(cls, struct.unpack_from("<6I", d, b))
         t.clip = struct.unpack_from("<4h", d, b + 0x18)
+        t.clip4 = struct.unpack_from("<h", d, b + 0x20)[0]
         t.radius = struct.unpack_from("<f", d, b + 0x44)[0]
         return t
 
@@ -316,13 +332,28 @@ def runs_for(fl):
     return [(RUN_FORWARD, False)] if fwd else [(RUN_REVERSE, False)]
 
 
-def place(solid, fl, pos, rot, flipped):
-    """The solid's vertices in world space, as an (n, 6) array: x y z r g b, and its uvs."""
+def reflect_band(info, have):
+    """DrawAScenery for the reflection view: (model, lo, hi) for NameHash[4] drawn while
+    P >= FarClipSize[4], to the view's far plane; None if it has none."""
+    h = info[4]
+    if h in NO_MODEL or not have(h):
+        return None
+    r = info.radius + LOD_RADIUS_PAD
+    hi = min(r + r * LOD_H / max(info.clip4, LOD_MIN_PIXELS), REFLECT_FAR + r)
+    b = ladder_index(hi)
+    return (h, 0, b) if b > 0 else None
+
+
+def place(solid, fl, pos, rot, flipped, mirror=False):
+    """The solid's vertices in world space, as an (n, 6) array: x y z r g b, and its uvs.
+    `mirror`: the reflection view's matrix (m22 negated, DrawAScenery 0x800458bc)."""
     v = np.array([q[:3] for q in solid["verts"]], np.float64)
     if not fl & INST_NO_MATRIX:
         m = np.array(rot, np.float64).reshape(3, 3) / ROT_ONE
         if flipped:
             m[:, 0] = -m[:, 0]
+        if mirror:
+            m[2, 2] = -m[2, 2]
         v = v @ m + np.array(pos)
     col = np.array([q[3] for q in solid["verts"]], np.uint32)
     rgb = np.stack([(col >> 16) & 0xFF, (col >> 8) & 0xFF, col & 0xFF], 1) / 255.0
@@ -344,10 +375,11 @@ def bake_section(groups, solids, missing, pick=None):
     items = []
     last = len(LADDER) - 1
 
-    def have(h):
+    def have(h, count=True):
         so = solids.get(h)
         if so is None or "verts" not in so:
-            missing[h] = missing.get(h, 0) + 1
+            if count:
+                missing[h] = missing.get(h, 0) + 1
             return False
         return True
     for infos, insts in groups:
@@ -366,6 +398,10 @@ def bake_section(groups, solids, missing, pick=None):
                     continue   # a solid with an empty mesh draws nothing
                 for run, flipped in runs_for(fl):
                     items.append(((run, cell, lo, hi), so, fl, pos, rot, flipped))
+            rb = None if pick else reflect_band(infos[idx], lambda h: have(h, False))
+            if rb and solids[rb[0]]["verts"]:
+                for run, flipped in runs_for(fl):
+                    items.append(((RUN_REFLECT + run, cell, rb[1], rb[2]), solids[rb[0]], fl, pos, rot, flipped))
     items.sort(key=lambda t: t[0])
     parts = [Part()]
     for g, so, fl, pos, rot, flipped in items:
@@ -374,12 +410,14 @@ def bake_section(groups, solids, missing, pick=None):
             parts.append(Part())
         pt = parts[-1]
         base = pt.nverts
-        pt.verts.append(place(so, fl, pos, rot, flipped))
+        refl = g[0] >= RUN_REFLECT
+        pt.verts.append(place(so, fl, pos, rot, flipped, mirror=refl))
         pt.nverts += n
         ind = so["indices"]
+        road = ROAD_FLAG if not refl and so.get("flags", 0) & SOLID_WET_ROAD else 0
         for (first, count, slot, sflags, _mat) in so["subsets"]:
             th = so["textures"][slot] if slot < len(so["textures"]) else 0
-            pt.groups.setdefault((g, th, sflags), []).extend(i + base for i in ind[first:first + count])
+            pt.groups.setdefault((g, th, sflags | road), []).extend(i + base for i in ind[first:first + count])
     return [p for p in parts if p.nverts]
 
 
@@ -434,7 +472,7 @@ def encode_part(pt, textures, unresolved, anim_frames=None):
     tex_order, tex_index = [], {}
     batches, indices = [], []
     keys = sorted(pt.groups)
-    run_first = [None, None, None]
+    run_first = [None] * 6
     grp = []   # [group key, first batch, count]
     for key in keys:
         g, th, sflags = key
@@ -462,14 +500,25 @@ def encode_part(pt, textures, unresolved, anim_frames=None):
                 tex_index[f] = len(tex_order)
                 tex_order.append(f)
     nb = len(batches)
-    fwd_first = run_first[1] if run_first[1] is not None else (run_first[2] if run_first[2] is not None else nb)
-    rev_first = run_first[2] if run_first[2] is not None else nb
+    # The reflection runs (3..5) sort after the player runs: the index's fallback ranges stop there.
+    refl_first = next((run_first[k] for k in range(RUN_REFLECT, 6) if run_first[k] is not None), nb)
+    fwd_first = run_first[1] if run_first[1] is not None else (run_first[2] if run_first[2] is not None else refl_first)
+    rev_first = run_first[2] if run_first[2] is not None else refl_first
+    # PORT: a wet-road solid's batch whose texture has no alpha usage (AlphaUsageType +0x55 0:
+    # the crowd and flag people some road solids carry, alpha 255) has no wetness map; retail
+    # would give it a = 0.5. Drawn dry here.
+    for k in range(nb):
+        fi, ic, ti, fl = batches[k]
+        if fl & ROAD_FLAG and (ti < 0 or textures[tex_order[ti]][4][0x55] == 0):
+            batches[k] = (fi, ic, ti, fl & ~ROAD_FLAG)
+    wet = {batches[k][2] for k in range(nb) if batches[k][3] & ROAD_FLAG and batches[k][2] >= 0}
     v = np.concatenate(pt.verts, 0).astype(np.float32)
     bbmin, bbmax = v[:, :3].min(0).tolist(), v[:, :3].max(0).tolist()
     entries, blob = [], bytearray()
-    for th in tex_order:
+    for ti_, th in enumerate(tex_order):
         name, w, h, img, rec = textures[th]
-        if rec[0x56] == 0 and rec[0x55] != 1:
+        # A wet road's texture keeps its alpha: there it is the wetness, not coverage.
+        if rec[0x56] == 0 and rec[0x55] != 1 and ti_ not in wet:
             img = img.copy()   # opaque, no punch-through: the alpha is not coverage (scene_pack)
             img[..., 3] = 255
         # PORT: the PICA200 tiles textures in 8x8 blocks, so a side under 8 (a 64x4 strip) is

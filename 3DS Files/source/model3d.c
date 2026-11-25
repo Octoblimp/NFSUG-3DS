@@ -89,6 +89,20 @@ static shaderProgram_s s_prog;
 static int s_uMvp, s_uShade, s_uUvoff, s_uPosoff;
 static bool s_ready;
 
+// NFSUG-3DS (#56): the wet road. wetroad.v.pica; model3d_set_wet's reflection picture and its
+// clip-to-texture scale and offset; a batch flagged BATCH_WET_ROAD (tools/track_pack.py
+// ROAD_FLAG) is drawn with them while it is set.
+#define BATCH_WET_ROAD 0x80000000u
+static shaderProgram_s s_wetProg;
+static int s_wMvp = -1, s_wPosoff = -1, s_wWet = -1;
+static bool s_wetReady;
+static C3D_Tex* s_wetTex;
+static float s_wetST[4];
+static C3D_Mtx s_wetMvp;
+static u32 s_wetDrawn; // wet batches drawn since model3d_wet_take
+// model3d_clear's quad (clip space: x y z, colour, uv).
+static float* s_clearQuad;
+
 // The lit path's three programs: carsh.v.pica (the diffuse, CLR0), carspec.v.pica (the specular,
 // CLR1) and carenv.v.pica (the reflection). They declare the same uniforms in the same order, so
 // one set of locations serves all three (model3d_init checks it).
@@ -104,7 +118,7 @@ static const C3D_Tex* s_envTex;
 static float s_viewRot[3][3];
 
 // The program bound now, so model3d_draw and model3d_draw_lit rebind only on a change.
-enum { BOUND_NONE, BOUND_SCENE, BOUND_CAR };  // the car's are BOUND_CAR + its layer
+enum { BOUND_NONE, BOUND_SCENE, BOUND_CAR, BOUND_WET = 16 };  // the car's are BOUND_CAR + its layer
 static int s_bound = BOUND_NONE;
 static int s_boundMat = -1;
 
@@ -180,6 +194,28 @@ bool model3d_init(void) {
 	s_uUvoff = shaderInstanceGetUniformLocation(s_prog.vertexShader, "uvoff");
 	s_uPosoff = shaderInstanceGetUniformLocation(s_prog.vertexShader, "posoff");
 	s_ready = true;
+	DVLE_s* wet = shaders_get(SHADER_WETROAD);
+	if (wet) {
+		shaderProgramInit(&s_wetProg);
+		shaderProgramSetVsh(&s_wetProg, wet);
+		s_wMvp = shaderInstanceGetUniformLocation(s_wetProg.vertexShader, "mvp");
+		s_wPosoff = shaderInstanceGetUniformLocation(s_wetProg.vertexShader, "posoff");
+		s_wWet = shaderInstanceGetUniformLocation(s_wetProg.vertexShader, "wet");
+		s_wetReady = s_wMvp >= 0 && s_wWet >= 0;
+	}
+	if (!s_wetReady)
+		mlog("no wetroad program -- the roads draw dry");
+	s_clearQuad = (float*)linearAlloc(4 * NFSC_VERTEX);
+	if (s_clearQuad) {
+		static const float xy[4][2] = { { -1.0f, -1.0f }, { 1.0f, -1.0f }, { -1.0f, 1.0f }, { 1.0f, 1.0f } };
+		memset(s_clearQuad, 0, 4 * NFSC_VERTEX);
+		for (int k = 0; k < 4; k++) {
+			s_clearQuad[k * 8 + 0] = xy[k][0];
+			s_clearQuad[k * 8 + 1] = xy[k][1];
+			s_clearQuad[k * 8 + 2] = 0.5f;
+		}
+		GSPGPU_FlushDataCache(s_clearQuad, 4 * NFSC_VERTEX);
+	}
 	static const ShaderId ids[LAYER_COUNT] = { SHADER_CARSH, SHADER_CARSPEC, SHADER_CARENV };
 	static const char* const names[8] = { "mvp", "sh", "eye", "matD0", "matD1", "matS0", "matS1", "envm" };
 	int* const locs[8] = { &s_cMvp, &s_cSh, &s_cEye, &s_cMatD0, &s_cMatD1, &s_cMatS0, &s_cMatS1, &s_cEnvm };
@@ -578,10 +614,21 @@ int model3d_num_tex_anims(void) {
 // UpdateTextureAnimations 0x80164f50: f = (int)(fps x ticks x 1/60 (0x80281820)) % n, from
 // RealTimeFrames (time base 0, r13-0x6888) or the other counter (1, r13-0x68ac). PORT: both
 // from the 3DS clock in seconds.
+// PORT (user, 2026-11-25): the clock stops while the race is paused (model3d_pause_anims), so
+// the barriers' chevrons and the other animated textures hold under the pause menu.
+static bool s_animPaused;
+static u64 s_animLast, s_animMs;
+void model3d_pause_anims(bool paused) {
+	s_animPaused = paused;
+}
 static void tickAnims(void) {
+	const u64 now = osGetTime();
+	if (s_animLast && !s_animPaused)
+		s_animMs += now - s_animLast;
+	s_animLast = now;
 	if (!s_nanim)
 		return;
-	const u64 ms = osGetTime();
+	const u64 ms = s_animMs;
 	for (int a = 0; a < s_nanim; a++)
 		s_animCur[a] = (u8)((ms * s_anim[a].fps / 1000) % s_anim[a].n);
 }
@@ -690,6 +737,100 @@ static inline int runBatch(const Runs* r, int k) {
 
 static void drawPass(const Model3D* m, Model3DPass pass, const Runs* r);
 
+// NFSUG-3DS (#56): ps_Model 2 (docs/retail_wet_road.md) for the wet batches of the runs `r`:
+//   stage 0: colour road x baked (to the combiner buffer), alpha road.a x 0.5 (the constant's)
+//   stage 1: colour lerp(reflection, road x baked, a) = reflection x a + road x (1 - a)
+//   stage 2: colour + the buffer's road x baked: road x (2 - a) + reflection x a
+// Unit 0 holds the reflection picture (projection mode, wetroad.v.pica's s/q, t/q), unit 1 the
+// road. The caller's mvp is s_wetMvp (model3d_draw_list / _runs keep it).
+static void drawWet(const Model3D* m, const Runs* r) {
+	C3D_BindProgram(&s_wetProg);
+	s_bound = BOUND_WET;
+	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, s_wMvp, &s_wetMvp);
+	if (s_wPosoff >= 0)
+		C3D_FVUnifSet(GPU_VERTEX_SHADER, s_wPosoff, 0.0f, 0.0f, 0.0f, 0.0f);
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, s_wWet, s_wetST[0], s_wetST[1], s_wetST[2], s_wetST[3]);
+	C3D_TexEnv* e0 = tevStage(0);
+	C3D_TexEnvSrc(e0, C3D_RGB, GPU_TEXTURE1, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+	C3D_TexEnvFunc(e0, C3D_RGB, GPU_MODULATE);
+	C3D_TexEnvSrc(e0, C3D_Alpha, GPU_TEXTURE1, GPU_CONSTANT, GPU_CONSTANT);
+	C3D_TexEnvFunc(e0, C3D_Alpha, GPU_MODULATE);
+	C3D_TexEnvColor(e0, 0x80000000u);
+	C3D_TexEnv* e1 = tevStage(1);
+	C3D_TexEnvSrc(e1, C3D_RGB, GPU_TEXTURE0, GPU_PREVIOUS, GPU_PREVIOUS);
+	C3D_TexEnvOpRgb(e1, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
+	C3D_TexEnvFunc(e1, C3D_RGB, GPU_INTERPOLATE);
+	C3D_TexEnvSrc(e1, C3D_Alpha, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
+	C3D_TexEnvFunc(e1, C3D_Alpha, GPU_REPLACE);
+	C3D_TexEnv* e2 = tevStage(2);
+	C3D_TexEnvSrc(e2, C3D_RGB, GPU_PREVIOUS, GPU_PREVIOUS_BUFFER, GPU_PREVIOUS);
+	C3D_TexEnvFunc(e2, C3D_RGB, GPU_ADD);
+	C3D_TexEnvSrc(e2, C3D_Alpha, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
+	C3D_TexEnvFunc(e2, C3D_Alpha, GPU_REPLACE);
+	C3D_TexEnvBufUpdate(C3D_RGB, 1); // stage 0's colour into the buffer stages 1 and 2 read
+	sc_tex0(s_wetTex);
+	const int nk = r->list ? r->n : m->numBatches;
+	for (int k = 0; k < nk; k++) {
+		const int i = runBatch(r, k);
+		if (i < 0 || i >= m->numBatches)
+			continue;
+		const Batch* b = &m->batches[i];
+		if (!b->indexCount || !(b->flags & BATCH_WET_ROAD) || MAT_BLEND(m->mat[b->tex]) != MAT_BLEND_OPAQUE)
+			continue;
+		C3D_TexBind(1, &m->tex[animTexIdx(m, b->tex)]);
+		C3D_DrawElements(GPU_TRIANGLES, (int)b->indexCount, C3D_UNSIGNED_SHORT, m->indices + b->firstIndex);
+		s_stats.draws++;
+		s_wetDrawn++;
+	}
+	C3D_TexBind(1, NULL);
+	C3D_TexEnvBufUpdate(C3D_Both, 0);
+	sceneTev();
+	bindScene();
+	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, s_uMvp, &s_wetMvp);
+}
+
+void model3d_set_wet(C3D_Tex* refl, const float st[4]) {
+	s_wetTex = refl;
+	if (st)
+		memcpy(s_wetST, st, sizeof(s_wetST));
+}
+
+u32 model3d_wet_take(void) {
+	const u32 n = s_wetDrawn;
+	s_wetDrawn = 0;
+	return n;
+}
+
+// NFSUG-3DS (#56): fills the bound target with `rgba` and its depth with the far end (the world's
+// GPU_GREATER), drawn as envmap.c's envClear (a quad, not a GX fill). Between model3d_begin/_end.
+void model3d_clear(u32 rgba) {
+	if (!s_ready || !s_clearQuad)
+		return;
+	sc_forget();
+	bindScene();
+	C3D_Mtx id;
+	Mtx_Identity(&id);
+	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, s_uMvp, &id);
+	C3D_BufInfo* bi = C3D_GetBufInfo();
+	BufInfo_Init(bi);
+	BufInfo_Add(bi, s_clearQuad, NFSC_VERTEX, 3, 0x210);
+	C3D_TexEnv* env = tevStage(0);
+	C3D_TexEnvSrc(env, C3D_Both, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
+	C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+	C3D_TexEnvColor(env, rgba);
+	C3D_AlphaTest(false, GPU_ALWAYS, 0);
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+	C3D_DepthTest(true, GPU_ALWAYS, GPU_WRITE_ALL);
+	C3D_DepthMap(true, 0.0f, 0.0f);
+	C3D_DrawArrays(GPU_TRIANGLE_STRIP, 0, 4);
+	C3D_DepthMap(true, -1.0f, 0.0f);
+	sc_forget();
+	sceneTev();
+	sc_depth_test(true, GPU_GREATER, GPU_WRITE_ALL);
+	sc_alpha_blend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+	sc_alpha_test(false, GPU_ALWAYS, 0);
+}
+
 void model3d_draw(const Model3D* m, const C3D_Mtx* mvp, Model3DPass pass) {
 	sc_forget();
 	if (!m || !s_ready || m->lit)
@@ -713,6 +854,7 @@ void model3d_draw_runs(const Model3D* m, const C3D_Mtx* mvp, Model3DPass pass, i
 		return;
 	bindScene();
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, s_uMvp, mvp);
+	s_wetMvp = *mvp;
 	const Runs r = { lo0, hi0, lo1, hi1, NULL, 0 };
 	drawPass(m, pass, &r);
 }
@@ -725,6 +867,7 @@ void model3d_draw_list(const Model3D* m, const C3D_Mtx* mvp, Model3DPass pass, c
 		return;
 	bindScene();
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, s_uMvp, mvp);
+	s_wetMvp = *mvp;
 	const Runs r = { 0, 0, 0, 0, list, n };
 	drawPass(m, pass, &r);
 }
@@ -761,6 +904,8 @@ static void drawPass(const Model3D* m, Model3DPass pass, const Runs* r) {
 		sc_alpha_blend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
 		sc_depth_test(true, GPU_GREATER, GPU_WRITE_ALL);
 		int cut = -1;
+		const bool wet = s_wetTex && s_wetReady && !m->lit;
+		bool anyWet = false;
 		const int nk = r->list ? r->n : m->numBatches;
 		for (int k = 0; k < nk; k++) {
 			const int i = runBatch(r, k);
@@ -769,6 +914,10 @@ static void drawPass(const Model3D* m, Model3DPass pass, const Runs* r) {
 			const Batch* b = &m->batches[i];
 			if (!b->indexCount || MAT_BLEND(m->mat[b->tex]) != MAT_BLEND_OPAQUE)
 				continue;
+			if (wet && (b->flags & BATCH_WET_ROAD)) {
+				anyWet = true;
+				continue;
+			}
 			const int want = MAT_USAGE(m->mat[b->tex]) == MAT_USAGE_PUNCHTHROUGH;
 			if (want != cut) {
 				sc_alpha_test(want != 0, GPU_GREATER, want ? 0x40 : 0);
@@ -777,6 +926,8 @@ static void drawPass(const Model3D* m, Model3DPass pass, const Runs* r) {
 			drawRange(m, b->tex, b);
 		}
 		sc_alpha_test(false, GPU_ALWAYS, 0);
+		if (anyWet)
+			drawWet(m, r);
 		return;
 	}
 	// Blended: in the textures' rendering order, then file order, as the TPK records ask.
@@ -868,6 +1019,68 @@ void model3d_flares_end(void) {
 	sceneTev();
 	sc_alpha_blend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
 	sc_depth_test(true, GPU_GREATER, GPU_WRITE_ALL);
+}
+
+// ---- ground decals: the car shadow (carshadow.c) and skids (skids.c) ----------------------------
+// CarRenderInfo::Render 0x80171cdc's fancy shadow (eBeginStrip / exBeginStrip strips of
+// SHADOWRAMP) and SkidSet::Render 0x8019773c (an ePoly per skid segment): textures that blend
+// SRCALPHA / INVSRCALPHA, Z tested without a write, under psModulate (texture x 2 x colour; the
+// caller passes that colour already doubled and clamped). PORT: the vertices go to the PICA
+// relative to a whole-metre point at the camera, with that translation folded into the matrix
+// on the CPU -- scene.v.pica's floats have a 16-bit mantissa, and a decal a few centimetres over
+// a road a kilometre out flickers through it on the 3DS otherwise (see scene.v.pica's posoff).
+
+static float s_decalAt[3];
+static bool s_decalVAlpha;
+
+void model3d_decal_begin(const C3D_Mtx* vp, const float eye[3]) {
+	for (int k = 0; k < 3; k++)
+		s_decalAt[k] = floorf(eye[k]);
+	C3D_Mtx t, m;
+	Mtx_Identity(&t);
+	Mtx_Translate(&t, s_decalAt[0], s_decalAt[1], s_decalAt[2], true);
+	Mtx_Multiply(&m, vp, &t);
+	model3d_flares_begin(&m);
+	if (!s_ready)
+		return;
+	sc_alpha_blend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA,
+		GPU_ONE_MINUS_SRC_ALPHA);
+	s_decalVAlpha = false;
+}
+
+void model3d_decal_strip(const C3D_Tex* tex, const float (*v)[3], const float (*uv)[2], const float* alpha,
+	int n, u32 rgba, bool fan) {
+	sc_forget();
+	if (!s_ready || !tex || n < 3)
+		return;
+	// Per-vertex alpha: scene.v.pica gives alpha = 1 + shade.w (colour.x - 1), so shade.w 1 and the
+	// alpha in colour.x; the TEV takes RGB from the constant, alpha from the vertex.
+	const bool va = alpha != NULL;
+	if (va != s_decalVAlpha) {
+		s_decalVAlpha = va;
+		C3D_FVUnifSet(GPU_VERTEX_SHADER, s_uShade, 0.0f, 1.0f, 1.0f, va ? 1.0f : 0.0f);
+		C3D_TexEnv* env = C3D_GetTexEnv(0);
+		C3D_TexEnvSrc(env, C3D_RGB, GPU_TEXTURE0, GPU_CONSTANT, GPU_PRIMARY_COLOR);
+		C3D_TexEnvSrc(env, C3D_Alpha, GPU_TEXTURE0, va ? GPU_PRIMARY_COLOR : GPU_CONSTANT, GPU_PRIMARY_COLOR);
+		C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
+	}
+	C3D_TexEnvColor(C3D_GetTexEnv(0), rgba);
+	sc_tex0((C3D_Tex*)tex);
+	C3D_ImmDrawBegin(fan ? GPU_TRIANGLE_FAN : GPU_TRIANGLE_STRIP);
+	for (int k = 0; k < n; k++) {
+		C3D_ImmSendAttrib(v[k][0] - s_decalAt[0], v[k][1] - s_decalAt[1], v[k][2] - s_decalAt[2], 1.0f);
+		const float a = va ? alpha[k] : 1.0f;
+		C3D_ImmSendAttrib(a, a, a, 1.0f);
+		C3D_ImmSendAttrib(uv[k][0], -uv[k][1], 0.0f, 0.0f);  // V negated, as the packs store it
+	}
+	C3D_ImmDrawEnd();
+}
+
+void model3d_decal_end(void) {
+	if (s_ready && s_decalVAlpha)
+		C3D_FVUnifSet(GPU_VERTEX_SHADER, s_uShade, 0.0f, 1.0f, 1.0f, 0.0f);
+	s_decalVAlpha = false;
+	model3d_flares_end();
 }
 
 // ---- the HUD track map's polygons (trackmap.c) -------------------------------------------------

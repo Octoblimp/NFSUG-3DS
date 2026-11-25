@@ -590,6 +590,25 @@ void ri_ratings(const u8* cti, const u8 specIn[RI_SPEC_SIZE], float* accelR, flo
 	*handlingR = clamp_rating(h);
 }
 
+float ri_theoretical_top_speed(const u8* cti, const u8 specIn[RI_SPEC_SIZE]) {
+	u8 spec[RI_SPEC_SIZE];
+	memcpy(spec, specIn, RI_SPEC_SIZE);
+	Word cpi[CPI_SIZE / 4];
+	float data[ACCEL_N];
+	Table accel;
+	s8 cls;
+	rebuild(cti, spec, &cls, cpi, &accel, data);
+	const float cd = CF(0x260), mass = CF(0x110);
+	float v = accel.min, tts;
+	for (;;) {
+		tts = v;
+		if (!(v <= accel.max) || !(((v * v) * cd) / mass <= table_get(&accel, v)))
+			break;
+		v = v + SPEED_STEP;
+	}
+	return tts;
+}
+
 // ---- RideInfo::ComputeMiscStats 0x8018c0bc ------------------------------------------------------
 
 // RideInfo +0x430..+0x440 (offsets below are the CarPhysicsInfo's, RideInfo +0x60): the peak power

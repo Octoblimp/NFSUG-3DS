@@ -63,3 +63,9 @@ void miniworld_set_car_speed_slow(void);
 // JustSetCarVisibility 0x800bd6c0 (+0x98 = !visible): the car (its shadow and flares too) is not
 // drawn while hidden; GaragePresetsScreen hides it over an empty slot.
 void miniworld_set_car_visible(bool visible);
+
+// SelectCarCameraMover::SetMagazineOrientation 0x800952b0 (mode 5): the camera renders from this
+// SelectCarCameraData -- [0] X, [1] Z, [2] distance, [3] bank, [4] field of view, [5..7]
+// translation, [9..11] look-at -- until ResetAfterMagazine 0x80094f70 (mode 3, the orbit).
+void miniworld_set_magazine_orientation(const float cd[13]);
+void miniworld_reset_after_magazine(void);

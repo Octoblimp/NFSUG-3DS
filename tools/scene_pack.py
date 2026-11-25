@@ -152,6 +152,9 @@ def parse_solids(d, stride=VERTEX_STRIDE, by_hash=False, bad=None):
                 if c2 == 0x134011:
                     rp = tail(p2, s2, PART_RECORD_SIZE, "part record")
                     solid["hash"] = struct.unpack_from("<I", d, rp + 0x10)[0]
+                    # +0x0c: the solid's flags (NFSUG-3DS; 0x00400000 is GC eSolid flag 0x40, the
+                    # wet road that takes the reflection: tools/track_pack.py ROAD_FLAG).
+                    solid["flags"] = struct.unpack_from("<I", d, rp + 0x0c)[0]
                     solid["matrix"] = struct.unpack_from("<16f", d, rp + 0x40)
                     solid["bbmin"] = struct.unpack_from("<3f", d, rp + 0x20)
                     solid["bbmax"] = struct.unpack_from("<3f", d, rp + 0x30)
@@ -553,10 +556,15 @@ OUTPUTS = [("FE_ROAD.NFSC", ROAD_PIECES), ("FE_ROAD_Y.NFSC", ROAD_PIECES_Y),
 # f32 pos[3], f32 dir[3]}; tools/car_pack.py writes the car's in the same layout).
 # eLightFlareTextureNameHashes (0x802c2c84): HEADLIGHTFLAREINNER, HEADLIGHTFLAREOUTER,
 # HEADLIGHTGLOW (GLOBALB's P8 textures, additive), in that order in FE_FLARES.NFSC (no geometry).
+# NFSUG-3DS (Cars): SHADOWRAMP 0xbadb4475 (GLOBALB, 128x8) rides along for the race's car shadow
+# (carshadow.c; CarRenderInfo::Render 0x80171cdc draws the fancy shadow with it), and INGAMEB's
+# SKID_ROAD, SKID_DIRT and SKID_GRASS (64x32, alpha) for the race's skids (skids.c; InitSkids
+# 0x80197b20 takes them from TerrainTypeInfoTable +0x10).
 FLARE_MAGIC = b"NFSF"
 FLARE_VERSION = 1
 FLARE_TYPE_ROAD = 9
-FLARE_TEXTURES = (0x8868656f, 0x88d8e8a2, 0x3394fe62)
+SKID_TEXTURES = (0x9076f58f, 0x906f30fc, 0x9e904149)
+FLARE_TEXTURES = (0x8868656f, 0x88d8e8a2, 0x3394fe62, 0xbadb4475) + SKID_TEXTURES
 ROAD_FLARE_PIECES = ["TRFE_ROAD02"] + ["TRFE_ROAD02_%02d" % i for i in range(1, 10)]
 
 
@@ -632,6 +640,11 @@ def main():
     textures = {}
     load_tpk(open(find_ci(a.pc, "FrontEnd/Road_Segment.bin"), "rb").read(), textures)
     load_tpk(load_lzc(find_ci(a.pc, "Global/GlobalB.lzc")), textures)
+    ingame = {}
+    load_tpk(load_lzc(find_ci(a.pc, "Global/InGameB.lzc")), ingame)
+    for th in SKID_TEXTURES:  # only these: the front end's own names stay GLOBALB's
+        if th in ingame:
+            textures[th] = ingame[th]
     os.makedirs(a.out_dir, exist_ok=True)
     for fn, names in OUTPUTS:
         blob, (nv, nt, nb, ntex, bmin, bmax) = build(solids, names, textures, a.max_texture, a.verbose)

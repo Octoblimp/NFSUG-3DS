@@ -34,9 +34,11 @@
 #include "carloader.h"
 #include "carparts.h"
 #include "rideinfo.h"
+#include "drift.h"
 #include "dbglog.h"
 #include "fescript.h"
 #include "femusic.h"
+#include "fespeech.h"
 #include "fesound.h"
 #include "ffn.h"
 #include "heapcfg.h"
@@ -55,6 +57,7 @@
 #include "trackinfo.h"
 #include "trackmap.h"
 #include "unlocks.h"
+#include "magazine.h"
 #include "ugengine.h"
 #include "style.h"
 #include "userprofile.h"
@@ -105,6 +108,7 @@ static int g_dbgCareerWin;
 static int g_dbgCareerEvent;
 static int g_dbgAutoDrive;  // PORT test hook: DebugAutoDrive=1 (racescene_debug_auto_drive)
 static int g_dbgChyronEvery; // PORT test hook: DebugChyronEvery=N: the chyron again every N s
+static int g_dbgChyronSong = -1; // PORT test hook: DebugChyronSong=N: every chyron shows song N
 // PORT, a test hook: "DebugTraffic=N" (1..3) makes a quick race's traffic density N whatever the
 // options say (tools/run_azahar_test_quickrace.ps1 -Traffic; the cross traffic of some tracks is
 // enabled only at the higher densities). Logged when used.
@@ -264,6 +268,8 @@ static void load_config(int argc, char** argv) {
 			g_dbgAutoDrive = atoi(line + 15);
 		} else if (!strncasecmp(line, "DebugChyronEvery=", 17)) {
 			g_dbgChyronEvery = atoi(line + 17);
+		} else if (!strncasecmp(line, "DebugChyronSong=", 16)) {
+			g_dbgChyronSong = atoi(line + 16);
 		} else if (!strncasecmp(line, "DebugTraffic=", 13)) {
 			g_dbgTraffic = atoi(line + 13);
 			if (g_dbgTraffic < 0 || g_dbgTraffic > 3)
@@ -365,6 +371,7 @@ typedef struct {
 
 // PK_TRACKTEX (NFSUG-3DS #63): the race track's TRACKS/TEX%dTRACK.BIN (its TRACK%d_MAP).
 enum { PK_GLOBALA, PK_LANGTEX, PK_GLOBALB, PK_DYNTEX, PK_HUDTEX, PK_FRONTB, PK_INGAMEB, PK_INGAMEBTEX, PK_TRACKTEX,
+	PK_MAGTEX, // FRONTEND/MAGAZINE_TEXTURES.BIN while a magazine cover is up (MagazineScreen)
 	PK_COUNT };
 static int g_trackTexNum = -1;  // the track PK_TRACKTEX holds
 static Pack g_packs[PK_COUNT];
@@ -491,8 +498,10 @@ static void load_retail_order(void) {
 	ld_frame();
 	// The career's events (CreateEventDescTable 0x801b4778, from FRONTB's CareerChunk): what the
 	// car unlocks read.
-	if (g_frontB)
+	if (g_frontB) {
 		career_events_init(g_frontB, g_frontBLen);
+		career_ladders_init(g_frontB, g_frontBLen);  // LoaderRankingLadders (FRONTB's 0x34A03)
+	}
 	// The same CareerChunk's UpgradeInfo records (CreateUpgradeInfoTable 0x801b4634): the
 	// reputation GarageMain.fng's stars count.
 	if (g_frontB)
@@ -509,6 +518,8 @@ static void load_retail_order(void) {
 	// LoaderStyleRewardChunk (GLOBALB): the style rewards the unlock checks read.
 	if (g_globalB)
 		unl_init(g_globalB, g_globalBLen);
+	if (g_globalB)
+		mag_init(g_globalB, g_globalBLen);
 	if (g_globalB && !style_load(g_globalB, g_globalBLen))
 		ulog("style points: GLOBALB has no StyleMomentsInfo (0x34a07)");
 	// LoaderTrackInfo 0x8003e034 (GLOBALB 0x34201): the Quick Race screens' tracks.
@@ -686,6 +697,26 @@ static FeScripts g_fesL[FE_LAYERS];
 static u64 g_fesLastL[FE_LAYERS];
 #define g_fesLast g_fesLastL[g_layer]
 
+// The front end's speech (fespeech.c) belongs to the screen that started it: SoundImplementer's
+// dtor 0x800dbd78 and the speaking screens' dtors stop it (StopSpeechStream 0x801310b0). PORT: by
+// layer -- a screen loaded or closed on the speaking screen's layer stops it.
+static int s_speechLayer = -1;
+static void speech_layer_closed(int layer) {
+	if (s_speechLayer == layer) {
+		fespeech_stop();
+		s_speechLayer = -1;
+	}
+}
+static void ug_screen_speech(const char* name);  // the history speech, below
+static void ug_speak(int layer, int ev, int a, int b);
+static bool ug_history_done(u32 flag);
+static bool ug_history_play(int layer, u32 flag);
+static bool ug_prerace_speech(int layer, int ev);
+static int ug_junkman_reward_speech(int ev);
+static int ug_samantha_reward_speech(int ev);
+static int ug_magazine_speech_ix(int ev);
+static bool ug_is_magazine_event(const u8* d);
+
 static bool load_screen(const char* name) {
 	if (!g_frontB && !g_globalB)
 		return false;
@@ -719,9 +750,11 @@ static bool load_screen(const char* name) {
 	g_screen = calloc(1, sizeof(FngScreen));
 	const bool ok = g_screen && fng_parse(raw ? raw : pkg, pkgLen, g_screen);
 	if (ok) {
+		speech_layer_closed(g_layer);
 		fes_start(&g_fes, g_screen);
 		g_fesLast = osGetTime();
 		snprintf(g_screenNameL[g_layer], sizeof g_screenNameL[g_layer], "%s", name);
+		ug_screen_speech(name);  // SoundImplementer's ctor 0x800dbd14: PlaySpecialSound(0)
 	}
 	free(pkg);
 	status("%s: %s (%d widgets)", name, ok ? "ok" : "PARSE FAILED", ok ? g_screen->widgetCount : 0);
@@ -734,7 +767,8 @@ static bool load_screen(const char* name) {
 // ancestor group's. NFSU2-3DS main.c resolveWorldPositions() (from UG2's FEngine::RenderObject /
 // cFEngRender::MakeRenderMatrix): a group's frame is its position, then its turn
 // (FEQuaternion::GetMatrix 0x8010d140) times its size; a child's point p lands at
-// pos + R (size . p). The pivots are 0 on every package the port draws (not applied). Colour is
+// pos + pivot + R (size . p - pivot) (MakeRenderMatrix 0x800feca0: size, -pivot, the turn, +pivot,
+// the position; drag_HUD_test's 3rdPersonNeedle turns about the dial's centre). Colour is
 // the scripts' (widget_color). Laid out again every frame, since the tracks move things.
 
 typedef struct {
@@ -783,9 +817,13 @@ static void layout_screen(void) {
 		const FngWidget* w = &s->widgets[i];
 		Placed* p = &g_placed[i];
 		const float* od = fes_data(&g_fes, i);
-		float x = od[FES_POS], y = od[FES_POS + 1], d = od[FES_POS + 2];
 		float own[4], m[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
 		quat_2x2(&od[FES_ROT], own);
+		// The object's own pivot: its centre lands at pos + pivot - R pivot.
+		const float pvx = od[FES_PIVOT], pvy = od[FES_PIVOT + 1];
+		float x = od[FES_POS] + pvx - (own[0] * pvx + own[1] * pvy);
+		float y = od[FES_POS + 1] + pvy - (own[2] * pvx + own[3] * pvy);
+		float d = od[FES_POS + 2];
 		u32 r = w->hasColor ? w->colorR : 255, g = w->hasColor ? w->colorG : 255;
 		u32 b = w->hasColor ? w->colorB : 255, a = w->hasColor ? w->colorA : 255;
 		bool hidden = (w->hasFlags && (w->flags & 0x80000000u)) || g_objInvisible[i];
@@ -798,14 +836,16 @@ static void layout_screen(void) {
 			const float* qd = fes_data(&g_fes, chain[k]);
 			float frame[4];
 			quat_2x2(&qd[FES_ROT], frame);
+			const float gpx = qd[FES_PIVOT], gpy = qd[FES_PIVOT + 1];
+			const float gox = gpx - (frame[0] * gpx + frame[1] * gpy), goy = gpy - (frame[2] * gpx + frame[3] * gpy);
 			if (q->type == FNG_TYPE_GROUP) {
 				frame[0] *= qd[FES_SIZE];
 				frame[2] *= qd[FES_SIZE];
 				frame[1] *= qd[FES_SIZE + 1];
 				frame[3] *= qd[FES_SIZE + 1];
 			}
-			const float nx = qd[FES_POS] + frame[0] * x + frame[1] * y;
-			const float ny = qd[FES_POS + 1] + frame[2] * x + frame[3] * y;
+			const float nx = qd[FES_POS] + gox + frame[0] * x + frame[1] * y;
+			const float ny = qd[FES_POS + 1] + goy + frame[2] * x + frame[3] * y;
 			x = nx;
 			y = ny;
 			d += qd[FES_POS + 2];
@@ -875,7 +915,7 @@ static TexCache g_tex;
 
 static C2D_Image find_image(u32 hash) {
 	static const int order[] = { PK_FRONTB, PK_GLOBALB, PK_GLOBALA, PK_LANGTEX, PK_HUDTEX, PK_DYNTEX, PK_INGAMEB,
-		PK_INGAMEBTEX };
+		PK_INGAMEBTEX, PK_MAGTEX };
 	C2D_Image img = texcache_find(&g_tex, hash);
 	if (img.tex)
 		return img;
@@ -1172,30 +1212,96 @@ static void draw_line(const FfnFont* f, const char* s, float x, float y, float s
 	}
 }
 
-// A '^' in a language string is a line break ("Are you sure you want to delete^the profile named
-// %s?"): each line is justified on its own, and the block is centred or bottomed as a whole.
-static void draw_text(const FfnFont* f, const char* s, float x, float y, float scale, u32 justify,
-		u32 color, float z) {
-	if (!s || !strchr(s, '^')) {
+// FEngFont::GetLineWidth (0x80102138) with a String's wrap width (FEString +0x70, the Sw tag):
+// the advances (kerning included) of the line from s, in the font's own units, up to a '^' / '\n'
+// or the end. Past maxW the line ends at its last space with something before it -- that space
+// is dropped, the next line starts after it -- else (one long word) after the glyph that passed
+// maxW, as RenderString's hard break (0x80101bbc) does. 0 = no wrap. Returns the line's bytes;
+// *next is where the following line starts (on the break character itself for '^' / '\n').
+static size_t wrap_line(const FfnFont* f, const char* s, u32 maxW, const char** next) {
+	const char* p = s;
+	const char* space = NULL;
+	float w = 0.0f, spaceW = 0.0f;
+	int prev = -1;
+	while (*p && *p != '^' && *p != '\n') {
+		const char* at = p;
+		if (*p == '$') {
+			const char* name;
+			size_t n;
+			p = pad_token(p, &name, &n);
+			if (pad_glyph(name, n) >= 0)
+				w += pad_width(f);
+			prev = -1;
+		} else {
+			u32 c = 0;
+			ssize_t n = decode_utf8(&c, (const u8*)p);
+			if (n <= 0) {
+				c = (u8)*p;
+				n = 1;
+			}
+			p += n;
+			if (c == '\r')
+				continue;
+			if (c == ' ') {
+				space = at;
+				spaceW = w;
+			}
+			w += (float)ffn_char_width(f, c, prev);
+			prev = (int)c;
+		}
+		if (maxW && w > (float)maxW) {
+			if (space && spaceW > 0.0f) {
+				*next = space + 1;
+				return (size_t)(space - s);
+			}
+			*next = p;
+			return (size_t)(p - s);
+		}
+	}
+	*next = p;
+	return (size_t)(p - s);
+}
+
+// FEngFont::RenderString (0x80101bbc): a '^' or '\n' is a line break ("Are you sure you want to
+// delete^the profile named %s?"), and a String with a wrap width (maxW, font units) also breaks
+// where wrap_line says. Each line is justified on its own; lines step down by the font's line
+// height plus the leading (FEString +0x6c). The block is centred or bottomed by GetTextHeight
+// (0x801023b4), which counts only the '^' / '\n' breaks -- so, as in retail, a centred string that
+// wraps grows downwards.
+static void draw_text_wrapped(const FfnFont* f, const char* s, float x, float y, float scale,
+		u32 justify, u32 color, float z, u32 maxW, int leading) {
+	if (!s || !f || (!maxW && !strchr(s, '^') && !strchr(s, '\n'))) {
 		draw_line(f, s, x, y, scale, justify, color, z);
 		return;
 	}
-	int lines = 1;
+	int breaks = 0;
 	for (const char* c = s; *c; c++)
-		lines += *c == '^';
-	const float h = (float)ffn_line_height(f) * scale;
+		breaks += *c == '^' || *c == '\n';
+	const float pitch = ((float)ffn_line_height(f) + (float)leading) * scale;
 	if (justify & 0x4)
-		y -= h * (lines - 1) * 0.5f;
+		y -= pitch * breaks * 0.5f;
 	else if (justify & 0x8)
-		y -= h * (lines - 1);
+		y -= pitch * breaks;
 	char line[160];
-	for (int k = 0; k < lines; k++) {
-		const char* e = strchr(s, '^');
-		const size_t n = e ? (size_t)(e - s) : strlen(s);
+	for (int row = 0; row < 64;) {
+		const char* next;
+		const size_t n = wrap_line(f, s, maxW, &next);
 		snprintf(line, sizeof(line), "%.*s", (int)n, s);
-		draw_line(f, line, x, y + h * k, scale, justify, color, z);
-		s = e ? e + 1 : s + n;
+		draw_line(f, line, x, y + pitch * row++, scale, justify, color, z);
+		if (*next == '^' || *next == '\n') {
+			if (!next[1]) // RenderString stops at a break with nothing after it
+				break;
+			next++;
+		} else if (!*next) {
+			break;
+		}
+		s = next;
 	}
+}
+
+static void draw_text(const FfnFont* f, const char* s, float x, float y, float scale, u32 justify,
+		u32 color, float z) {
+	draw_text_wrapped(f, s, x, y, scale, justify, color, z, 0, 0);
 }
 
 static const FfnFont* widget_font(const FngWidget* w) {
@@ -1211,17 +1317,24 @@ static const FfnFont* widget_font(const FngWidget* w) {
 // Drawn at exactly half size on whole pixels: each screen pixel then samples the corner of four
 // texels, so the bilinear filter averages a 2x2 block (a clean box filter). The earlier fit
 // (0.5625) sampled unevenly and left the thin strokes jagged.
-static void draw_logo_bottom(void) {
+// Centred between y0 and y1 (the whole screen: 0, BOT_H).
+static void draw_logo_bottom_in(float y0, float y1) {
 	C2D_Image img = find_image(0xD62A60EBu); // NFSU_LOGO
 	if (!img.tex)
 		img = find_image(0xC5982DE8u); // NFSU_LOGO_CHROME
-	if (!img.tex)
+	if (!img.tex || y1 - y0 < 16.0f)
 		return;
 	const float w = img.subtex->width, h = img.subtex->height;
-	float sc = fminf((BOT_W - 32.0f) / w, (BOT_H - 40.0f) / h);
+	float sc = fminf((BOT_W - 32.0f) / w, (y1 - y0 - 40.0f) / h);
 	if (sc >= 0.5f && sc < 1.0f)
 		sc = 0.5f;
-	C2D_DrawImageAt(img, floorf((BOT_W - w * sc) * 0.5f), floorf((BOT_H - h * sc) * 0.5f), 0.5f, NULL, sc, sc);
+	if (sc <= 0.0f)
+		return;
+	C2D_DrawImageAt(img, floorf((BOT_W - w * sc) * 0.5f), floorf(y0 + (y1 - y0 - h * sc) * 0.5f), 0.5f, NULL, sc, sc);
+}
+
+static void draw_logo_bottom(void) {
+	draw_logo_bottom_in(0.0f, BOT_H);
 }
 
 // PORT (#93 stage 4; the user chose a still front-end backdrop, 2026-11-12): behind the
@@ -1471,7 +1584,8 @@ static void draw_screen(void) {
 				g_textPivX = cx(x);
 				g_textPivY = cy(p->y);
 			}
-			draw_text(f, t, cx(x), cy(p->y), scale, w->hasJustify ? w->justify : 0, color, 0.5f);
+			draw_text_wrapped(f, t, cx(x), cy(p->y), scale, w->hasJustify ? w->justify : 0, color, 0.5f,
+				w->hasMaxWidth ? w->maxWidth : 0, w->hasLeading ? w->leading : 0);
 			g_textAngle = 0.0f;
 		}
 	}
@@ -2088,6 +2202,67 @@ static void chy_close(void) {
 	s_chy.up = false;
 }
 
+// PORT (the user, 2026-11-24: "Smashing the Gas (Get Faster)" ran past the bar): Chyron.fng's
+// backing (group 0x9A04E142: the three 276.8-wide strips 0x8AC53617 / 0xE2A5C626 / 0x8AC53638 and
+// the end cap group 0xE196) is a fixed width, and on the 3DS's smaller text a long title or artist
+// overruns it. The strips grow to the right and the end cap moves with them by however far the
+// widest line runs past the bar's right end (less an 8-unit margin), from the package's own
+// widths kept when it was pushed. Canvas units; the lines are left-aligned in ChyronGroup.
+static struct { int strip[3], cap; float x[3], w[3], capX; bool ok; } s_chyFit;
+
+static void chy_fit_init(void) {
+	static const u32 k_strip[3] = { 0x8AC53617u, 0xE2A5C626u, 0x8AC53638u };
+	s_chyFit.ok = true;
+	for (int k = 0; k < 3; k++) {
+		const int o = s_chyFit.strip[k] = fe_find_object(k_strip[k]);
+		if (o < 0) {
+			s_chyFit.ok = false;
+			return;
+		}
+		s_chyFit.x[k] = g_fes.obj[o].data[FES_POS];
+		s_chyFit.w[k] = g_fes.obj[o].data[FES_SIZE];
+	}
+	s_chyFit.cap = fe_find_object(0x0000E196u);
+	s_chyFit.capX = s_chyFit.cap >= 0 ? g_fes.obj[s_chyFit.cap].data[FES_POS] : 0.0f;
+}
+
+static void chy_fit(void) {
+	if (!s_chyFit.ok)
+		return;
+	const int back = fe_find_object(0x9A04E142u);
+	if (back < 0)
+		return;
+	static const u32 k_lines[3] = { 0xF5387816u, 0x11DB9E17u, 0x48097852u };
+	float right = 0.0f;  // the widest line's right end, in ChyronGroup's frame
+	for (int k = 0; k < 3; k++) {
+		const int o = fe_find_object(k_lines[k]);
+		if (o < 0)
+			continue;
+		const FngWidget* w = &g_screen->widgets[o];
+		const char* t = widget_text(w);
+		const FfnFont* f = widget_font(w);
+		if (!t || !t[0] || !f)
+			continue;
+		const float size = w->hasSize ? g_fes.obj[o].data[FES_SIZE + 1] : 1.0f;
+		const float r = g_fes.obj[o].data[FES_POS] + str_width(f, t) * size;
+		if (r > right)
+			right = r;
+	}
+	const float barRight = g_fes.obj[back].data[FES_POS] + s_chyFit.x[1] + s_chyFit.w[1] * 0.5f;
+	float extra = right + 8.0f - barRight;
+	if (extra < 0.0f)
+		extra = 0.0f;
+	for (int k = 0; k < 3; k++) {
+		float* d = g_fes.obj[s_chyFit.strip[k]].data;
+		d[FES_SIZE] = s_chyFit.w[k] + extra;
+		d[FES_POS] = s_chyFit.x[k] + extra * 0.5f;
+	}
+	if (s_chyFit.cap >= 0)
+		g_fes.obj[s_chyFit.cap].data[FES_POS] = s_chyFit.capX + extra;
+	if (extra > 0.0f)
+		ulog("Chyron: bar %.0f units longer for the title", (double)extra);
+}
+
 static void chy_summon(int song) {
 	s_chy.song = song;
 	s_chy.haveSong = true;
@@ -2100,10 +2275,12 @@ static void chy_summon(int song) {
 			return;
 		}
 		s_chy.up = true;
+		chy_fit_init();
 	}
 	fe_printf(0xF5387816u, "%s", femusic_title(song));
 	fe_printf(0x11DB9E17u, "%s", femusic_artist(song));
 	fe_printf(0x48097852u, "%s", femusic_album(song));
+	chy_fit();
 	fes_set_script(&g_fes, fe_find_object(fe_hash_upper("ChyronGroup")), fe_hash_upper("Show"), true);
 	g_layer = was;
 	s_chy.shownOnce = true;
@@ -2120,6 +2297,8 @@ static void chy_service(void) {
 	if (song < 0 && g_dbgChyronEvery > 0 && s_chy.haveSong && !s_chy.up &&
 	    osGetTime() - lastDbg >= (u64)g_dbgChyronEvery * 1000u)
 		song = s_chy.song;
+	if (song >= 0 && g_dbgChyronSong >= 0)
+		song = g_dbgChyronSong;  // the DebugChyronSong test hook
 	if (song >= 0) {
 		chy_summon(song);
 		lastDbg = osGetTime();
@@ -4944,8 +5123,7 @@ static bool run_accessory_category(C3D_RenderTarget* top, C3D_RenderTarget* bot,
 // IsPartInstalled 0x801156dc. GetCarPartCost 0x801b5fd8; FECareerManager::IsUpgradeUnlocked
 // 0x801b6cd0 (career_is_upgrade_unlocked). The window tint and neon lists (9, 10) take car type
 // 0x23's parts and GetLanguageForWindowTint 0x80118b0c / GetLanguageForNeon 0x80118b40. Not yet
-// (logged): the career (mode 1: buying, the unlock teller's newly-unlocked parts), the magazine
-// task check after an install (CheckForMagazineTaskCompletion_VisualUpgrades 0x80128b5c), and the preview
+// (logged): the career (mode 1: buying, the unlock teller's newly-unlocked parts) and the preview
 // part's own effect on the built car (RideInfo +0x71c, which UpdatePartsEnabled reads for engine,
 // caliper and hose parts; carbuild builds with none).
 
@@ -4990,6 +5168,19 @@ static void gmgr_preview_part(int slot, const CarPart* p) {
 	gmgr_show_ride(&s_gmgr.ride[0]);
 }
 
+// CheckForMagazineTaskCompletion_VisualUpgrades 0x80128b5c (InstallPart's last call): the career
+// car's ride (FECarConfig::BuildRide of career +0) and its reputation, whatever car was edited.
+static void gmgr_check_visual_tasks(void) {
+	u8* career = g_userProfile.state + UP_S_CAREER;
+	char car[32];
+	const CarPart* ride[CP_NUM_SLOTS];
+	u32 skin, wheel;
+	memset(ride, 0, sizeof ride);
+	if (!cp_resolve_config(g_globalB, g_globalBLen, career, 0, car, ride, &skin, &wheel))
+		return;
+	mag_check_visual(career, ride, ri_reputation(ride));
+}
+
 // InstallPart 0x801151a8: +0x728 = 0; FECarConfig::BuildRide into the second ride (+0x72c), which
 // takes the part; PresetCarSlot::FillWithRide writes it back to the car config; SyncActualToEditing.
 // sync false: InstallPart(slot, part, true), the car config written but not synced (the car not
@@ -5006,6 +5197,7 @@ static void gmgr_install_part_ex(int slot, const CarPart* p, bool sync) {
 	cp_fill_config(s_gmgr.editing, r->car, r->ride);
 	if (sync)
 		gmgr_sync_actual_to_editing();
+	gmgr_check_visual_tasks();
 }
 
 static void gmgr_install_part(int slot, const CarPart* p) {
@@ -5382,7 +5574,6 @@ static void gpb_install(void) {
 		clear_hood_decals();
 	gmgr_install_part(p->slot, p);
 	ulog("GaragePartsBrowser: installed %s (slot 0x%x)", cp_name(p), p->slot);
-	ulog("GaragePartsBrowser: CheckForMagazineTaskCompletion_VisualUpgrades -- not yet");
 	s_gpb.installed = true;
 }
 
@@ -6494,8 +6685,8 @@ static bool run_paint_mod(C3D_RenderTarget* top, C3D_RenderTarget* bot, const ch
 // (LoaderPerfUpgradePackageChunk 0x801b543c, GetPerfUpgradeDesc 0x801b5230); GetNameFromBrand
 // 0x801b5288 ("BRAND_%d"). Not ported: the career's "newly unlocked" level
 // (UnlockTeller::GetNewlyUnlockedPerformanceLevel, which needs the event's description), the
-// tuner's first-visit speech (FECareerManager::HasDoneSomething / PlaySpeechStream) and the
-// magazine tasks (CheckForMagazineTaskCompletion_PhysicsUpgrades 0x801289f8).
+// tuner's first-visit speech (FECareerManager::HasDoneSomething / PlaySpeechStream). The magazine
+// tasks: gmgr_install_physics (magazine.c mag_check_physics).
 
 #define PERF_MAX_PATHS   9
 #define PERF_MAX_LEVELS  4
@@ -6638,6 +6829,7 @@ static void gmgr_install_physics(int path, int level) {
 	if (path == 8)
 		gmgr_install_part_ex(0x10, brake_for_perf_upgrade(level), false);
 	gmgr_sync_actual_to_editing();
+	mag_check_physics(g_userProfile.state + UP_S_CAREER);  // InstallPhysicsUpgrade's last call
 }
 
 // FECareerManager::GetTotalMoneyAvailable 0x801b6c78.
@@ -7203,6 +7395,10 @@ static bool run_perf_tuner(C3D_RenderTarget* top, C3D_RenderTarget* bot, const c
 	perf_snap_to(installed);
 	pt_redraw_heading();
 	gmgr_preview_physics(s_perfPath, installed);
+	// The ctor 0x8011b68c: the path's first-visit line in the career (DAT_80341308 1).
+	static const u32 k_tunerHistory[PERF_MAX_PATHS] = { 0x4000, 0x400, 0x100, 0x2000, 0x200, 0x80, 0x1000, 0x800, 0x40 };
+	if (g_browserMode == 1 && s_perfPath >= 0 && s_perfPath < PERF_MAX_PATHS)
+		ug_history_play(g_layer, k_tunerHistory[s_perfPath]);
 	ulog("GaragePerfTuner: mode %d, path %d, %d levels, installed %d", g_browserMode, s_perfPath, s_perf.count,
 	     installed);
 	const bool alive = parts_screen_loop(top, bot, pt_message, &s_perf.done);
@@ -12910,6 +13106,14 @@ static void qrm_draw_race_mode(void) {
 		fe_set_language_at(s_qrm.desc, s_qrm.mode[qrm_find_type(g_qrRaceType)].desc);
 }
 
+// PORT: the PC package's tutorial prompt has the PC's key art (JoyButtons\PC\PC_tutorial.tga,
+// PC_tutorial_01 / _02) under DRAG_TUTORIAL / DRIFT_TUTORIAL's "$JOY_EVENT_FENG_BUTTON2$" pad
+// icon, which is the console prompt -- the PC art stays hidden so the two do not overlap.
+static void qrm_hide_pc_keys(void) {
+	fe_set_visible(fe_hash_upper("PC_tutorial_01"), false);
+	fe_set_visible(fe_hash_upper("PC_tutorial_02"), false);
+}
+
 // BuildModeList 0x800c5620: Mode_1..8 hidden and off, then each listed mode (cRaceOptions [9]) in
 // this order takes the next Mode_N -- visible, on -- and MaybeMakeGameModeAvailable 0x800c54f8:
 // with no track for it (GetNumTracksAvailableForRaceType 0) the mode is state 1, grey (0xff606060)
@@ -12952,6 +13156,7 @@ static void qrm_build_mode_list(void) {
 			len += snprintf(order + len, sizeof(order) - (size_t)len, " %s(%d tracks)", qr_lang(m->label), tracks);
 	}
 	ulog("QRModeSelectScreen: %d modes:%s", s_qrm.count, order);
+	qrm_hide_pc_keys();
 }
 
 static void qrm_message(u32 msg, int from) {
@@ -12962,6 +13167,7 @@ static void qrm_message(u32 msg, int from) {
 		g_qrRaceType = s_qrm.mode[k].type;
 		fe_set_visible(fe_hash_upper("RaceOptions"), true);
 		fe_set_visible(fe_hash_upper("OptionsIcon"), true);
+		qrm_hide_pc_keys();
 		qrm_draw_race_mode();
 	} else if (msg == QR_MSG_ACCEPT) {
 		const QrMode* m = &s_qrm.mode[s_qrm.cur];
@@ -13800,23 +14006,115 @@ static void pause_draw(void) {
 // buttons' FEngSetButtonState, the career / tournament / drift / drag variants, the results'
 // speech. PORT: the D-pad moves between the menu's buttons, A clicks, B is back, a tap clicks; on
 // the results A, START or a tap is 0xB5AF2461.
-enum { POST_NONE, POST_RESTART, POST_QUIT };
+enum { POST_NONE, POST_RESTART, POST_QUIT, POST_RESTART_EVENT, POST_NEXT_RACE };
 // The career's race (major mode 1, DAT_8033c38c): the event's kind (EventDesc +4, FERaceEvent
 // +0x58a0), -1 outside the career (set by ug_run_race).
 static int g_postCareerKind = -1;
 
-// HasEventUnofficiallyBeenWon 0x801b8de8: the player first (PORT: or the DebugCareerWin hook).
+// ---- The career's tournament (FERaceEvent kind 1: +0x58a0 == 1) ----
+// FERaceEvent keeps its tracks at +0 (FERaceEventTrack, 0xb0c each, at most 8; +0x5864 the count,
+// +0x5860 the current one): a track's state at +0x14 (1 not run, 2 restarted, 3 the unofficial
+// result: CalculateUnofficialResultsRace 0x801b8978, 4 committed) and its cFinishedRaceStats at
+// +0x28. The EventDesc's tracks: +0x78, 4 bytes each {s16 track, s8 laps, s8 direction}, the count
+// at +0x98 (the PC's FRONTB: events 6, 9, 14, 20, 30, 38, 48, 66, 69, 80, 92, 102, 3 or 4 tracks).
+// PORT: the per-driver finish positions and the player's status stand in for the stats copy.
+#define TOURN_MAX 8
+static struct {
+	bool active;
+	int count, cur, numDrivers;
+	int state[TOURN_MAX];
+	int pos[TOURN_MAX][RACE_MAX_CARS];  // GetFinishPositionForDriver: by driver (0 the player)
+	int status[TOURN_MAX];              // GetStatsForDriver(0) +8: the player's RACE_FINISH_*
+	int page;                           // r13-0x74cc: the results' page (0 times, 1 points, 2 final)
+} s_tourn;
+
+// TournamentPointsTable 0x802c7458 {8, 6, 4, 2} (a position past 4 reads the next table's 0); a
+// finish position of 0 counts as 1.
+static int tourn_points(int t, int drv) {
+	static const int k[4] = { 8, 6, 4, 2 };
+	int p = s_tourn.pos[t][drv];
+	if (p == 0)
+		p = 1;
+	return p >= 1 && p <= 4 ? k[p - 1] : 0;
+}
+
+// CalcTournamentPointsTotal 0x801b7f1c: the tracks with a result (state 3 / 4).
+static int tourn_total(int drv) {
+	int n = 0;
+	for (int t = 0; t < s_tourn.count; t++)
+		if (s_tourn.state[t] == 3 || s_tourn.state[t] == 4)
+			n += tourn_points(t, drv);
+	return n;
+}
+
+// GetDriverNumberByTournamentStanding 0x801b803c: a bubble sort by total, swapping only on a lower
+// total (a tie keeps the lower driver first). order[k] = the driver standing k + 1.
+static void tourn_standings(int* order) {
+	int tot[RACE_MAX_CARS];
+	const int n = s_tourn.numDrivers;
+	for (int i = 0; i < n; i++) {
+		order[i] = i;
+		tot[i] = tourn_total(i);
+	}
+	for (int pass = 0; pass < n; pass++)
+		for (int i = 0; i + 1 < n; i++)
+			if (tot[i] < tot[i + 1]) {
+				const int a = order[i], b = tot[i];
+				order[i] = order[i + 1];
+				tot[i] = tot[i + 1];
+				order[i + 1] = a;
+				tot[i + 1] = b;
+			}
+}
+
+// HasEventBeenWon 0x801b8660 (unofficial): every track with a result the player finished, and the
+// player first in the standings.
+static bool tourn_won(void) {
+	for (int t = 0; t < s_tourn.count; t++)
+		if ((s_tourn.state[t] != 3 && s_tourn.state[t] != 4) || s_tourn.status[t] != RACE_FINISH_COMPLETED)
+			return false;
+	int order[RACE_MAX_CARS];
+	tourn_standings(order);
+	return s_tourn.numDrivers > 0 && order[0] == 0;
+}
+
+// The +0x59e0 vtable's +0x14 (more races to come; IsEventComplete is its inverse) and
+// CanAdvanceToNextRace 0x801b82e4 (and the player finished this one).
+static bool tourn_more_races(void) {
+	return s_tourn.active && s_tourn.cur + 1 < s_tourn.count;
+}
+
+static bool tourn_can_advance(void) {
+	return tourn_more_races() && s_tourn.status[s_tourn.cur] == RACE_FINISH_COMPLETED;
+}
+
+// HasEventUnofficiallyBeenWon 0x801b8de8: the player first, or a tournament's standings (PORT: or
+// the DebugCareerWin hook).
 static bool post_career_won(void) {
+	if (g_dbgCareerWin)
+		return true;
+	if (s_tourn.active)
+		return tourn_won();
 	const Race* r = racescene_race();
 	RacingCar* rc = r ? race_car((Race*)r, 0) : NULL;
-	return (rc && rc->finishRank == 1) || g_dbgCareerWin;
+	if (r && r->params.goal == 2 && r->params.goalTime != 0 && r->params.goalTime != RACE_TIMER_UNSET) {
+		const int best = rc ? rc->bestSplit[r->finishBoundary] : 0;  // a time trial: the lap beaten
+		return best != 0 && best != RACE_TIMER_UNSET && best < r->params.goalTime;
+	}
+	// A drift race too: HasEventBeenWon 0x801b8660's GetFinisher(1) finds the player's own entry
+	// first (its race position, 1: the only car; the fake drifters come after it), so a finished
+	// drift is won whatever the leaderboard says (the GC build's quirk, kept).
+	return rc && rc->finishRank == 1;
 }
 enum { POST_SCREEN_NONE, POST_SCREEN_RESULTS, POST_SCREEN_MENU, POST_SCREEN_STATS };
-enum { POST_CHOICE_QUIT = 1, POST_CHOICE_RESTART, POST_CHOICE_STATS, POST_CHOICE_BACK };
+enum { POST_CHOICE_QUIT = 1, POST_CHOICE_RESTART, POST_CHOICE_STATS, POST_CHOICE_BACK, POST_CHOICE_RESTART_EVENT,
+	   POST_CHOICE_NEXT_RACE };
+#define POST_MAX_BUTTONS 5
 static struct {
 	int screen, screenObj;
 	bool advance, fading;  // results +0x3c / +0x40, menu: the choice and +0x58
-	int button[3], count, cur;
+	int button[POST_MAX_BUTTONS], count, cur;
+	bool tourney;          // the menu's buttons are the tournament's (Quit, Stats, Restart Event, Restart Race, Continue)
 	int choice;            // the menu's POST_CHOICE_*
 	const RaceStats* stats;
 	int numDrivers;
@@ -13844,13 +14142,31 @@ static u32 post_car_model_hash(const u8* cti) {
 	return cp_hash(b);
 }
 
-// SetupRacers(4, numDrivers) 0x800a855c.
+static QrOpponent s_driftFakes[OPP_MAX];  // the drift leaderboard's drivers 100.. (drift_setup_board)
+
+// SetupRacers(4, numDrivers) 0x800a855c; a drift race SetupRacersDrift(4, 4) 0x800a8b0c: the
+// DriftManager leaderboard's rows in order (the bList r13-0x59e0) -- "Pos%d" the place ("%2d"),
+// "Name%d" its +0x18 name, "CarModel_%d" GetCarModelNameHash of its +0x1c car; no car colour.
 static void post_setup_racers(void) {
 	const RaceStats* st = s_post.stats;
 	int i = 0;
+	const Race* dr = racescene_race();
+	if (dr && dr->params.drift) {
+		DriftLbEntry lb[DRIFT_LB_MAX];
+		const int n = drift_leaderboard(lb, DRIFT_LB_MAX);
+		for (; i < n && i < 4; i++) {
+			fe_printf(post_obj("Pos%d", i + 1), "%2d", i + 1);
+			fe_printf(post_obj("Name%d", i + 1), "%s", lb[i].name ? lb[i].name : "");
+			const u8* cti = lb[i].human ? s_postDriver[0].cti
+			              : (lb[i].id >= 100 && lb[i].id < 100 + OPP_MAX) ? s_driftFakes[lb[i].id - 100].cti : NULL;
+			fe_set_language_at(fe_find_object(post_obj("CarModel_%d", i + 1)), cti ? post_car_model_hash(cti) : 0);
+			ulog("PostRaceResults.fng: SetupRacersDrift: %d %s (%s) %d", i + 1, lb[i].name ? lb[i].name : "?",
+			     lb[i].car ? lb[i].car : "?", (int)lb[i].score);
+		}
+	} else
 	for (; i < s_post.numDrivers && i < st->count && i < 4; i++) {
 		const RaceStatsEntry* e = &st->e[i];
-		const int k = e->car >= 0 && e->car < RACE_MAX_CARS ? e->car : 0;
+		const int k = e->car >= 0 && e->car < RACE_MAX_CARS ? e->car : 0;  // (a fake drifter: no)
 		fe_printf(post_obj("Pos%d", i + 1), "%2d", e->rank);
 		fe_printf(post_obj("Name%d", i + 1), "%s", s_postDriver[k].name ? s_postDriver[k].name : "");
 		fe_set_visible(post_obj("Rep_%d", i + 1), false);  // shown only in career, for humans
@@ -13910,9 +14226,95 @@ static void post_setup_race_times(void) {
 	}
 }
 
+// SetupTourneyPoints(4, numDrivers) 0x800a95d8: each driver's row (by this race's finish
+// position) gets the race's points (0x5CF5F8BD "%s %d") and the total (0x8CC45AB2); the times go.
+static void post_setup_tourney_points(void) {
+	for (int i = 0; i < s_tourn.numDrivers && i < 4; i++) {
+		fe_set_visible(post_obj("Lead%d", i + 1), false);
+		fe_set_visible(post_obj("Time%d", i + 1), false);
+		fe_set_visible(post_obj("BestLap_%d", i + 1), false);
+		const int p = s_tourn.pos[s_tourn.cur][i];
+		fe_set_visible(post_obj("PointEarned_%d", p), true);
+		fe_printf(post_obj("PointEarned_%d", p), "%s %d", lang_text(0x5CF5F8BDu), tourn_points(s_tourn.cur, i));
+		fe_set_visible(post_obj("TotalPoints_%d", p), true);
+		fe_printf(post_obj("TotalPoints_%d", p), "%s %d", lang_text(0x8CC45AB2u), tourn_total(i));
+	}
+}
+
+// SetupFinalTourneyPoints(4, numDrivers) 0x800a9810: the rows by total
+// (SortPlayersByFinalTourneyPoints): position, name, car colour and model, total.
+static void post_setup_final_tourney_points(void) {
+	int order[RACE_MAX_CARS];
+	tourn_standings(order);
+	for (int k = 0; k < s_tourn.numDrivers && k < 4; k++) {
+		const int drv = order[k];
+		fe_set_visible(post_obj("Lead%d", k + 1), false);
+		fe_set_visible(post_obj("Time%d", k + 1), false);
+		fe_set_visible(post_obj("BestLap_%d", k + 1), false);
+		fe_set_visible(post_obj("PointEarned_%d", k + 1), false);
+		fe_printf(post_obj("Pos%d", k + 1), "%2d", k + 1);  // DAT_802725ec
+		fe_printf(post_obj("Name%d", k + 1), "%s", s_postDriver[drv].name ? s_postDriver[drv].name : "");
+		const int c = fe_find_object(post_obj("CarColor_%d", k + 1));
+		if (c >= 0 && s_postDriver[drv].paint) {
+			s32 col[4];
+			cpk_part_color(s_postDriver[drv].paint, col);
+			cpk_set_color(c, col);
+		}
+		if (s_postDriver[drv].cti)
+			fe_set_language_at(fe_find_object(post_obj("CarModel_%d", k + 1)), post_car_model_hash(s_postDriver[drv].cti));
+		fe_set_visible(post_obj("TotalPoints_%d", k + 1), true);
+		fe_printf(post_obj("TotalPoints_%d", k + 1), "%s %d", lang_text(0x8CC45AB2u), tourn_total(drv));
+	}
+}
+
+// SetupScoresDrift(4, 4) 0x800a9360: each row's PointEarned_n, TotalPoints_n and BestLap_n hidden,
+// Lead%d and Time%d shown, both "%d" the leaderboard row's score (+0x10; the cr4 test is of a
+// constant 1, so every row).
+static void post_setup_scores_drift(void) {
+	DriftLbEntry lb[DRIFT_LB_MAX];
+	const int n = drift_leaderboard(lb, DRIFT_LB_MAX);
+	for (int i = 0; i < 4; i++) {
+		fe_set_visible(post_obj("PointEarned_%d", i + 1), false);
+		fe_set_visible(post_obj("TotalPoints_%d", i + 1), false);
+		fe_set_visible(post_obj("BestLap_%d", i + 1), false);
+		fe_set_visible(post_obj("Lead%d", i + 1), true);
+		fe_set_visible(post_obj("Time%d", i + 1), true);
+		const int v = i < n ? (int)lb[i].score : 0;  // PORT: past the board's rows 0 (retail reads on)
+		fe_printf(post_obj("Time%d", i + 1), "%d", v);
+		fe_printf(post_obj("Lead%d", i + 1), "%d", v);
+	}
+}
+
+// A drift race (TheRaceParameters +0x64): SetupScoresDrift in place of SetupRaceTimes.
+static void post_setup_times_or_scores(void) {
+	const Race* r = racescene_race();
+	if (r && r->params.drift)
+		post_setup_scores_drift();
+	else
+		post_setup_race_times();
+}
+
+// The results' page (the ctor 0x800a83b0's tail and NotificationMessage 0x800a9d48): 0 the race's
+// times, 1 the race's points, 2 the event's final standings (the last race only).
+static void post_setup_results_page(void) {
+	if (s_tourn.page == 1) {
+		post_setup_racers();
+		post_setup_tourney_points();
+	} else if (s_tourn.page == 2) {
+		post_setup_final_tourney_points();
+	} else {
+		post_setup_racers();
+		post_setup_times_or_scores();
+	}
+	ulog("PostRaceResults.fng: tournament page %d (race %d of %d)", s_tourn.page, s_tourn.cur + 1, s_tourn.count);
+}
+
+static void ug_postrace_speech(int ev);  // PlayPostRaceSpeech_Results, below
+
 static void post_close_screen(void) {
 	if (g_dlg.open)
 		dialog_pop();
+	speech_layer_closed(IG_LAYER);  // ~PostRaceResultsScreen 0x800a8510: StopSpeechStream
 	g_layer = IG_LAYER;
 	free(g_screen);
 	g_screen = NULL;
@@ -13926,11 +14328,19 @@ static bool post_open_results(void) {
 		g_layer = 0;
 		return false;
 	}
-	post_setup_racers();
-	post_setup_race_times();
+	if (s_tourn.active) {
+		post_setup_results_page();
+	} else {
+		post_setup_racers();
+		post_setup_times_or_scores();
+	}
 	s_post.screenObj = fe_find_object(0x798C7EFFu);
 	s_post.advance = s_post.fading = false;
 	layout_screen();
+	// NotificationMessage 0x800a9d48: in the career (DAT_8033c38c 1), the event won
+	// (HasEventUnofficiallyBeenWon), once Loading.fng is gone: PlayPostRaceSpeech_Results.
+	if (g_postCareerKind >= 0 && post_career_won())
+		ug_postrace_speech(-1);
 	g_layer = 0;
 	s_post.screen = POST_SCREEN_RESULTS;
 	ulog("PostRaceResults.fng: %d drivers (Screen %d)", s_post.numDrivers, s_post.screenObj);
@@ -13956,16 +14366,34 @@ static bool post_open_menu(void) {
 	}
 	// DAT_8027243c: {3, Quit 0xBC92E0F8, 0x03B7F8AE, Restart 0x80833FC2}; fewer than four buttons,
 	// so TopBacking's "Init0%d" is not run.
-	u32 k_label[3] = { 0xBC92E0F8u, 0x03B7F8AEu, 0x80833FC2u };
-	if (g_postCareerKind >= 0) {
+	u32 k_label[POST_MAX_BUTTONS] = { 0xBC92E0F8u, 0x03B7F8AEu, 0x80833FC2u };
+	s_post.count = 3;
+	s_post.tourney = false;
+	if (s_tourn.active) {
+		// Setup 0x800a6b40, mode 1, a tournament: IsThereANextRace and CanAdvanceToNextRace give
+		// five {Quit Event 0x5FCA71B2, View Stats, Restart Event 0x1269C0D9, Restart Race 0x4888E03E,
+		// Continue Event 0x1C8DFAF9}; else four {Quit (0x2E4350C6; 0x3D82312B won as a Junkman /
+		// Samantha event), View Stats, Restart Event, Restart Race}. Four or more: TopBacking's
+		// "Init0<count>".
+		static const u32 k5[5] = { 0x5FCA71B2u, 0x03B7F8AEu, 0x1269C0D9u, 0x4888E03Eu, 0x1C8DFAF9u };
+		s_post.tourney = true;
+		s_post.count = tourn_can_advance() ? 5 : 4;
+		for (int n = 0; n < s_post.count; n++)
+			k_label[n] = k5[n];
+		if (s_post.count == 4)
+			k_label[0] = post_career_won() && (g_postCareerKind == 2 || g_postCareerKind == 3) ? 0x3D82312Bu : 0x2E4350C6u;
+		char init[16];
+		snprintf(init, sizeof init, "Init0%d", s_post.count);
+		const int tb = fe_find_object(fe_hash_upper("TopBacking"));
+		if (tb >= 0)
+			fes_set_script(&g_fes, tb, fe_hash_upper(init), true);
+	} else if (g_postCareerKind >= 0) {
 		// Mode 1, not a tournament (Setup 0x800a6b40): {3, 0x2E4350C6 (Quit), View Stats, Restart};
 		// 0x3D82312B (Continue) when won and a Junkman / Samantha event. PORT: IsMagazineEvent and
-		// AreThereTaskMagazinesWonButNotViewed (magazines) not yet; the tournament's 4 / 5 buttons
-		// (RestartEvent, ContinueEvent) not yet.
+		// AreThereTaskMagazinesWonButNotViewed (magazines) not yet.
 		const bool cont = post_career_won() && (g_postCareerKind == 2 || g_postCareerKind == 3);
 		k_label[0] = cont ? 0x3D82312Bu : 0x2E4350C6u;
 	}
-	s_post.count = 3;
 	for (int n = 0; n < s_post.count; n++) {
 		fe_set_visible(post_obj("Button%d", n + 1), true);
 		fe_set_visible(post_obj("Button_%d", n + 1), true);
@@ -13983,6 +14411,9 @@ static bool post_open_menu(void) {
 	layout_screen();
 	g_layer = 0;
 	s_post.screen = POST_SCREEN_MENU;
+	if (s_post.tourney)
+		ulog("PostRaceMenu.fng: the tournament's %d buttons (race %d of %d)", s_post.count, s_tourn.cur + 1,
+		     s_tourn.count);
 	ulog("PostRaceMenu.fng: buttons %d %d %d at y %.0f %.0f %.0f (Screen %d)", s_post.button[0], s_post.button[1],
 	     s_post.button[2], s_post.button[0] >= 0 ? g_placed[s_post.button[0]].y : 0.0f,
 	     s_post.button[1] >= 0 ? g_placed[s_post.button[1]].y : 0.0f,
@@ -13997,6 +14428,28 @@ static bool post_open(const RaceStats* st, int numDrivers) {
 	memset(&s_post, 0, sizeof s_post);
 	s_post.stats = st;
 	s_post.numDrivers = numDrivers;
+	if (s_tourn.active) {
+		// NotifyRaceIsOver 0x801b8384 -> CalculateUnofficialResultsRace: this track's result
+		// (state 3). PORT: the results open on their first page (retail keeps r13-0x74cc).
+		const int t = s_tourn.cur;
+		s_tourn.state[t] = 3;
+		s_tourn.status[t] = 0;
+		memset(s_tourn.pos[t], 0, sizeof s_tourn.pos[t]);
+		for (int i = 0; i < st->count && i < RACE_MAX_CARS; i++) {
+			const RaceStatsEntry* e = &st->e[i];
+			if (e->car >= 0 && e->car < RACE_MAX_CARS)
+				s_tourn.pos[t][e->car] = e->rank;
+			if (e->car == 0)
+				s_tourn.status[t] = e->status;
+		}
+		s_tourn.numDrivers = numDrivers < RACE_MAX_CARS ? numDrivers : RACE_MAX_CARS;
+		s_tourn.page = 0;
+		int order[RACE_MAX_CARS];
+		tourn_standings(order);
+		ulog("Tournament: race %d of %d over: the player P%d (status %d), %d points this race, %d in all; "
+		     "leader driver %d (%d)", t + 1, s_tourn.count, s_tourn.pos[t][0], s_tourn.status[t], tourn_points(t, 0),
+		     tourn_total(0), order[0], tourn_total(order[0]));
+	}
 	g_dlgLayer = IGD_LAYER;
 	ulog("cPostRaceScreenManager: results, style (not yet: StyleAnimator.fng), rewards (not yet), menu");
 	if (post_open_results() || post_open_menu())
@@ -14016,14 +14469,25 @@ static void post_menu_click(int n) {
 	if (n == 0) {  // Quit 0x800a7230: mode 2's text 0x79DEE3E5
 		ulog("PostRaceMenu.fng: quit");
 		u32 text = 0x79DEE3E5u;
-		if (g_postCareerKind >= 0)  // mode 1, not a tournament: 0xFA1FE73B; a won Junkman / Samantha event's
-			text = post_career_won() && (g_postCareerKind == 2 || g_postCareerKind == 3) ? 0x91E8B718u : 0xFA1FE73Bu;
+		if (g_postCareerKind >= 0)  // mode 1: 0xFA1FE73B (a tournament not won: 0x0A1048AB); a won
+			                        // Junkman / Samantha event's 0x91E8B718
+			text = post_career_won() && (g_postCareerKind == 2 || g_postCareerKind == 3) ? 0x91E8B718u
+			     : s_tourn.active && !post_career_won()                                     ? 0x0A1048ABu
+			                                                                                 : 0xFA1FE73Bu;
 		const DialogConfig c = { text, 0x639u, 0x7E9CCC8Fu, 0x541389E5u, 0, 0, DLG_BUTTON2 };
 		dialog_open("MU_PostRaceConfirm.fng", &c, NULL);
 	} else if (n == 1) {  // ViewStats 0x800dd51c: +0x54 unless back (+0x40) is set
 		ulog("PostRaceMenu.fng: view stats");
 		if (!s_post.choice)
 			s_post.choice = POST_CHOICE_STATS;
+	} else if (s_post.tourney && n == 2) {  // RestartEvent 0x800a7610: 0x36E77D12 sets +0x50
+		ulog("PostRaceMenu.fng: restart event");
+		const DialogConfig c = { 0x5A1CD15Du, 0x639u, 0x36E77D12u, 0x541389E5u, 0, 0, DLG_BUTTON2 };
+		dialog_open("MU_PostRaceConfirm.fng", &c, NULL);
+	} else if (s_post.tourney && n == 4) {  // ContinueEvent 0x800a76a0: 0x64BF64D2 sets +0x4c
+		ulog("PostRaceMenu.fng: continue event");
+		const DialogConfig c = { 0x5DDB911Du, 0x639u, 0x64BF64D2u, 0x541389E5u, 0, 0, DLG_BUTTON2 };
+		dialog_open("MU_PostRaceConfirm.fng", &c, NULL);
 	} else {  // RestartRace 0x800a7580
 		ulog("PostRaceMenu.fng: restart");
 		const DialogConfig c = { 0xB6583410u, 0x639u, 0xE1A57D51u, 0x541389E5u, 0, 0, DLG_BUTTON2 };
@@ -14040,7 +14504,8 @@ static void post_menu_click(int n) {
 // (0xB5971BF1) Scroll 0x800aa770 to the previous / next racer (no wrap; the move's sound,
 // TranslateLeftRightIntoSound(msg, 1, 2), when the page changed).
 // PORT: A, B, START or a tap goes back to the menu; the D-pad's left / right scroll.
-// Not yet: SetupDrift 0x800aa8f8 (lap scores, best drift score, longest drift: no drift scorer).
+// SetupDrift 0x800aa8f8: the racer's name and place, rows 1-2 shown, ShowLaps, DrawLapScores,
+// DrawBestDriftScore (row 1), DrawLongestDrift (row 2), DrawOnlineReputation.
 static int post_stats_page(void) {
 	const Race* r = racescene_race();
 	if (r)
@@ -14167,6 +14632,29 @@ static void post_stats_lap_times(const RaceStatsEntry* e, bool sprint, int laps)
 	}
 }
 
+// DrawLapScores 0x800ab148: AllLapTimesTitle the lap score title (0xF0952942),
+// PositionAfterEachLapTitle hidden; for laps 1..TheRaceParameters +0x30 the lap number ("%d",
+// DAT_802725ec), the lap's score (+0xc8[lap], "%d" DAT_802725c8) and the place after it
+// (+0x120[lap - 1], "%d"); the rows after hidden with TextBack_<row / 2 + 1>.
+// NFSUG-3DS: retail has no cap at 10 laps (the objects end at 10); the port stops there.
+static void post_stats_lap_scores(const RaceStatsEntry* e, int laps) {
+	fe_set_language_at(fe_find_object(fe_hash_upper("AllLapTimesTitle")), 0xF0952942u);
+	fe_set_visible(fe_hash_upper("PositionAfterEachLapTitle"), false);
+	int n = 0;
+	while (n < laps && n < 10) {
+		n++;
+		fe_printf(post_obj("LapNumber_%d", n), "%2d", n);
+		fe_printf(post_obj("AllLapTimes_%d", n), "%d", e->lapScore[n]);
+		fe_printf(post_obj("PositionAfterEachLap_%d", n), "%d", e->driftLapPos[n - 1]);
+	}
+	for (; n < 10; n++) {
+		fe_set_visible(post_obj("LapNumber_%d", n + 1), false);
+		fe_set_visible(post_obj("AllLapTimes_%d", n + 1), false);
+		fe_set_visible(post_obj("PositionAfterEachLap_%d", n + 1), false);
+		fe_set_visible(post_obj("TextBack_%d", n / 2 + 1), false);
+	}
+}
+
 // DrawRacerName 0x800aac24 ("%s - %s": the name and the car model's text) and DrawFinishPos
 // 0x800aacd0 ("0%d", DAT_80272790: the page).
 static void post_stats_header(const RacingCar* rc, int page) {
@@ -14205,8 +14693,22 @@ static void post_stats_setup(int page) {
 			char b[16];
 			snprintf(b, sizeof b, "%3.1f", e->shifts > 0 ? (double)((float)e->perfectShifts / (float)e->shifts * 100.0f) : 0.0);
 			fe_printf_at(post_stats_data(4), "%s%%", b);
-		} else if (r->params.drift) {
-			ulog("PostRaceStats.fng: SetupDrift -- not yet (no drift scorer)");
+		} else if (r->params.drift) {  // SetupDrift 0x800aa8f8
+			post_stats_row(0, true);
+			post_stats_row(1, true);
+			post_stats_laps(true);
+			post_stats_lap_scores(e, r->params.laps);
+			post_stats_name(0, 0xD7D8CA79u);  // DrawBestDriftScore 0x800ab96c: +0x148, "%d"
+			fe_printf_at(post_stats_data(0), "%d", e->bestDrift);
+			// DrawLongestDrift 0x800ab8c0: LocalizeFloat(buf, 8, "%f", +0x14c), "%s %s" with 0x3DC85838.
+			post_stats_name(1, 0x5C17EC47u);
+			char b[8], wide[48];  // LocalizeFloat's 8 bytes: the text cut to 7 characters
+			snprintf(wide, sizeof wide, "%f", (double)e->longestDrift);
+			memcpy(b, wide, 7);
+			b[7] = 0;
+			fe_printf_at(post_stats_data(1), "%s %s", b, lang_text(0x3DC85838u));
+			ulog("PostRaceStats.fng: SetupDrift -- best drift %d, longest [%s %s], laps %d, first lap %d (place %d)",
+			     e->bestDrift, b, lang_text(0x3DC85838u), r->params.laps, e->lapScore[1], e->driftLapPos[0]);
 		} else {  // SetupCircuit 0x800aa99c
 			for (int k = 0; k < 5; k++)
 				post_stats_row(k, true);
@@ -14312,8 +14814,28 @@ static int post_frame(u32 down) {
 	const u32 fade = fe_hash_upper("FadeOut");
 	if (s_post.screen == POST_SCREEN_RESULTS) {
 		if (!s_post.advance && (down & (KEY_A | KEY_START | KEY_TOUCH)) && !fe_script_running(s_post.screenObj, fade)) {
-			s_post.advance = true;  // 0xB5AF2461
+			// 0xB5AF2461; a tournament's (FERaceEvent +0x58a0 1) pages first: 1 the points, 2 the
+			// final standings when no race is left (else straight on), then on.
+			if (s_tourn.active && s_tourn.page < 2 && (s_tourn.page == 0 || !tourn_more_races())) {
+				s_tourn.page++;
+				g_layer = IG_LAYER;
+				post_setup_results_page();
+				layout_screen();
+				g_layer = 0;
+				fesound_event(FE_SOUND_MENU_SELECT);
+				return POST_NONE;
+			}
+			s_post.advance = true;
 			ulog("PostRaceResults.fng: next");
+		} else if (!s_post.advance && (down & KEY_B) && s_tourn.active && s_tourn.page > 0 &&
+		           !fe_script_running(s_post.screenObj, fade)) {
+			s_tourn.page--;  // 0x911AB364: the page before
+			g_layer = IG_LAYER;
+			post_setup_results_page();
+			layout_screen();
+			g_layer = 0;
+			fesound_event(FE_SOUND_MENU_BACK);
+			return POST_NONE;
 		}
 		if (s_post.advance) {
 			if (!s_post.fading) {
@@ -14344,6 +14866,10 @@ static int post_frame(u32 down) {
 			if (s_post.choice == POST_CHOICE_BACK) {
 				g_layer = 0;
 				post_close_screen();  // ChangeToPrevScreen
+				// PORT: retail's r13-0x74cc is past the last page here (the ctor then shows the
+				// times and A does nothing); the port shows the last page.
+				if (s_tourn.active)
+					s_tourn.page = tourn_more_races() ? 1 : 2;
 				if (!post_open_results())
 					post_open_menu();
 				return POST_NONE;
@@ -14355,9 +14881,15 @@ static int post_frame(u32 down) {
 					post_open_menu();
 				return POST_NONE;
 			}
-			act = s_post.choice == POST_CHOICE_RESTART ? POST_RESTART : POST_QUIT;
+			act = s_post.choice == POST_CHOICE_RESTART         ? POST_RESTART
+			    : s_post.choice == POST_CHOICE_RESTART_EVENT ? POST_RESTART_EVENT
+			    : s_post.choice == POST_CHOICE_NEXT_RACE     ? POST_NEXT_RACE
+			                                                 : POST_QUIT;
 			ulog("PostRaceMenu.fng: %s (the results' style commits: not yet)",
-			     act == POST_RESTART ? "DoRestartRace" : "DoQuitRace");
+			     act == POST_RESTART         ? "DoRestartRace"
+			     : act == POST_RESTART_EVENT ? "DoRestartEvent"
+			     : act == POST_NEXT_RACE     ? "DoNextRaceInEvent"
+			                                 : "DoQuitRace");
 			// Quit: AreWeGivingARewardToPlayer 0x800a7b0c is true unless the next screen is a
 			// Samantha / Junkman giveth (career), so StartProfileAutoSave(0x12347770, 2) runs
 			// without UserProfileChangeChecker; the PC's step (0x4c41bb..) writes the autosave
@@ -14378,6 +14910,10 @@ static int post_frame(u32 down) {
 			s_post.choice = POST_CHOICE_QUIT;
 		else if (msg == 0xE1A57D51u)
 			s_post.choice = POST_CHOICE_RESTART;
+		else if (msg == 0x36E77D12u)
+			s_post.choice = POST_CHOICE_RESTART_EVENT;
+		else if (msg == 0x64BF64D2u)
+			s_post.choice = POST_CHOICE_NEXT_RACE;
 		return POST_NONE;
 	}
 	g_layer = IG_LAYER;
@@ -14569,6 +15105,17 @@ static struct {
 	// RaceOverMessage (ctor 0x800b4988)
 	int roMsg, roBack;
 	bool roAnimated;         // +0x28
+	// A drag race (TheRaceParameters +0x60 / bIsDragRace): drag_HUD_test.fng, FEngHud +0x30's
+	// DragTachometer (ctor 0x800b0fdc; registered in `tach`) instead of the Tachometer, and +0x1c's
+	// EngineTempGauge (ctor 0x800b22f8, `temp`).
+	bool drag;
+	int dtNeedle, dtTach, dtRedline, dtSpeed, dtUnits, dtGear, dtMsg, dtShiftLight;  // +0x20.. / +0x6c..
+	int dtGearNow, dtGearLast;            // +0x80 / +0x7c
+	bool dtZoom, dtGrind, dtNoBonus, dtLate, dtBlink;  // +0x84 / +0x88 / +0x8c / +0x90 / +0x98
+	u32 dtGearColor, dtNeedleColor;       // +0xa8 / +0xac
+	HudElement temp;
+	int tmpText, tmpBar[8], tmpOver;      // +0x20, +0x24.., +0x50
+	bool tmpBlink;                        // +0x54
 } s_hud;
 
 // FEngSetInvisible / FEngSetVisible 0x801047d8 / 0x80104860 by index: the object's invisible bit,
@@ -14728,6 +15275,8 @@ static void hud_set_features(u32 hi, u32 loIn) {
 	}
 	if (ch & 0x200)
 		hud_toggle(&s_hud.pos, hi, lo);
+	if (ch & 0x20000000)
+		hud_toggle(&s_hud.temp, hi, lo);  // FEngHud +0x1c: the EngineTempGauge
 	if (chHi & 0x40000)
 		hud_toggle(&s_hud.nos, hi, lo);  // the NitrousGauge
 	if (ch & 4)
@@ -14757,6 +15306,9 @@ static void hud_set_features(u32 hi, u32 loIn) {
 
 // Tachometer::Tachometer 0x800ae158 with ChooseLoadableTextures 0x80033f90 for the player's
 // EngineInfo (CarPhysicsInfo +0x1f0: +4 red line, +8 max RPM).
+static void hud_tach_textures(const CarSim* car, const char* seedName);
+static u32 fe_get_color(int o);
+
 static void hud_tach_init(const CarSim* car) {
 	HudElement* e = &s_hud.tach;
 	e->maskLo = 0x10000060;
@@ -14783,9 +15335,15 @@ static void hud_tach_init(const CarSim* car) {
 	hud_register(e, "RPM45Corner_Right");
 	hud_register(e, "Shift_light_back");
 	s_hud.noTach = false;
+	hud_tach_textures(car, "3RDPERSON_");
+}
+
+// ChooseLoadableTextures 0x80033f90: the dial's LINES and RED textures by the car's max RPM and
+// red line ("3RDPERSONDRAG_" for a one-player drag), into 3rdPersonTach / Redline.
+static void hud_tach_textures(const CarSim* car, const char* seedName) {
 	if (!car)
 		return;
-	const u32 seed = cp_hash("3RDPERSON_");  // "3RDPERSONDRAG_" for a one-player drag
+	const u32 seed = cp_hash(seedName);
 	const float max = car->info.max, red = car->info.red;
 	u32 lines, redTex = 1;  // PORT: 1 for the red texture ChooseLoadableTextures leaves unset
 	if (max >= 9500.0f) {
@@ -14863,14 +15421,255 @@ static void hud_tach_update(const CarSim* car) {
 	}
 }
 
-// TurboMeter::Update 0x800aeb34: GetTurboBoost 0x80029c1c's has-turbo flag (the engine's +0xa8
-// above 0) shows or hides the gauge (SetTurboVisibility 0x800aecb0). Not yet: carsim has no
-// turbo, so the gauge stays hidden.
+// DragTachometer::DragTachometer 0x800b0fdc (one player: DAT_802f5704 1, Shift_light; the
+// two-player bar's DRAG_Shift_light is not ported).
+static void hud_dragtach_init(const CarSim* car) {
+	HudElement* e = &s_hud.tach;
+	e->maskLo = 0x10000060;
+	hud_register(e, "gear_fill");
+	hud_register(e, "rpm_fill");
+	hud_register(e, "Shift_light_back");
+	hud_register(e, "speed_backing");
+	s_hud.dtTach = hud_register(e, "3rdPersonTach");
+	s_hud.dtRedline = hud_register(e, "Redline");
+	s_hud.dtNeedle = hud_register(e, "3rdPersonNeedle");
+	s_hud.dtGear = hud_register(e, "3rdPersonGear");
+	s_hud.dtMsg = hud_register(e, "ShiftMessage");
+	s_hud.dtUnits = hud_register(e, "3rdPersonSpeedUnits");
+	s_hud.dtSpeed = hud_register(e, "3rdPersonSpeed");
+	s_hud.dtShiftLight = hud_register(e, "Shift_light");
+	char b[16];
+	for (int k = 1; k <= 10; k++) {
+		snprintf(b, sizeof b, "RPM_%d", k);
+		hud_register(e, b);
+	}
+	hud_register(e, "RPM_bar");
+	hud_register(e, "RPM45Corner_Left");
+	hud_register(e, "RPM45Corner_Right");
+	s_hud.tachImg = s_hud.dtTach;
+	s_hud.redline = s_hud.dtRedline;
+	s_hud.noTach = false;
+	hud_tach_textures(car, "3RDPERSONDRAG_");
+	if (car)
+		ulog("HUD: DragTachometer -- CarHudInfo +4 %.1f +8 %.1f +0xc %.1f +0x10 %.1f", (double)car->hudAngle[0],
+		     (double)car->hudAngle[1], (double)car->hudAngle[2], (double)car->hudAngle[3]);
+	s_hud.dtGearNow = s_hud.dtGearLast = 1;  // +0x80 / +0x7c
+	s_hud.dtGearColor = fe_get_color(s_hud.dtGear);
+	s_hud.dtNeedleColor = fe_get_color(s_hud.dtNeedle);
+}
+
+// DragTachometer::CalcAngleForRPMDrag 0x800b2254 (one player): the car's CarHudInfo (CarTypeInfo
+// +0xc00) +0xc / +0x10, from start to end round through 360 when end is the smaller.
+static float hud_drag_angle(const CarSim* car, float rpm) {
+	const float start = car->hudAngle[2], end = car->hudAngle[3];
+	if (start == 0.0f && end == 0.0f)  // PORT: no CarTypeInfo -- the plain tach's sweep
+		return hud_rpm_angle(rpm, car->info.max);
+	float f = rpm / car->info.max;
+	f = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
+	const float span = end <= start ? (360.0f - start) + end : end - start;
+	float a = f * span + start;
+	if (a > 360.0f)
+		a -= 360.0f;
+	return a >= -360.0f ? a : a + 360.0f;
+}
+
+static void hud_drag_msg(u32 lang) {  // FEngSetLanguageHash, "ZoomIn", FEngSetVisible
+	fe_set_language_at(s_hud.dtMsg, lang);
+	fes_set_script(&g_fes, s_hud.dtMsg, fe_hash_upper("ZoomIn"), true);
+	fe_set_visible_at(s_hud.dtMsg, true);
+}
+
+static bool hud_drag_msg_done(void) {
+	return !fe_script_running(s_hud.dtMsg, fe_hash_upper("ZoomIn"));
+}
+
+// DragTachometer::Update 0x800b1450 (TestRPM 0x803c0ea4 100: the car's RPM). Not yet: the gear
+// grinding message (Car::IsGrindingGears: the manual clutch's), the gear letter's colour by Car
+// +0x3e4 (orange 0xffff8000 when 0; the package's own here), the career tutorial flags (+0xb8 /
+// +0xbc).
+static void hud_dragtach_update(const CarSim* car, const Race* r) {
+	if (!car)
+		return;
+	s_hud.dtGearNow = carsim_gear(car);
+	const float rpm = carsim_rpm(car);
+	if (hud_on(&s_hud.tach)) {
+		const bool metric = g_optMetric;
+		fe_printf_at(s_hud.dtUnits, "%s", qr_lang(metric ? 0x8569A25Fu : 0x8569AB44u));
+		fe_printf_at(s_hud.dtSpeed, "%3d", (int)(fabsf(carsim_speed(car)) * (metric ? 3.6f : 2.237f)));
+		fe_set_rotation_z(s_hud.dtNeedle, hud_drag_angle(car, rpm));
+		const float bonus = carsim_shift_bonus(car);
+		// The Redline blinks while the last shift was late (bonus < 0) and the RPM is past it.
+		const u32 init = fe_hash_upper("Init");  // DAT_802722c0
+		if (0.0f <= bonus || s_hud.dtLate || rpm <= car->info.red) {
+			if (s_hud.dtBlink) {
+				fes_set_script(&g_fes, s_hud.dtRedline, init, true);
+				s_hud.dtBlink = false;
+			}
+		} else if (!s_hud.dtBlink) {
+			fes_set_script(&g_fes, s_hud.dtRedline, fe_hash_upper("Blink"), true);
+			s_hud.dtBlink = true;
+		}
+		static const char k_gear[] = "RN1234567";
+		const int g = s_hud.dtGearNow;
+		fe_printf_at(s_hud.dtGear, "%c", g >= 0 && g <= 8 ? k_gear[g] : 'X');
+		gm_set_color(s_hud.dtGear, s_hud.dtGearColor);
+		// A new gear with a bonus: 0x598b065 over 0.5, else 0x27d2dd45, zooming in.
+		if (bonus <= 0.0f || 1.0f < bonus || s_hud.dtZoom || g == s_hud.dtGearLast) {
+			if (s_hud.dtZoom && hud_drag_msg_done()) {
+				if (!(r && r->finishFrame[0] != 0))  // Player +0x60 6 / 7: keep it
+					s_hud.dtZoom = false;
+				fe_set_visible_at(s_hud.dtMsg, false);
+			}
+		} else {
+			hud_drag_msg(0.5f < bonus ? 0x0598B065u : 0x27D2DD45u);
+			s_hud.dtZoom = true;
+		}
+		// An up-shift while racing that scored nothing (0x2303d76c) or was late (0x27d75cd8).
+		if (r && r->stage == RACE_STAGE_RACING && s_hud.dtGearLast < g && s_hud.dtGearLast != 0 && !s_hud.dtZoom &&
+		    !s_hud.dtGrind) {
+			if (bonus == 0.0f && !s_hud.dtNoBonus) {
+				hud_drag_msg(0x2303D76Cu);
+				s_hud.dtNoBonus = true;
+			} else if (bonus < 0.0f && !s_hud.dtLate) {
+				hud_drag_msg(0x27D75CD8u);
+				s_hud.dtLate = true;
+			}
+		} else {
+			const bool fin = r && r->finishFrame[0] != 0;
+			if (s_hud.dtNoBonus && hud_drag_msg_done()) {
+				if (!fin)
+					s_hud.dtNoBonus = false;
+				fe_set_visible_at(s_hud.dtMsg, false);
+			}
+			if (s_hud.dtLate && hud_drag_msg_done()) {
+				if (!fin)
+					s_hud.dtLate = false;
+				fe_set_visible_at(s_hud.dtMsg, false);
+			}
+		}
+		// The needle's colour against the last gear's perfect-shift window (PerfectShiftSplit 0.95):
+		// green inside it, blending to blue (0xff0080c0) over the 1500 RPM (DAT_802730a4) under it,
+		// red past it.
+		const int lg = s_hud.dtGearLast;
+		const float range = carsim_perfect_shift_range(car, lg);
+		const float opt = carsim_optimal_shift_up(car, lg);
+		const float lo = opt - range * (0.95f * 0.5f);
+		const float hi = range * (1.0f - 0.95f) + opt;
+		const float blend = lo - 1500.0f;
+		const u32 pulseGreen = fe_hash_upper("PulseGreen"), pulseBlue = fe_hash_upper("PulseBlue"),
+		          pulseRed = fe_hash_upper("PulseRed");
+		if (rpm < blend) {
+			gm_set_color(s_hud.dtNeedle, s_hud.dtNeedleColor);
+		} else if (rpm <= hi) {
+			if (lo < rpm && g != 0) {
+				gm_set_color(s_hud.dtNeedle, 0xff00ff00u);
+				if (!fe_script_running(s_hud.dtShiftLight, pulseGreen))
+					fes_set_script(&g_fes, s_hud.dtShiftLight, pulseGreen, true);
+			} else if (g != 0) {
+				if (!fe_script_running(s_hud.dtShiftLight, pulseBlue))
+					fes_set_script(&g_fes, s_hud.dtShiftLight, pulseBlue, true);
+				const float t = (rpm - blend) / 1500.0f;  // Blend 0x800b139c, each channel 0..255
+				const u32 base = s_hud.dtNeedleColor;
+				const float to[4] = { 255.0f, 0.0f, 128.0f, 192.0f };
+				u32 out = 0;
+				for (int k = 0; k < 4; k++) {
+					const float from = (float)(base >> (24 - 8 * k) & 0xff);
+					float v = t * (to[k] - from) + from;
+					v = v < 0.0f ? 0.0f : v > 255.0f ? 255.0f : v;
+					out |= (u32)(int)v << (24 - 8 * k);
+				}
+				gm_set_color(s_hud.dtNeedle, out);
+			}
+		} else if (g != 0 || car->info.red < rpm) {
+			gm_set_color(s_hud.dtNeedle, 0xff800000u);
+			if (!fe_script_running(s_hud.dtShiftLight, pulseRed))
+				fes_set_script(&g_fes, s_hud.dtShiftLight, pulseRed, true);
+		}
+		// Shift_light: Player +0x23 (cPlayerSettings +3) 1 or 3 -- ResetToDefaults' 0, so hidden.
+		fe_set_visible_at(s_hud.dtShiftLight, false);
+	}
+	s_hud.dtGearLast = s_hud.dtGearNow;
+	if (s_hud.noTach) {
+		fe_set_visible_at(s_hud.dtTach, false);
+		fe_set_visible_at(s_hud.dtRedline, false);
+	}
+}
+
+// EngineTempGauge::EngineTempGauge 0x800b22f8 (BuildTempBarImageList 0x800b2488: heat_1..8).
+static void hud_temp_init(void) {
+	HudElement* e = &s_hud.temp;
+	e->maskLo = 0x20000000;
+	hud_register(e, "heat_lines");
+	hud_register(e, "heat_fill");
+	s_hud.tmpText = hud_register(e, "EngineTemp");
+	char b[16];
+	for (int k = 0; k < 8; k++) {
+		snprintf(b, sizeof b, "heat_%d", k + 1);
+		s_hud.tmpBar[k] = hud_register(e, b);
+	}
+	hud_register(e, "tempnumbers");
+	hud_register(e, "konopa-background(92)");
+	hud_register(e, "konopa-backgroundRED(121)");
+	s_hud.tmpOver = hud_register(e, "konopaoverheat(119)");
+	s_hud.tmpBlink = false;
+}
+
+// EngineTempGauge::Update 0x800b24fc: EngineTemp prints the heat ("%f"), heat x 8 (DAT_80273160)
+// bars lit; over 4, konopaoverheat shows and blinks (once started, "Blink" runs on).
+static void hud_temp_update(const CarSim* car) {
+	if (!car || !hud_on(&s_hud.temp))
+		return;
+	const float heat = carsim_engine_heat(car);
+	fe_printf_at(s_hud.tmpText, "%f", (double)heat);
+	int n = (int)(heat * 8.0f);
+	fe_set_visible_at(s_hud.tmpOver, false);
+	if (4 < n) {
+		fe_set_visible_at(s_hud.tmpOver, true);
+		if (!s_hud.tmpBlink) {
+			fes_set_script(&g_fes, s_hud.tmpOver, fe_hash_upper("Blink"), true);
+			s_hud.tmpBlink = true;
+		}
+	}
+	if (n > 8)  // PORT: retail walks past its 8 (a totalled car's heat is 1.5)
+		n = 8;
+	for (int k = 0; k < 8; k++)
+		fe_set_visible_at(s_hud.tmpBar[k], k < n);
+}
+
+// TurboMeter::CalcNeedleAngle 0x800aec48: (boost + 1) / 2 of the way from `start` to `end`
+// (round through 360 when end is the smaller), in 0..360.
+static float hud_turbo_needle(float boost, float start, float end) {
+	const float f = (boost + 1.0f) * 0.5f;
+	const float span = start < end ? end - start : (360.0f - start) + end;
+	float a = f * span + start;
+	if (a > 360.0f)
+		a -= 360.0f;
+	if (a < 0.0f)
+		a = 360.0f - a;
+	return a;
+}
+
+// TurboMeter::Update 0x800aeb34: GetTurboBoost 0x80029c1c (carsim_turbo_boost)'s has-turbo flag
+// shows or hides the gauge's nine objects (SetTurboVisibility 0x800aecb0); the dial (+0x28,
+// 3rdperson_TurboDial) turns to CalcNeedleAngle of the boost over 300..60 in a drag race
+// (DAT_80272de0 / de4), else 30..219 (DAT_80272de8 / dec).
 static void hud_turbo_update(void) {
 	if (!hud_on(&s_hud.turbo))
 		return;
+	const CarSim* car = racescene_player_sim();
+	bool has = false;
+	const float boost = car ? carsim_turbo_boost(car, &has) : 0.0f;
 	for (int k = 0; k < 9; k++)
-		fe_set_visible_at(s_hud.turboObj[k], false);
+		fe_set_visible_at(s_hud.turboObj[k], has);
+	const Race* r = racescene_race();
+	const bool drag = r && r->params.drag;
+	fe_set_rotation_z(s_hud.turboObj[2], drag ? hud_turbo_needle(boost, 300.0f, 60.0f)
+	                                         : hud_turbo_needle(boost, 30.0f, 219.0f));
+	static const CarSim* logged;  // PORT: the log's check that the car has its turbo
+	if (car && car != logged) {
+		logged = car;
+		ulog("HUD: turbo %s (TurboTorqueCurve peak %.3f)", has ? "shown" : "hidden (none)", (double)car->turboMax);
+	}
 }
 
 // RacePosition::Update 0x800adef8 (not drift).
@@ -14897,6 +15696,7 @@ static void hud_pos_update(const Race* r, const RacingCar* rc) {
 }
 
 // LapCounter::Update 0x800aeee0.
+static bool hud_timer_set(int t);
 static void hud_lap_update(const Race* r, const RacingCar* rc) {
 	if (!rc || !hud_on(&s_hud.lap))
 		return;
@@ -14913,9 +15713,16 @@ static void hud_lap_update(const Race* r, const RacingCar* rc) {
 	fe_printf_at(s_hud.lapNumber, "%2d", lap + 1);
 	char b[32];
 	const int now = r->clock->timer;
-	// A lap time to beat (goal 2, its time set, +0x90 0) counts down: not yet.
 	const int start = rc->crossTime[r->startBoundary];  // GetLastStartLineCrossingTime 0x80035854
-	if (start != 0 && start != RACE_TIMER_UNSET) {
+	if (r->params.goal == 2 && hud_timer_set(r->params.goalTime)) {
+		// A lap time to beat (TheRaceParameters +0x90 0: no replay): the goal less this lap's time
+		// (0x800af04c..0x800af104).
+		if (hud_timer_set(start)) {
+			race_time_print(b, r->params.goalTime - (now - start), 4);
+			fe_printf_at(s_hud.lapCur, "%s", b);
+		} else
+			fe_set_language_at(s_hud.lapCur, 0x61C9B7A2u);
+	} else if (start != 0 && start != RACE_TIMER_UNSET) {
 		if (rc->lapCompleted) {
 			s_hud.lapAt = now;
 			s_hud.lapShown = rc->splitTime[r->finishBoundary];  // GetLastLapTime 0x8003588c
@@ -15287,11 +16094,35 @@ static void hud_lb_draw(const Race* r, const RacingCar* me, int view) {
 	}
 }
 
+// A drift race's rows (DrawDriftScores 0x800b06b4, DrawDriftPlayerNames 0x800b07c4,
+// DrawDriftCarNames 0x800b0890): LeaderBoard +0xf0 rows from DriftManager's sorted leaderboard
+// (the slots +0x150, 0x30 each: score, human, name, car); a human's row "SetPlayerColor", the
+// others "Init"; LeaderText_n the place, LBData_n the score ("%d", every row: the cr4 test is of
+// the first index only), the name or the car's model name.
+static void hud_lb_draw_drift(int view) {
+	const u32 player = fe_hash_upper("SetPlayerColor"), init = fe_hash_upper("Init");
+	DriftLbEntry lb[DRIFT_LB_MAX];
+	const int n = drift_leaderboard(lb, DRIFT_LB_MAX);
+	for (int k = 0; k < n && k < s_hud.lbRows; k++) {
+		fes_set_script(&g_fes, s_hud.lbBack[k], lb[k].human ? player : init, false);
+		const int row = s_hud.lbData[k];
+		if (view == LB_NAMES) {
+			fe_printf_at(row, "%s", lb[k].name ? lb[k].name : "");
+		} else if (view == LB_CARS) {
+			const u8* cti = lb[k].human ? s_postDriver[0].cti
+			              : (lb[k].id >= 100 && lb[k].id < 100 + OPP_MAX) ? s_driftFakes[lb[k].id - 100].cti : NULL;
+			fe_set_language_at(row, cti ? post_car_model_hash(cti) : 0);
+		} else {
+			fe_printf_at(row, "%d", (int)lb[k].score);
+		}
+		fe_printf_at(s_hud.lbText[k], "%d", k + 1);
+	}
+}
+
 // LeaderBoard::Update 0x800afc30, one player: the slots, then the view -- the splits for 10 s
 // (DAT_80272fb0), then the driver names for 2 s (DAT_80272fac), the splits again, the car names
 // for 2 s, and round (WorldTimer x 0.00025); then the rows past the race's cars hidden. PORT: a
-// drift race's scores (DrawDriftScores / DrawDriftPlayerNames / DrawDriftCarNames, 4 rows) are
-// not yet -- no drift scoring.
+// drift race's rows come from DriftManager's leaderboard (hud_lb_draw_drift).
 static void hud_lb_update(const Race* r, const RacingCar* rc) {
 	if (!rc || !hud_on(&s_hud.lb))
 		return;
@@ -15311,6 +16142,8 @@ static void hud_lb_update(const Race* r, const RacingCar* rc) {
 			}
 			if (!drift)
 				hud_lb_draw(r, rc, LB_TIMES);
+			else
+				hud_lb_draw_drift(LB_TIMES);
 		} else {
 			if (2.0f < since) {
 				s_hud.lbAt = now;
@@ -15319,6 +16152,8 @@ static void hud_lb_update(const Race* r, const RacingCar* rc) {
 			}
 			if (!drift)
 				hud_lb_draw(r, rc, LB_NAMES);
+			else
+				hud_lb_draw_drift(LB_NAMES);
 		}
 	} else {
 		if (2.0f < since) {
@@ -15328,8 +16163,10 @@ static void hud_lb_update(const Race* r, const RacingCar* rc) {
 		}
 		if (!drift)
 			hud_lb_draw(r, rc, LB_CARS);
+		else
+			hud_lb_draw_drift(LB_CARS);
 	}
-	const int rows = drift ? 4 : r->numCars;
+	const int rows = drift ? drift_leaderboard(NULL, 0) : r->numCars;
 	if (rows < 1) {
 		fe_set_visible_at(s_hud.lbData[0], false);
 		fe_set_visible_at(s_hud.lbTextBack[0], false);
@@ -15448,14 +16285,24 @@ static bool hud_open(void) {
 		return false;
 	const int was = g_layer;
 	g_layer = HUD_LAYER;
-	if (!load_screen("HUD_SingleRace.fng")) {
+	// Player::Player 0x8002a4a8: a one-player drag race (TheRaceParameters +0x60 or bIsDragRace)
+	// gets "drag_HUD_test.fng" (0x8026a61c), whose objects FEngHud does not hide first.
+	const Race* race = racescene_race();
+	s_hud.drag = race && race->params.drag;
+	const char* pkg = s_hud.drag ? "drag_HUD_test.fng" : "HUD_SingleRace.fng";
+	if (!load_screen(pkg)) {
 		g_layer = was;
 		return false;
 	}
 	g_retailVis = true;
-	for (int i = 0; i < g_screen->widgetCount; i++)  // FEngSetAllObjectsInPackageVisibility(false)
-		g_objInvisible[i] = true;
-	hud_tach_init(racescene_player_sim());
+	if (!s_hud.drag)
+		for (int i = 0; i < g_screen->widgetCount; i++)  // FEngSetAllObjectsInPackageVisibility(false)
+			g_objInvisible[i] = true;
+	if (s_hud.drag)
+		hud_dragtach_init(racescene_player_sim());
+	else
+		hud_tach_init(racescene_player_sim());
+	hud_temp_init();
 	static const char* const k_turbo[9] = { "3rdperson_Turbofill", "3rdperson_Turbolines", "3rdperson_TurboDial",
 		"3rdperson_TurboRed_1", "3rdperson_TurboRed_2", "TurboPSI", "TurboPSI_2", "TurboPlus", "TurboMinus" };
 	s_hud.turbo.maskLo = 0x10000060;
@@ -15582,9 +16429,9 @@ static bool hud_open(void) {
 	if (ti)
 		trackmap_load_textures(ti_number(ti), hud_find_texture);
 	s_hud.open = true;
-	ulog("HUD: HUD_SingleRace.fng (FEngHud) -- %d objects; registered: tach %d, turbo %d, position %d, laps %d, "
-	     "wrong way %d, race over %d, leaderboard %d, nitrous %d, split %d, countdown %d", g_screen->widgetCount,
-	     s_hud.tach.count, s_hud.turbo.count, s_hud.pos.count, s_hud.lap.count, s_hud.wrong.count, s_hud.over.count,
+	ulog("HUD: %s (FEngHud) -- %d objects; registered: tach %d, engine temp %d, turbo %d, position %d, laps %d, "
+	     "wrong way %d, race over %d, leaderboard %d, nitrous %d, split %d, countdown %d", pkg, g_screen->widgetCount,
+	     s_hud.tach.count, s_hud.temp.count, s_hud.turbo.count, s_hud.pos.count, s_hud.lap.count, s_hud.wrong.count, s_hud.over.count,
 	     s_hud.lb.count, s_hud.nos.count, s_hud.split.count, s_hud.cd.count);
 	ulog("HUD: settings 0x%03lX (Setup Player HUD), split mode %d", (unsigned long)HUD_SETTINGS, HUD_SPLIT_MODE);
 	g_layer = was;
@@ -15714,7 +16561,11 @@ static void hud_update(void) {
 	}
 	const Race* r = racescene_race();
 	const RacingCar* rc = hud_racing_car(r);
-	hud_tach_update(racescene_player_sim());
+	if (s_hud.drag)
+		hud_dragtach_update(racescene_player_sim(), r);
+	else
+		hud_tach_update(racescene_player_sim());
+	hud_temp_update(racescene_player_sim());
 	hud_turbo_update();
 	hud_nos_update();
 	if (r) {
@@ -15855,7 +16706,8 @@ static float hud_draw_band(void) {
 // PORT: the HUD's bottom-screen half (the bottom target bound): the background, the band, then
 // RenderTrackMap (after FEngRender, eDisplayFrame, as retail) in the rest of the screen: its
 // placeholder's height fitted to the room, its view widened to the room's width
-// (trackmap_set_wide: more of the map either side, not stretched), centred.
+// (trackmap_set_wide: more of the map either side, not stretched), centred. PORT (the user,
+// 2026-11-24): with no map there (the drag strips have none), the UG1 logo in that room instead.
 static void hud_draw_bottom(void) {
 	if (!s_hud.open)
 		return;
@@ -15881,6 +16733,8 @@ static void hud_draw_bottom(void) {
 		trackmap_set_wide(1.0f);
 		model3d_end();
 		C2D_Prepare();
+	} else {
+		draw_logo_bottom_in(y0, BOT_H - HUD_PAD);
 	}
 	g_layer = was;
 }
@@ -16328,7 +17182,7 @@ static void ld_pump_tick(void* ud) {
 }
 
 // What a race ended with.
-enum { QR_RACE_FAILED, QR_RACE_LEFT, QR_RACE_RESTART };
+enum { QR_RACE_FAILED, QR_RACE_LEFT, QR_RACE_RESTART, QR_RACE_RESTART_EVENT, QR_RACE_NEXT_RACE };
 
 // PORT (as NFSU2-3DS's worldEnter / worldExit and NFSHP2-3DS's UnloadFrontEnd): the linear heap
 // (textures, vertices, the audio's buffers) is freed at every race load and unload, each step
@@ -16403,6 +17257,67 @@ static void fe_restore_after_race(void) {
 // The loading screen (#95) is up from the start until the race's loading state ends.
 static bool g_raceNoResults;  // NeedToSeePostRaceResults 0x800abb08 false: the results are skipped
 static int s_raceFinishRank;  // the player's finish rank in the last race (0: did not finish)
+static int s_raceBestLap;     // and its best lap (Timer ticks; 0 none): a time trial's win
+
+// DriftManager::BuildLeaderBoard 0x80038b44 (SetupDriftRace 0x800c45d8, StartUndergroundModeRace
+// 0x800c4c30): the player, then 4 - the drivers fake drifters 100.. with no car on the track -- a
+// name, a car and a skill each (the quick race's GetFourRandomCharacterNames / PickRandomCarsOf-
+// SomeSort / DecideAISkillLevel, the career's OpponentDescs), the AI scale from the player's
+// performance measure, TheRaceParameters +0xa8 the gates' multiplier (quick race 1.0; the career's
+// EventDesc +0x13c + difficulty x 4). PORT: the opponents come from AddAIOpponentCars' code
+// (opponents.c), so its bRandom draws are those of a race with three opponents.
+static void drift_setup_board(const QrRaceEvent* ev, const u8* info, const u8* cfg, const u8* desc, int diff, float aiMult) {
+	DriftBoardSetup b;
+	memset(&b, 0, sizeof b);
+	b.playerId = 0;
+	b.playerName = g_userProfile.name;
+	b.playerCar = ev->carName;
+	u8 spec[RI_SPEC_SIZE];
+	memcpy(spec, cfg + 0x2e0, RI_SPEC_SIZE);
+	s8 cls = 0;
+	const float perf = ri_rebuild_physics(info, spec, &cls);
+	b.playerClass = cls < 0 ? 0 : cls;
+	b.playerPerf = ri_perf_scaled(perf);
+	b.aiMult = aiMult;
+	b.difficulty = qr_difficulty_info(g_globalB, g_globalBLen);
+	int n = 0;
+	memset(s_driftFakes, 0, sizeof s_driftFakes);
+	if (desc)
+		n = career_add_ai_opponents(g_globalB, g_globalBLen, g_frontB, g_frontBLen, desc, diff, info, cfg + 0x2e0,
+		                            (const CarPart* const*)ev->playerParts, s_driftFakes);
+	else
+		n = qr_add_ai_opponents(g_globalB, g_globalBLen, DRIFT_LB_MAX - 1, ev->aiSkill, info, cfg + 0x2e0,
+		                        (const CarPart* const*)ev->playerParts, s_driftFakes);
+	if (n > DRIFT_LB_MAX - 1)
+		n = DRIFT_LB_MAX - 1;
+	b.numFakes = n;
+	for (int i = 0; i < n; i++) {
+		b.fakeName[i] = s_driftFakes[i].name;
+		b.fakeCar[i] = s_driftFakes[i].car;
+		b.fakeSkill[i] = s_driftFakes[i].skill;
+	}
+	drift_build_leaderboard(&b);
+	ulog("DriftManager::BuildLeaderBoard: %s (class %d, measure %.2f) and %d drifters, gates x %.2f", b.playerName,
+	     b.playerClass, (double)b.playerPerf, n, (double)aiMult);
+	for (int i = 0; i < n; i++)
+		ulog("  drifter %d: %s in the %s, skill %d", 100 + i, b.fakeName[i] ? b.fakeName[i] : "?", b.fakeCar[i],
+		     b.fakeSkill[i]);
+}
+
+// NotifyTheRaceIsOver 0x800b87ec's CommitHighScoresPostRace for the player (GetDriverNumber(0)):
+// its FinishedRaceStatsEntry -- +0xbc GetRaceStylePoints(false), +0xc0 DriverInfo +0x730 (0 from
+// the DriverInfo ctor, so the floor 1). AddToOdometer (FEPlayerCarDB): not yet.
+static void race_commit_high_scores(const QrRaceEvent* ev, int type) {
+	const RaceStats* st = racescene_stats();
+	const RaceStatsEntry* e = st ? racestats_for_driver(st, 0) : NULL;
+	if (!e) {
+		ulog("NotifyTheRaceIsOver: no stats for the player -- high scores not committed");
+		return;
+	}
+	const HsRaceResult r = { e->rank,     e->status, e->bestLap, e->distance, (float)style_race_points(), 1.0f,
+		                     e->bestLapScore, e->lapsDone };
+	hs_commit_post_race(type, ev->track, ev->direction, ev->laps, &r);
+}
 
 static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	// BeginGameFlowLoadingTrackCommon 0x8004985c (Speed.exe 0x4492c5): FEngStartInteraction
@@ -16502,6 +17417,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		g_trackTexNum = ev->track;
 	}
 	racescene_set_difficulty(qr_difficulty_info(g_globalB, g_globalBLen));
+	racescene_debug_auto_drive(g_dbgAutoDrive != 0);  // before the car is built (its test turbo / nitrous)
 	ld_frame();
 	const bool loaded = start_quick_race(g_gameDir, ev, cars);
 	carbuild_free(&car);
@@ -16515,6 +17431,11 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		return QR_RACE_FAILED;
 	}
 	ulog("RaceStarter: race running (START pauses)");
+	// NotifyStartNewRace 0x800b89cc: CommitHighScoresPreRace, but not for the career's event 0
+	// (g_raceNoResults: FEDatabase mode 1 with GetEventNumber 0).
+	const int hsType = hs_race_type(ti_flags(ev->trackInfo));
+	if (!g_raceNoResults)
+		hs_commit_pre_race(hsType, false);
 	racescene_debug_finish_after((float)g_dbgFinishRace);
 	racescene_debug_auto_drive(g_dbgAutoDrive != 0);
 	racescene_debug_countdown_step(g_dbgCountdownStep);
@@ -16537,9 +17458,15 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 				result = QR_RACE_RESTART;
 				break;
 			}
+			if (act == POST_RESTART_EVENT || act == POST_NEXT_RACE) {  // RCPostMessage 9
+				result = act == POST_RESTART_EVENT ? QR_RACE_RESTART_EVENT : QR_RACE_NEXT_RACE;
+				break;
+			}
 			if (act == POST_QUIT)
 				break;
 		} else if (racescene_post_race()) {
+			if (!g_raceNoResults)
+				race_commit_high_scores(ev, hsType);
 			if (g_raceNoResults) {  // the career's event 0: no results (NeedToSeePostRaceResults)
 				ulog("RaceStarter: race over -- no post-race results for this event");
 				break;
@@ -16549,6 +17476,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 				pause_close();
 				paused = false;
 				ugengine_mute(false);
+				model3d_pause_anims(false);
 				femusic_pause(false);
 			}
 			const Race* pr = racescene_race();
@@ -16568,19 +17496,23 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 				pause_close();
 				paused = false;
 				ugengine_mute(false);
+				model3d_pause_anims(false);
 				femusic_pause(false);
 				if (act == PAUSE_RESTART) {
 					gametips_enable_post_race();  // FEng_PauseMenu::NotificationMessage 0x800a5bd8
 					result = QR_RACE_RESTART;
 					break;
 				}
-				if (act == PAUSE_QUIT)
+				if (act == PAUSE_QUIT) {
+					hs_commit_pause_quit();  // NotifyExitRaceToFrontend(0)
 					break;
+				}
 				ulog("RaceStarter: resumed");
 			}
 		} else if ((down & KEY_START) && !racescene_loading()) {
 			paused = pause_open();
 			ugengine_mute(paused);
+			model3d_pause_anims(paused);
 			femusic_pause(paused);  // EAXSound::EnterPauseMenu: the EA Trax song holds
 			if (!paused) {  // PORT: no pause package (INGAMEB missing): START leaves, as before
 				ulog("RaceStarter: no MU_Pause_PC.fng -- START leaves");
@@ -16671,6 +17603,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	{
 		RacingCar* fc = racescene_race() ? race_car((Race*)racescene_race(), 0) : NULL;
 		s_raceFinishRank = fc && fc->finishReason == RACE_FINISH_COMPLETED ? fc->finishRank : 0;
+		s_raceBestLap = fc ? fc->bestSplit[racescene_race()->finishBoundary] : 0;
 	}
 	racescene_free();
 	lin_step("race unload: world freed");
@@ -16821,7 +17754,9 @@ static bool qr_start_race(void) {
 		ev.addAI = false;
 		break;
 	case QR_DRAG: // SetupDragRace 0x800c3d20
-		ev.laps = 0;
+		// +0x30 stays InitWithDefaults' 2 (0x80033168), which Race::Race makes 1 for a drag race:
+		// one run to the finish line.
+		ev.laps = 2;
 		ev.dragLength = (int)o[0xb];
 		ulog("RaceStarter: SetupDragRace's copy of the player's drag settings (+0x58) -- not yet");
 		break;
@@ -16874,6 +17809,8 @@ static bool qr_start_race(void) {
 		ev.numTraffic = qr_add_traffic_cars(g_globalB, g_globalBLen, ev.trackInfo, ev.direction, ev.traffic, taken,
 		                                    nTaken, ev.trafficCars);
 	}
+	if (g_qrRaceType == QR_DRIFT && cfg && info && haveParts)
+		drift_setup_board(&ev, info, cfg, NULL, 0, 1.0f);  // +0xa8 = 1.0 (0x80275c00)
 	if (g_qrRaceType == QR_CIRCUIT || g_qrRaceType == QR_SPRINT || g_qrRaceType == QR_DRAG || g_qrRaceType == QR_DRIFT)
 		qr_randomize_start_positions(&ev);
 	ev.playerStart = ev.driverStart[0];
@@ -17151,6 +18088,161 @@ static u8* ug_career(void) {
 	return g_userProfile.state + UP_S_CAREER;
 }
 
+// ---- the front end's speech (fespeech.c) ----
+
+static void ug_speak(int layer, int ev, int a, int b) {
+	fespeech_play(ev, a, b);
+	s_speechLayer = layer;
+}
+
+// FECareerManager +0x13a4: RecordHistory 0x801b7cbc / HasDoneSomething 0x801b7ccc.
+static bool ug_history_done(u32 flag) {
+	return (rd32le(ug_career() + 0x13a4) & flag) != 0;
+}
+
+// History2SpeechMap 0x802bc1f0 (GetSpeechForHistoryFlag 0x800dbf30): the flag's speech event.
+static int ug_history_speech(u32 flag) {
+	static const u32 k[25][2] = {
+		{ 0x1, 62 }, { 0x2, 77 }, { 0x4, 63 }, { 0x8, 74 }, { 0x10, 84 }, { 0x20, 68 }, { 0x40, 64 },
+		{ 0x80, 69 }, { 0x100, 70 }, { 0x200, 73 }, { 0x400, 79 }, { 0x800, 80 }, { 0x1000, 82 },
+		{ 0x2000, 83 }, { 0x4000, 88 }, { 0x8000, 67 }, { 0x10000, 71 }, { 0x20000, 72 }, { 0x40000, 75 },
+		{ 0x80000, 76 }, { 0x100000, 78 }, { 0x200000, 65 }, { 0x400000, 66 }, { 0x800000, 85 },
+		{ 0x1000000, 81 },
+	};
+	for (int i = 0; i < 25; i++)
+		if (k[i][0] == flag)
+			return (int)k[i][1];
+	return -1;
+}
+
+// Not done yet: say the flag's line and RecordHistory (the save keeps it).
+static bool ug_history_play(int layer, u32 flag) {
+	const int sp = ug_history_speech(flag);
+	if (ug_history_done(flag) || sp < 0)
+		return false;
+	ug_speak(layer, sp, -1, -1);
+	u8* c = ug_career();
+	wr32le(c + 0x13a4, rd32le(c + 0x13a4) | flag);
+	ulog("history speech: flag 0x%lx -> event %d", (unsigned long)flag, sp);
+	return true;
+}
+
+// SoundImplementer::PlaySpecialSound 0x800dbfa8 (0, the screen opened): in the Underground
+// (IsHistorySpeechIgnoringScreen 0x800db990: not the tuner or ChooseCareerCar, which say their own),
+// the screen's history flag (Pkg2HistorySoundMap 0x8033f57c, built by the static init 0x800dc118;
+// GetHistoryFlagForScreen 0x800dbefc: the first match) when not yet done.
+static void ug_screen_speech(const char* name) {
+	static const struct {
+		const char* pkg;
+		u32 flag;
+	} k[] = {
+		{ "MU_GarageAccessoriesCategory.fng", 0x1 }, { "MU_GarageRimsBrandBrowser.fng", 0x2 },
+		{ "MU_GaragePartsCategoryVisual.fng", 0x4 }, { "MU_GaragePaintMod.fng", 0x8 },
+		{ "MU_GarageVinylLayerV2.fng", 0x10 }, { "MU_GarageDecals_Zone.fng", 0x20 },
+		{ "MU_GaragePerformanceTuner.fng", 0x40 }, { "MU_Garage.fng", 0x8000 },
+		{ "MU_UG_MagazineScreen.fng", 0x10000 }, { "MU_UG_MapScreen.fng", 0x20000 },
+		{ "MU_GaragePerformanceCategory.fng", 0x40000 }, { "MU_UG_RankScreen.fng", 0x80000 },
+		{ "MU_UG_StatsScreen.fng", 0x100000 }, { "MU_UG_ChooseCareerCar.fng", 0x200000 },
+		{ "MU_GaragePartsChooseVisual.fng", 0x800000 }, { "MU_UG_TradeCareerCar.fng", 0x1000000 },
+	};
+	if (!underground_mode() || strcmp(name, "MU_GaragePerformanceTuner.fng") == 0 ||
+	    strcmp(name, "MU_UG_ChooseCareerCar.fng") == 0)
+		return;
+	for (size_t i = 0; i < sizeof k / sizeof k[0]; i++)
+		if (strcmp(name, k[i].pkg) == 0) {
+			ug_history_play(g_layer, k[i].flag);
+			return;
+		}
+}
+
+// Event2SpeechMap_PreRace 0x802bbfd0 (GetPreRaceSpeech 0x800dbc6c, 0x2d pairs; PlayPreRaceSpeech
+// 0x800dbe7c: true when a line played).
+static bool ug_prerace_speech(int layer, int ev) {
+	static const s8 k[45][2] = {
+		{ 78, 13 }, { 27, 0 }, { 43, 1 }, { 57, 2 }, { 94, 3 }, { 110, 4 }, { 3, 6 }, { 13, 7 }, { 25, 8 },
+		{ 57, 9 }, { 93, -1 }, { 109, 11 }, { 1, 14 }, { 16, 15 }, { 19, 16 }, { 45, 17 }, { 59, 18 },
+		{ 59, 19 }, { 80, 20 }, { 95, 21 }, { 7, 23 }, { 26, 25 }, { 68, 52 }, { 85, 29 }, { 97, 31 },
+		{ 4, 33 }, { 11, 34 }, { 21, 35 }, { 46, 36 }, { 62, 37 }, { 76, 38 }, { 32, 40 }, { 37, 41 },
+		{ 75, 42 }, { 96, 43 }, { 107, 44 }, { 6, 46 }, { 15, 47 }, { 47, 52 }, { 112, 61 }, { 77, 59 },
+		{ 29, 90 }, { 36, 91 }, { 79, 92 }, { 108, 93 },
+	};
+	if (ev < 1)
+		return false;
+	for (int i = 0; i < 45; i++)
+		if (k[i][0] == ev) {
+			if (k[i][1] < 0)
+				return false;
+			ug_speak(layer, k[i][1], -1, -1);
+			return true;
+		}
+	return false;
+}
+
+// Event2SpeechMap_PostRaceResults 0x802bc138 (GetPostRaceSpeech_Results 0x800dbcc0, 0xf pairs).
+static void ug_postrace_speech(int ev) {
+	static const s8 k[15][2] = {
+		{ 110, 5 }, { 109, 12 }, { 106, 22 }, { 107, 45 }, { 76, 39 }, { 19, 49 }, { 22, 50 }, { 42, 51 },
+		{ 50, 54 }, { 63, 55 }, { 65, 56 }, { 67, 57 }, { 73, 58 }, { 108, 94 }, { 59, 19 },
+	};
+	if (ev < 0)
+		ev = s_ug.event;
+	if (ev < 1)
+		return;
+	for (int i = 0; i < 15; i++)
+		if (k[i][0] == ev) {
+			ug_speak(g_layer, k[i][1], -1, -1);
+			return;
+		}
+}
+
+// GetJunkmanRewardSpeech 0x800d5294.
+static int ug_junkman_reward_speech(int ev) {
+	switch (ev) {
+	case 7: return 0x18;
+	case 0x1a: return 0x1a;
+	case 0x44: return 0x1c;
+	case 0x55: return 0x1e;
+	case 0x61: return 0x20;
+	default: return -1;
+	}
+}
+
+// GetSamanthaRewardSpeech 0x800d5bb4.
+static int ug_samantha_reward_speech(int ev) {
+	switch (ev) {
+	case 0xf: return 0x30;
+	case 0x2f: return 0x35;
+	case 0x44: return 0x35;
+	case 0x4d: return 0x3c;
+	default: return -1;
+	}
+}
+
+// GetMagazineSpeechIx 0x800d3a6c.
+static int ug_magazine_speech_ix(int ev) {
+	switch (ev) {
+	case 0x13: return 0xb;
+	case 0x19: return 2;
+	case 0x25: return 0x23;
+	case 0x28: return 0xd;
+	case 0x37: return 0x22;
+	case 0x3b: return 0xc;
+	case 0x56: return 0xd;
+	case 0x66: return 0x25;
+	case 0x70: return 0x11;
+	default: return 0;
+	}
+}
+
+// IsMagazineEvent 0x800b8520: a reward (+0x38, 0xc each, +0x74 of them) of type 1.
+static bool ug_is_magazine_event(const u8* d) {
+	const int n = (int)rd32le(d + 0x74);
+	for (int i = 0; i < n && i < 5; i++)  // 5 rewards: the count follows them
+		if (rd32le(d + 0x38 + i * 0xc) == 1)
+			return true;
+	return false;
+}
+
 static float ug_rdf(const u8* p) {
 	float f;
 	const u32 v = rd32le(p);
@@ -17282,9 +18374,34 @@ static const char* ug_after_race(void) {
 		return "MU_UG_SamanthaGiveth.fng";
 	if ((s_ug.won && d[0xc4]) || (!s_ug.won && d[0xb8]))
 		return "MU_UG_NewCareerExtroFMV.fng";
-	if (s_ug.won)
-		ulog("Underground: MagazineGiveth (a magazine reward) not yet");
+	if (s_ug.won && (ug_is_magazine_event(d) || mag_task_won_not_viewed(ug_career())))
+		return "MU_UG_MagazineGiveth.fng";
 	return "MU_UG_UndergroundMenu.fng";
+}
+
+// StartUndergroundModeRace 0x800c4768's track: FERaceEvent +0x5860's {track, laps, direction}
+// (GetTrackInfo; +0x6c the region, +0x69 point to point); the EventDesc's track t at +0x78 + t * 4.
+static void ug_event_track(QrRaceEvent* ev, const u8* d, int t) {
+	const u8* p = d + 0x78 + t * 4;
+	ev->track = (s16)(p[0] | p[1] << 8);
+	ev->laps = (s8)p[2];
+	ev->direction = (s8)p[3];
+	ev->trackInfo = ti_get(ev->track);
+	ev->pointToPoint = ev->trackInfo ? ti_point_to_point(ev->trackInfo) : 0;
+	ev->stream = ev->trackInfo ? ti_region(ev->trackInfo) : NULL;
+}
+
+// The track's traffic cars (none taken by the player's or an opponent's car type).
+static void ug_event_traffic(QrRaceEvent* ev, const u8* info) {
+	ev->numTraffic = 0;
+	if (!ev->addTraffic)
+		return;
+	int taken[1 + OPP_MAX], nTaken = 0;
+	taken[nTaken++] = (int)rd32le(info + 0xc50);
+	for (int i = 0; i < ev->numOpponents; i++)
+		taken[nTaken++] = ev->opponents[i].carType;
+	ev->numTraffic = qr_add_traffic_cars(g_globalB, g_globalBLen, ev->trackInfo, ev->direction, ev->traffic, taken,
+	                                     nTaken, ev->trafficCars);
 }
 
 // StartUndergroundModeRace 0x800c4768 and the race; then NotifyExitRaceToFrontend's commit.
@@ -17307,16 +18424,20 @@ static const char* ug_run_race(void) {
 	memset(&ev, 0, sizeof ev);
 	static const int k_qrType[6] = { QR_CIRCUIT, QR_DRAG, QR_SPRINT, QR_DRIFT, QR_CIRCUIT, QR_LAPKO };
 	ev.raceType = type >= 0 && type < 6 ? k_qrType[type] : QR_CIRCUIT;
-	// FERaceEvent +0x5860: the event's first track {track, laps, direction}.
-	ev.track = (s16)(d[0x78] | d[0x79] << 8);
-	ev.laps = (s8)d[0x7a];
-	ev.direction = (s8)d[0x7b];
-	ev.trackInfo = ti_get(ev.track);
-	ev.pointToPoint = ev.trackInfo ? ti_point_to_point(ev.trackInfo) : 0;
-	ev.stream = ev.trackInfo ? ti_region(ev.trackInfo) : NULL;
-	if (kind == 1 && rd32le(d + 0x98) > 1)
-		ulog("StartUndergroundModeRace: a tournament of %lu races -- only the first runs (not yet)",
-		     (unsigned long)rd32le(d + 0x98));
+	// FERaceEvent +0x5860: the event's current track {track, laps, direction}.
+	memset(&s_tourn, 0, sizeof s_tourn);
+	int nTracks = (int)rd32le(d + 0x98);
+	if (nTracks < 1)
+		nTracks = 1;
+	if (nTracks > TOURN_MAX)
+		nTracks = TOURN_MAX;
+	if (kind == 1) {  // SetEventDescription 0x801b7da4: the tracks, each state 1
+		s_tourn.count = nTracks;
+		for (int t = 0; t < nTracks; t++)
+			s_tourn.state[t] = 1;
+		ulog("StartUndergroundModeRace: a tournament of %d races", nTracks);
+	}
+	ug_event_track(&ev, d, 0);
 	const u32 traffic = rd32le(d + 0x134);  // GetTrafficDensity 0x801b5800
 	ev.traffic = traffic <= 3 ? (int)traffic : 0;
 	ev.numPlayers = 1;
@@ -17328,15 +18449,17 @@ static const char* ug_run_race(void) {
 	ev.player2Start = 3;
 	ev.numAI = (int)rd32le(d + 0x128);
 	if (type == 3)
-		ev.numAI = 0;  // the drift: the leaderboard's racers 100..102 instead (not yet)
+		ev.numAI = 0;  // the drift: the leaderboard's racers 100..102 instead (drift_setup_board)
 	ev.addAI = ev.numAI > 0;
 	ev.addTraffic = type != 3;
 	ev.transmission = g_qrTransmission;
 	ev.cameraPov = k_optDriveCamPov[g_optDriveCam & 3];
 	ev.drivingStyle = g_optStability;
-	if (type == 4)
-		ulog("StartUndergroundModeRace: the time trial's time (%.2f s) -- its timer not yet",
-		     (double)ug_rdf(d + 0x1c + s_ug.diff * 4));
+	if (type == 4) {  // DAT_802f56f0 2; Timer::SetTime 0x8025e464 (x 4000 + 0.5) of +0x58b8 + difficulty
+		const float secs = ug_rdf(d + 0x1c + s_ug.diff * 4);
+		ev.goalTime = (int)(secs * 4000.0f + 0.5f);
+		ulog("StartUndergroundModeRace: a time trial: a lap in %.2f s (%d ticks)", (double)secs, ev.goalTime);
+	}
 	// The player's car: the career car (FECarConfig::BuildRide), or the event's preset (+0xd0) with
 	// DUMMY_SKIN1 / DUMMY_WHEEL1 (event 0's DDAY_INTEGRA).
 	static u8 presetCfg[CP_CONFIG_SIZE];
@@ -17371,15 +18494,9 @@ static const char* ug_run_race(void) {
 	if (ev.addAI)
 		ev.numOpponents = career_add_ai_opponents(g_globalB, g_globalBLen, g_frontB, g_frontBLen, d, s_ug.diff, info,
 		                                          cfg + 0x2e0, (const CarPart* const*)ev.playerParts, ev.opponents);
-	ev.numTraffic = 0;
-	if (ev.addTraffic) {
-		int taken[1 + OPP_MAX], nTaken = 0;
-		taken[nTaken++] = (int)rd32le(info + 0xc50);
-		for (int i = 0; i < ev.numOpponents; i++)
-			taken[nTaken++] = ev.opponents[i].carType;
-		ev.numTraffic = qr_add_traffic_cars(g_globalB, g_globalBLen, ev.trackInfo, ev.direction, ev.traffic, taken,
-		                                    nTaken, ev.trafficCars);
-	}
+	ug_event_traffic(&ev, info);
+	if (type == 3)  // TheRaceParameters +0xa8: EventDesc +0x13c [difficulty] (GC +0x130, 0x800c486c)
+		drift_setup_board(&ev, info, cfg, d, s_ug.diff, ug_rdf(d + 0x13c + s_ug.diff * 4));
 	// SwapAICarOutOfPlayersPosition 0x800c4c98: the opponent at the event's position (+0x138) takes
 	// the player's, the player that one.
 	const int swap = (int)rd32le(d + 0x138);
@@ -17398,21 +18515,67 @@ static const char* ug_run_race(void) {
 	     s_ug.diff, ev.numOpponents, ev.traffic, ev.playerStart);
 	g_raceNoResults = s_ug.event == 0;  // NeedToSeePostRaceResults: not for event 0
 	g_postCareerKind = kind;
+	s_tourn.active = kind == 1;
 	int r;
 	bool restart = false;
-	do {
+	for (;;) {
 		s_raceFinishRank = 0;
 		r = qr_run_race(&ev, cfg, restart);
 		restart = true;
-	} while (r == QR_RACE_RESTART);
+		if (r == QR_RACE_RESTART) {  // NotifyRestartCurrentRace 0x801b83dc: the track's state 2
+			if (s_tourn.active)
+				s_tourn.state[s_tourn.cur] = 2;
+			continue;
+		}
+		if (s_tourn.active && (r == QR_RACE_RESTART_EVENT || r == QR_RACE_NEXT_RACE)) {
+			const int from = s_tourn.cur;
+			if (r == QR_RACE_RESTART_EVENT) {  // DoRestartEvent 0x800a78fc / NotifyRestartEvent 0x801b8424
+				for (int t = 0; t < s_tourn.count; t++)
+					s_tourn.state[t] = 1;
+				s_tourn.cur = 0;
+			} else {  // DoNextRaceInEvent 0x800a793c / NotifyChangeToNextRace 0x801b85a8 (PORT: no
+				      // style points kept, so none committed)
+				if (s_tourn.cur + 1 < s_tourn.count)
+					s_tourn.cur++;
+			}
+			if (s_tourn.cur != from) {  // a new track: its own load (RCPostMessage 9)
+				ug_event_track(&ev, d, s_tourn.cur);
+				ug_event_traffic(&ev, info);
+				restart = false;
+			}
+			ulog("Tournament: %s -> race %d of %d, track %d %s, %d laps",
+			     r == QR_RACE_RESTART_EVENT ? "restart event" : "next race", s_tourn.cur + 1, s_tourn.count, ev.track,
+			     ev.direction ? "reverse" : "forward", ev.laps);
+			continue;
+		}
+		break;
+	}
 	g_raceNoResults = false;
 	g_postCareerKind = -1;
 	if (r == QR_RACE_FAILED) {
+		s_tourn.active = false;
 		ulog("StartUndergroundModeRace: the race did not load -- back to the menu");
 		return "MU_UG_UndergroundMenu.fng";
 	}
-	// NotifyExitRaceToFrontend 0x800b8ad4: HasEventBeenWon (the player first).
-	s_ug.won = s_raceFinishRank == 1;
+	// NotifyExitRaceToFrontend 0x800b8ad4: HasEventBeenWon (the player first; a tournament's:
+	// every race finished and the player first in the standings).
+	// A time trial (+0x58a4 4): the best lap set and under the time (stats +0x10 < DAT_802f56f4).
+	if (s_tourn.active)
+		s_ug.won = tourn_won();
+	else if (ev.goalTime > 0)
+		s_ug.won = s_raceBestLap != 0 && s_raceBestLap != RACE_TIMER_UNSET && s_raceBestLap < ev.goalTime;
+	else
+		s_ug.won = s_raceFinishRank == 1;
+	if (ev.goalTime > 0)
+		ulog("Underground: time trial: best lap %.2f s against %.2f s -- %s", (double)s_raceBestLap / 4000.0,
+		     (double)ev.goalTime / 4000.0, s_ug.won ? "beaten" : "not beaten");
+	if (s_tourn.active) {
+		int order[RACE_MAX_CARS];
+		tourn_standings(order);
+		ulog("Tournament: left after race %d of %d: %d points, leader driver %d -- %s", s_tourn.cur + 1,
+		     s_tourn.count, tourn_total(0), s_tourn.numDrivers > 0 ? order[0] : -1, s_ug.won ? "won" : "not won");
+	}
+	s_tourn.active = false;
 	if (g_dbgCareerWin && !s_ug.won) {
 		ulog("DebugCareerWin: finish rank %d counted as a win", s_raceFinishRank);
 		s_ug.won = true;
@@ -17437,6 +18600,7 @@ static struct {
 	TScroller ts;
 	int type[UCC_MAX], count, cur;
 	CarRide ride;
+	bool commitWait;  // +0x84: the choice's speech (0x400000) playing; committed when it ends
 } s_ucc;
 
 // MakeRideFromCarType 0x800d2bf8: stock parts and the car's own paint (+0xc5c) in slot 0x1e.
@@ -17470,6 +18634,8 @@ static void ucc_redraw(void) {
 		g_texSet[logo] = cp_hash(b);
 }
 
+static void ucc_commit(void);
+
 static void ucc_message(u32 msg, int from) {
 	(void)from;
 	if (msg == CC_MSG_LEFT || msg == CC_MSG_RIGHT) {
@@ -17486,17 +18652,25 @@ static void ucc_message(u32 msg, int from) {
 		ucc_redraw();
 		fesound_event(msg == CC_MSG_LEFT ? FE_SOUND_BROWSER_LEFT : FE_SOUND_BROWSER_RIGHT);
 	} else if (msg == QR_MSG_ACCEPT || msg == QR_MSG_PAD_ACCEPT) {
-		// Retail commits once the history speech (0x400000) is done; PORT: no speech, at once.
-		if (!s_ucc.count)
+		if (!s_ucc.count || s_ucc.commitWait)
 			return;
-		const int t = s_ucc.type[s_ucc.cur];
-		const bool ok = career_commit_choose_car(ug_career(), t);
-		ulog("ChooseCareerCarScreen: car type %d (%s) %s -- money %ld", t, s_ucc.ride.car,
-		     ok ? "chosen" : "NOT chosen", (long)career_money());
-		ug_autosave("the career car chosen");
-		miniworld_set_car_visible(false);  // HideAllCars
-		s_qr.next = "MU_UG_NewCareerExtroFMV.fng";
+		// NotificationMessage 0x800d29a0: the first choice (0x200000 done, 0x400000 not) waits for
+		// the intro's line to end, then says the choice's line (0x400000) and commits after it
+		// (the tick, below; SetControlMask 0 meanwhile).
+		if (ug_history_done(0x200000) && !ug_history_done(0x400000)) {
+			if (fespeech_playing())
+				return;
+			if (ug_history_play(g_layer, 0x400000)) {
+				s_ucc.commitWait = true;
+				return;
+			}
+		}
+		ucc_commit();
 	} else if (msg == QR_MSG_TICK) {
+		if (s_ucc.commitWait && !fespeech_playing()) {
+			s_ucc.commitWait = false;
+			ucc_commit();
+		}
 		static u64 last;
 		const u64 now = osGetTime();
 		const float dt = last ? (float)(now - last) / 1000.0f : 0.0f;
@@ -17505,7 +18679,20 @@ static void ucc_message(u32 msg, int from) {
 	}
 }
 
+// CommitChooseCareerCar, HideAllCars, the extro movie.
+static void ucc_commit(void) {
+	const int t = s_ucc.type[s_ucc.cur];
+	const bool ok = career_commit_choose_car(ug_career(), t);
+	ulog("ChooseCareerCarScreen: car type %d (%s) %s -- money %ld", t, s_ucc.ride.car,
+	     ok ? "chosen" : "NOT chosen", (long)career_money());
+	ug_autosave("the career car chosen");
+	miniworld_set_car_visible(false);  // HideAllCars
+	s_qr.next = "MU_UG_NewCareerExtroFMV.fng";
+}
+
 static void ucc_keys(u32 down) {
+	if (s_ucc.commitWait)  // SetControlMask 0
+		return;
 	if (down & KEY_LEFT)
 		ucc_message(CC_MSG_LEFT, -1);
 	if (down & KEY_RIGHT)
@@ -17565,7 +18752,7 @@ static bool ucc_enter(void) {
 	ucc_redraw();
 	gm_send(GM_MSG_SHOW_STATS);
 	gm_send(GM_MSG_LOGO_ON);
-	ulog("ChooseCareerCarScreen: the history speech (0x200000) not yet");
+	ug_history_play(g_layer, 0x200000);  // the ctor's first-visit line
 	return true;
 }
 
@@ -17633,11 +18820,14 @@ static void jg_hide_junkman(void) {
 	ulog("UndergroundJunkmanGiveth: the Junkman hidden -- %d parts to pick from", s_jg.count);
 }
 
-// LeaveUniqueRewardScreen: the event's movie (ExtroFMV), else MagazineGiveth (not yet), else the menu.
+// LeaveUniqueRewardScreen 0x800d5824: the event's movie (ExtroFMV), else MagazineGiveth when task
+// magazines are won and not viewed (and that is not the screen leaving), else the menu.
 static const char* jg_leave(void) {
 	const u8* d = career_event_desc(s_ug.event);
 	if (d && (d[0xc4] || d[0xb8]))
 		return "MU_UG_NewCareerExtroFMV.fng";
+	if (mag_task_won_not_viewed(ug_career()))
+		return "MU_UG_MagazineGiveth.fng";
 	return "MU_UG_UndergroundMenu.fng";
 }
 
@@ -17749,8 +18939,913 @@ static bool jg_enter(void) {
 	miniworld_set_car_visible(s_jg.carOk); // ShowAllCars
 	miniworld_set_dramatic_mode(1);
 	jg_preview();
-	ulog("UndergroundJunkmanGiveth: event %d, %d parts:%s; GetJunkmanRewardSpeech -- speech not yet", s_ug.event,
-	     s_jg.count, order);
+	const int sp = ug_junkman_reward_speech(s_ug.event);
+	if (sp >= 0)
+		ug_speak(g_layer, sp, -1, -1);
+	ulog("UndergroundJunkmanGiveth: event %d, %d parts:%s; speech %d", s_ug.event, s_jg.count, order, sp);
+	return true;
+}
+
+// ---- UndergroundMagazineGiveth (MU_UG_MagazineGiveth.fng) and MagazineScreen (DummyMagazine.fng) ----
+// GC Speed.elf: UndergroundMagazineGiveth ctor 0x800d6c40, AddPickable 0x800d6edc, ScrollPickables
+// 0x800d6f5c, RedrawHeading 0x800d7008, MakeChoice 0x800d70c8, HideOverlay 0x800d70f4,
+// NotificationMessage 0x800d7160; GetMagTitle 0x800f63b8 (MagTitleHashes 0x802bcb94),
+// GetMagDescHash 0x800f6328 (MagazineDescriptionHashes 0x802bcb28). A won magazine event (or task
+// magazines won and not viewed): an overlay until accept, then a strip of the magazines -- the
+// task magazines won and not viewed, then the event's own (its last type-1 reward), each with
+// STATUS_MAGAZINES_ICON -- with each one's title and blurb; accept marks it viewed and shows its
+// cover (DummyMagazine.fng); back marks every one listed viewed, autosaves and leaves
+// (LeaveUniqueRewardScreen). The first visit records the listed indices (StupidIndexSaver,
+// r13-0x73a4); r13-0x73a8 is whether more than one was listed.
+// MagazineScreen ctor 0x80124a5c, NotificationMessage 0x80124e58, MagazineScreenBack (the
+// DummyMagazineBack.fng under it) 0x801253dc / 0x80125464, LoadMagazineTextures 0x80128288
+// (MagazineTextureHandler 0x80341c20: +4 the background -> MagazineBack, +8 the name ->
+// MagazineFront, +0xc the female -> MagazineChick, from FRONTEND/MAGAZINE_TEXTURES.BIN), the cover
+// car from the magazine's PresetCarSlot, its headline (0xB6676A90) once the car and textures are
+// in. PORT (the user's result-screen rule): the cover is drawn on the top screen over the car, the
+// bottom shows the logo. The camera: ms_set_camera. The setup's bit 0: part 0xc at
+// PhysicsUpgradeSpecification path 2's level, in ms_enter.
+
+static const u32 k_magTitle[MAG_COUNT] = {
+	0x8ECB3336u, 0x8ECB3337u, 0x034AE601u, 0x8ECB3339u, 0x8ECB333Au, 0x8ECB333Bu, 0x8ECB333Cu,
+	0x8ECB333Du, 0x8ECB333Eu, 0x68319A26u, 0x68319A27u, 0x937E640Eu, 0x937E640Fu, 0x937E6410u,
+	0x937E6411u, 0x937E6412u, 0x937E6413u, 0x937E6414u, 0x937E6415u, 0x937E6416u, 0x034AE5FEu,
+	0x034AE5FFu, 0x034AE600u, 0x8ECB3338u, 0x034AE602u, 0x034AE603u, 0x034AE604u,
+};
+static const u32 k_magDesc[MAG_COUNT] = {
+	0x38208033u, 0x38208034u, 0x38208035u, 0x38208036u, 0x38208037u, 0x38208038u, 0x38208039u,
+	0x3820803Au, 0x3820803Bu, 0x3C3086C3u, 0x3C3086C4u, 0x3CD3B10Bu, 0x3CD3B10Cu, 0x3CD3B10Du,
+	0x3CD3B10Eu, 0x3CD3B10Fu, 0x3CD3B110u, 0x3CD3B111u, 0x3CD3B112u, 0x3CD3B113u, 0xD749D29Bu,
+	0xD749D29Cu, 0xD749D29Du, 0xD749D29Eu, 0xD749D29Fu, 0xD749D2A0u, 0xD749D2A1u,
+};
+// MagazineViewingSpeech 0x802be67c (speech event 0x59), by magazine index.
+static const u8 k_magViewSpeech[MAG_COUNT] = {
+	0x0b, 0x00, 0x02, 0x22, 0x0d, 0x23, 0x0c, 0x00, 0x0d, 0x25, 0x11, 0x24, 0x0c, 0x06,
+	0x05, 0x1d, 0x06, 0x25, 0x10, 0x22, 0x23, 0x0d, 0x00, 0x0d, 0x25, 0x1d, 0x0d,
+};
+
+static u8 s_magSaved[MAG_COUNT]; // StupidIndexSaver
+static int s_magSavedN;          // r13-0x73a4
+static bool s_magMulti;          // r13-0x73a8: more than one listed
+static bool s_magFromGiveth;     // r13-0x73a0
+static u32 s_magHash;            // r13-0x73ac (MakeChoice) -> r13-0x7154 (the cover's)
+
+static struct {
+	TScroller ts;          // +0x3c
+	int idx[MAG_COUNT];    // the pickables (+0x7c): {thumb hash, magazine index}
+	u32 hash[MAG_COUNT];
+	int count, cur;        // +0x78 the current one
+	bool overlay;          // +0x84
+	TradeRide car;
+	bool carOk;
+} s_mg;
+
+// RedrawHeading.
+static void mg_redraw(void) {
+	fe_set_language_at(fe_find_object(0x82268DAAu), 0x731EEB7Bu);
+	if (!s_mg.count) {
+		fe_printf(0xB6640DCCu, "");
+		return;
+	}
+	const int i = s_mg.idx[s_mg.cur];
+	fe_set_language_at(fe_find_object(0xB6640DCCu), k_magTitle[i & 0xff]);
+	fe_set_language_at(fe_find_object(0x8212CD62u), k_magDesc[i]);
+}
+
+static void mg_add(int i, u32 hash, bool save) {
+	if (s_mg.count >= MAG_COUNT)
+		return;
+	if (save && s_magSavedN < MAG_COUNT)
+		s_magSaved[s_magSavedN++] = (u8)i;
+	s_mg.idx[s_mg.count] = i;
+	s_mg.hash[s_mg.count++] = hash;
+	const int o = ts_add_node(&s_mg.ts, hash, false, true);
+	if (o >= 0)
+		g_texSet[o] = cp_hash("STATUS_MAGAZINES_ICON");
+}
+
+// LeaveUniqueRewardScreen 0x800d5824 from the Giveth itself: the movie, else the menu (its task
+// magazines are all viewed by now).
+static const char* mg_leave(void) {
+	const u8* d = career_event_desc(s_ug.event);
+	if (d && (d[0xc4] || d[0xb8]))
+		return "MU_UG_NewCareerExtroFMV.fng";
+	return "MU_UG_UndergroundMenu.fng";
+}
+
+static void mg_message(u32 msg, int from) {
+	(void)from;
+	switch (msg) {
+	case QR_MSG_LEFT:
+	case QR_MSG_RIGHT: { // ScrollPickables: not under the overlay; no wrap
+		if (s_mg.overlay || !s_mg.count)
+			break;
+		const int was = s_mg.cur;
+		if (msg == QR_MSG_LEFT && s_mg.cur > 0)
+			s_mg.cur--;
+		else if (msg == QR_MSG_RIGHT && s_mg.cur + 1 < s_mg.count)
+			s_mg.cur++;
+		if (s_mg.cur == was)
+			break;
+		ts_set_desired(&s_mg.ts, s_mg.hash[s_mg.cur]);
+		mg_redraw();
+		fesound_event(msg == QR_MSG_LEFT ? FE_SOUND_BROWSER_LEFT : FE_SOUND_BROWSER_RIGHT);
+		ulog("UndergroundMagazineGiveth: magazine %d", s_mg.idx[s_mg.cur]);
+		break;
+	}
+	case QR_MSG_ACCEPT:
+	case QR_MSG_PAD_ACCEPT:
+	case 0xC519BFC8u:
+		if (s_mg.overlay) { // HideOverlay: blue_menu_backing, BorderFade, the button hint
+			s_mg.overlay = false;
+			fe_set_visible(0x3E3934ADu, false);
+			fe_set_visible(0xE65A5489u, false);
+			fe_set_visible(0x532BDF3Bu, false);
+			ulog("UndergroundMagazineGiveth: the overlay hidden -- %d magazine(s)", s_mg.count);
+		} else if (s_mg.count) { // MakeChoice: viewed, the cover's hash; DummyMagazine.fng
+			const int i = s_mg.idx[s_mg.cur];
+			ug_career()[MAG_VIEWED + i] = 1;
+			s_magHash = s_mg.hash[s_mg.cur];
+			s_magFromGiveth = true;
+			ulog("UndergroundMagazineGiveth: magazine %d chosen -- DummyMagazine.fng", i);
+			s_qr.next = "DummyMagazine.fng";
+		} else { // PORT: retail has no case for an empty list
+			ulog("UndergroundMagazineGiveth: no magazine to show -- leaving");
+			s_qr.next = mg_leave();
+		}
+		break;
+	case 0x911AB364u: { // back: every listed one viewed, the autosave (0x14141414), leave
+		u8* career = ug_career();
+		for (int k = 0; k < s_magSavedN; k++)
+			career[MAG_VIEWED + s_magSaved[k]] = 1;
+		s_magSavedN = 0; // ClearStupidIndices
+		s_magFromGiveth = false;
+		ug_autosave("the magazines");
+		s_qr.next = mg_leave(); // FinishProfileAutoSave, UnloadMagazineTexturePack, Leave...
+		break;
+	}
+	case QR_MSG_TICK: {
+		static u64 last;
+		const u64 now = osGetTime();
+		const float dt = last ? (float)(now - last) / 1000.0f : 0.0f;
+		last = now;
+		if (s_mg.count)
+			ts_update(&s_mg.ts, dt > 0.1f ? 0.1f : dt);
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+static void mg_keys(u32 down) {
+	if (down & KEY_LEFT)
+		mg_message(QR_MSG_LEFT, -1);
+	if (down & KEY_RIGHT)
+		mg_message(QR_MSG_RIGHT, -1);
+	if (down & KEY_A) {
+		fesound_event(FE_SOUND_MENU_SELECT);
+		mg_message(QR_MSG_ACCEPT, -1);
+	}
+	if (down & KEY_B) {
+		fesound_event(FE_SOUND_MENU_BACK);
+		mg_message(0x911AB364u, -1);
+	}
+	if (down & KEY_ZL)
+		screen_help("MU_UG_MagazineGiveth.fng");
+}
+
+// The ctor.
+static bool mg_enter(void) {
+	if (!load_screen("MU_UG_MagazineGiveth.fng"))
+		return false;
+	memset(&s_mg, 0, sizeof s_mg);
+	ts_init(&s_mg.ts, "master_thumb", "car_thumb");
+	s_mg.overlay = true;
+	const u8* career = ug_career();
+	const bool save = s_magSavedN == 0;
+	if (mag_task_won_not_viewed(career))
+		for (int i = MAG_FIRST_TASK; i < MAG_COUNT; i++)
+			if (career[MAG_CAREER_BASE + i * MAG_SIZE + 1] && !career[MAG_VIEWED + i])
+				mg_add(i, mag_thumb_hash(i), save);
+	// The event's (FERaceEvent +0x58d8): its last type-1 reward.
+	const u8* d = career_event_desc(s_ug.event);
+	u32 h = 0;
+	const int n = d ? (int)rd32le(d + 0x74) : 0;
+	for (int k = 0; k < n && k < 5; k++)
+		if (rd32le(d + 0x38 + 12 * k) == 1)
+			h = rd32le(d + 0x3c + 12 * k);
+	if (h)
+		mg_add(mag_career_index(h), h, save);
+	s_magMulti = s_mg.count > 1;
+	if (s_mg.count)
+		ts_snap(&s_mg.ts, s_mg.hash[0]);
+	mg_redraw();
+	hbb_push();
+	gm_push();
+	gm_send(GM_MSG_HIDE_STATS);
+	s_mg.carOk = trade_build_config_ride(ug_career(), &s_mg.car);
+	if (s_mg.carOk) {
+		static CarRide ride;
+		ride = s_mg.car.ride;
+		carloader_load(&ride);
+		gm_set_ride(ride.ride, s_mg.car.cti, s_mg.car.spec);
+	}
+	miniworld_set_car_visible(s_mg.carOk); // ShowAllCars
+	miniworld_set_dramatic_mode(4);
+	char order[200];
+	int len = 0;
+	order[0] = 0;
+	for (int k = 0; k < s_mg.count; k++)
+		len += snprintf(order + len, sizeof(order) - (size_t)len, " %d", s_mg.idx[k]);
+	ulog("UndergroundMagazineGiveth: event %d, %d magazine(s):%s%s", s_ug.event, s_mg.count, order,
+	     save ? " (saved)" : "");
+	return true;
+}
+
+// ---- MagazineScreen (DummyMagazine.fng over DummyMagazineBack.fng) ----
+
+#define MAG_BACK_LAYER 1
+#define MAG_HEADLINE 0xB6676A90u
+
+static struct {
+	u8* mag;           // r13-0x7158: SetCurrentMagazineToCareerMagazine
+	bool shown;        // the textures and the car are in: the cover set
+	u32 back, front, chick;
+	CarRide ride;
+	const u8* cti;
+	u8 spec[RI_SPEC_SIZE];
+	bool carOk;
+} s_ms;
+
+static bool ms_have(u32 tex) {
+	return tex && g_packs[PK_MAGTEX].ok && texpack_find(&g_packs[PK_MAGTEX].pack, tex);
+}
+
+// The ctor.
+// GetMagazineCameraStuff 0x801249c8 (the shown magazine, r13-0x7158, with +0x378 set) and
+// GarageMainScreen::HandleTick's SetMagazineOrientation 0x800952b0 call: the shot's X / Z rotation
+// +0x380 / +0x37c, distance +0x384, bank +0x398, field of view +0x394, translation +0x388..,
+// look-at +0x39c... Without a camera the tick passes the debug tweak camera (.sbss, all 0), bank 0,
+// field of view 45 and look-at (0, 0, 1).
+static void ms_set_camera(const u8* m) {
+	float cd[13] = { 0.0f, 0.0f, 0.0f, 0.0f, 45.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+	const bool has = m && rd32le(m + 0x378) != 0;
+	if (has) {
+		cd[0] = ug_rdf(m + 0x380);
+		cd[1] = ug_rdf(m + 0x37c);
+		cd[2] = ug_rdf(m + 0x384);
+		cd[3] = ug_rdf(m + 0x398);
+		cd[4] = ug_rdf(m + 0x394);
+		for (int k = 0; k < 3; k++) {
+			cd[5 + k] = ug_rdf(m + 0x388 + 4 * k);
+			cd[9 + k] = ug_rdf(m + 0x39c + 4 * k);
+		}
+	}
+	miniworld_set_magazine_orientation(cd);
+	ulog("MagazineScreen: SetMagazineOrientation (%s): X %.1f Z %.1f distance %.2f bank %.1f fov %.1f, "
+	     "translation %.2f %.2f %.2f, look-at %.2f %.2f %.2f",
+	     has ? "GetMagazineCameraStuff" : "no camera -- the tweak defaults", (double)cd[0], (double)cd[1],
+	     (double)cd[2], (double)cd[3], (double)cd[4], (double)cd[5], (double)cd[6], (double)cd[7],
+	     (double)cd[9], (double)cd[10], (double)cd[11]);
+}
+
+static bool ms_enter(void) {
+	memset(&s_ms, 0, sizeof s_ms);
+	if (!load_screen("DummyMagazine.fng"))
+		return false;
+	u8* career = ug_career();
+	const int ix = mag_career_index(s_magHash);
+	s_ms.mag = mag_career_mag(career, ix);
+	if (k_magViewSpeech[ix] > 0)
+		ug_speak(0, 0x59, k_magViewSpeech[ix], 1);
+	if (s_ms.mag[0]) {
+		// LoadMagazineTextures: GetTextureInfo drops any the pack does not have.
+		if (!g_packs[PK_MAGTEX].ok)
+			load_pack_file(PK_MAGTEX, "MAGTEX", "FRONTEND/MAGAZINE_TEXTURES.BIN");
+		s_ms.back = ms_have(rd32le(s_ms.mag + 0x348)) ? rd32le(s_ms.mag + 0x348) : 0;
+		s_ms.front = ms_have(rd32le(s_ms.mag + 0x35c)) ? rd32le(s_ms.mag + 0x35c) : 0;
+		s_ms.chick = ms_have(rd32le(s_ms.mag + 0x36c)) ? rd32le(s_ms.mag + 0x36c) : 0;
+		miniworld_set_car_visible(false); // SetRenderingCarInvisible
+		// FillRideWith(player 0) of the magazine's car; CarViewer::SetRideInfo (reason 2).
+		s_ms.cti = cp_car_type_info(g_globalB, g_globalBLen, rd32le(s_ms.mag + 4 + 8));
+		u32 skin, wheel;
+		s_ms.ride.type = s_ms.cti ? (int)rd32le(s_ms.cti + 0xc50) : 0;
+		s_ms.carOk = s_ms.cti && cp_resolve_config(g_globalB, g_globalBLen, s_ms.mag + 4, 0, s_ms.ride.car,
+		                                           s_ms.ride.ride, &skin, &wheel);
+		if (s_ms.carOk) {
+			memcpy(s_ms.spec, s_ms.mag + 4 + 0x2e0, sizeof s_ms.spec);
+			// 0x80124c08: the setup's bit 0 (magazine +0x450) -- the ride's
+			// PhysicsUpgradeSpecification::GetUpgradeLevel(2), FindPartWithLevel(car type, 0xc,
+			// level), and when there is one SetPart(0xc), RideInfo +0x71c = it, UpdatePartsEnabled.
+			// (+0x71c, the previewed part, is not built by the port's carbuild: see the garage.)
+			if (rd32le(s_ms.mag + 0x450) & 1) {
+				const int level = (int)rd32le(s_ms.spec + 4 * 2);
+				const CarPart* p = find_part_with_level(cp_hash((const char*)s_ms.cti), 0xc, level);
+				if (p)
+					ride_set_part(&s_ms.ride, 0xc, p);
+				ulog("MagazineScreen: the setup's bit 0 -- part 0xc at path 2's level %d: %s", level,
+				     p ? cp_name(p) : "none");
+			}
+			carloader_load(&s_ms.ride);
+			gm_set_ride(s_ms.ride.ride, s_ms.cti, s_ms.spec);
+		}
+	}
+	fe_set_visible(fe_hash_upper("MagazineFront"), false);
+	fe_set_visible(fe_hash_upper("MagazineChick"), false);
+	fe_set_visible(MAG_HEADLINE, false);
+	hbb_pop(); // MU_HorizontalBrowserBack.fng popped
+	g_layer = MAG_BACK_LAYER;
+	if (load_screen("DummyMagazineBack.fng")) {
+		fe_set_visible(fe_hash_upper("MagazineBack"), false);
+		layout_screen();
+	}
+	g_layer = 0;
+	layout_screen();
+	ms_set_camera(s_ms.mag[0] ? s_ms.mag : NULL);
+	ulog("MagazineScreen: magazine %d (0x%08lx)%s, back 0x%08lx front 0x%08lx chick 0x%08lx, car %s, "
+	     "headline \"%s\"; speech %d",
+	     ix, (unsigned long)s_magHash, s_ms.mag[0] ? "" : " NOT FILLED", (unsigned long)s_ms.back,
+	     (unsigned long)s_ms.front, (unsigned long)s_ms.chick, s_ms.carOk ? s_ms.ride.car : "none",
+	     s_ms.mag[0] ? (const char*)s_ms.mag + 0x3b0 : "", k_magViewSpeech[ix]);
+	return true;
+}
+
+// The tick (0xC98356BA): once the textures and the car are in, the car shown, MagazineFront /
+// MagazineChick textured, the headline (the car's name and the second line appended when +0x434 /
+// +0x438), its scale, top left and colour; DummyMagazineBack's MagazineBack likewise.
+static void ms_tick(void) {
+	if (s_ms.shown || !s_ms.mag || !s_ms.mag[0] || carloader_loading())
+		return;
+	s_ms.shown = true;
+	miniworld_set_car_visible(s_ms.carOk);
+	const u8* m = s_ms.mag;
+	if (s_ms.front) {
+		const int o = fe_find_object(fe_hash_upper("MagazineFront"));
+		if (o >= 0)
+			g_texSet[o] = s_ms.front;
+		fe_set_visible_at(o, true);
+	}
+	if (s_ms.chick) {
+		const int o = fe_find_object(fe_hash_upper("MagazineChick"));
+		if (o >= 0)
+			g_texSet[o] = s_ms.chick;
+		fe_set_visible_at(o, true);
+	}
+	char text[0x100];
+	snprintf(text, sizeof text, "%s", (const char*)m + 0x3b0);
+	if (rd32le(m + 0x434)) {
+		strncat(text, s_ms.cti ? (const char*)s_ms.cti : "ERROR", sizeof text - strlen(text) - 1);
+		if (rd32le(m + 0x438))
+			strncat(text, (const char*)m + 0x3f0, sizeof text - strlen(text) - 1);
+	}
+	const int h = fe_find_object(MAG_HEADLINE);
+	if (h >= 0) {
+		fe_set_visible_at(h, true);
+		float* od = g_fes.obj[h].data;
+		od[FES_SIZE] = ug_rdf(m + 0x444);
+		od[FES_SIZE + 1] = ug_rdf(m + 0x448);
+		od[FES_POS] = ug_rdf(m + 0x43c); // FEngSetTopLeft (a left-justified string: its position)
+		od[FES_POS + 1] = ug_rdf(m + 0x440);
+		g_fes.obj[h].color[0] = m[0x44c];
+		g_fes.obj[h].color[1] = m[0x44d];
+		g_fes.obj[h].color[2] = m[0x44e];
+		g_fes.obj[h].color[3] = 0xff;
+		fe_printf_at(h, "%s", text);
+	}
+	g_layer = MAG_BACK_LAYER;
+	if (g_screen && s_ms.back) {
+		const int o = fe_find_object(fe_hash_upper("MagazineBack"));
+		if (o >= 0)
+			g_texSet[o] = s_ms.back;
+		fe_set_visible_at(o, true);
+	}
+	g_layer = 0;
+	ulog("MagazineScreen: the cover shown -- \"%s\" at %.0f,%.0f scale %.2f x %.2f", text,
+	     (double)ug_rdf(m + 0x43c), (double)ug_rdf(m + 0x440), (double)ug_rdf(m + 0x444),
+	     (double)ug_rdf(m + 0x448));
+}
+
+// The packages on the top screen's 640 x 480 canvas, as post_draw: the back, then the cover.
+static void ms_draw_top(void) {
+	const float scale = g_canvasScale, left = g_canvasLeft, top = g_canvasTop;
+	g_canvasScale = TOP_H / CANVAS_H;
+	g_canvasLeft = (TOP_W - CANVAS_W * g_canvasScale) * 0.5f;
+	g_canvasTop = 0.0f;
+	g_layer = MAG_BACK_LAYER;
+	if (g_screen)
+		draw_screen();
+	g_layer = 0;
+	draw_screen();
+	g_canvasScale = scale;
+	g_canvasLeft = left;
+	g_canvasTop = top;
+}
+
+// Leaving (0x406415E3 accept / 0x911AB364 back): DummyMagazineBack.fng popped; from the Giveth
+// with one listed, ClearStupidIndices and the autosave (0x14141414), then the menu; from the
+// Giveth with more, back to it; else MU_UG_MagazineScreen.fng.
+static const char* ms_leave(void) {
+	miniworld_reset_after_magazine();  // HandleTick once r13-0x715c is clear: ResetAfterMagazine
+	g_layer = MAG_BACK_LAYER;
+	free(g_screen);
+	g_screen = NULL;
+	g_layer = 0;
+	// PORT (free memory on every load): the cover's textures go with it.
+	texcache_free(&g_tex);
+	texcache_pool_flush();
+	if (g_packs[PK_MAGTEX].ok)
+		texpack_free(&g_packs[PK_MAGTEX].pack);
+	g_packs[PK_MAGTEX].ok = false;
+	if (!s_magFromGiveth)
+		return "MU_UG_MagazineScreen.fng";
+	if (!s_magMulti) {
+		s_magSavedN = 0;
+		ug_autosave("the magazine viewed");
+		s_magFromGiveth = false;
+		return "MU_UG_UndergroundMenu.fng";
+	}
+	return "MU_UG_MagazineGiveth.fng";
+}
+
+static const char* run_magazine_screen(C3D_RenderTarget* top, C3D_RenderTarget* bot, bool* alive) {
+	if (!ms_enter())
+		return ms_leave();
+	const char* next = NULL;
+	while ((*alive = aptMainLoop()) && !next) {
+		hidScanInput();
+		const u32 down = fe_keys_down();
+		fe_tick();
+		ms_tick();
+		if (down & (KEY_A | KEY_B)) {
+			fesound_event(down & KEY_A ? FE_SOUND_MENU_SELECT : FE_SOUND_MENU_BACK);
+			next = ms_leave();
+		}
+		frame_begin(top, bot);
+		draw_backdrop();
+		ms_draw_top();
+		C2D_SceneBegin(bot);
+		draw_logo_bottom();
+		frame_end();
+	}
+	ulog("MagazineScreen: -> %s", next ? next : "(closing)");
+	return next;
+}
+
+// ---- UndergroundMagazineScreen (MU_UG_MagazineScreen.fng): the menu's magazine browser ----
+// GC Speed.elf: ctor 0x800f6f4c, dtor 0x800f7018, NotificationMessage 0x800f7068, RefreshThumbs
+// 0x800f63dc, Printf2Digits 0x800f633c ("%d", "0%d" under 10), HideAllCursorsButOne 0x800f61e0
+// (Cursor01..08), GetMagazineIconHash 0x8013043c (CareerMagIx2ThumbIconHashMap 0x80342534, built by
+// 0x8013047c), GetEventHashForMagazineThumb 0x800f6c90 -> EventHashForMagazineThumb (r13-0x7154,
+// s_magHash here). A 2 x 4 grid of thumbs over the first 0x17 magazines (the online task magazines
+// 13..16 are never listed): +0x3c the cursor 0..7, +0x40 the first thumb's magazine (steps of 2),
+// +0x48 0x17. A filled magazine shows its icon, else the lock; the title and blurb are the
+// cursor's (else "locked" 0xD1431C0B / 0x4207C198). Accept on a filled one opens its cover
+// (DummyMagazine.fng, which comes back here); back goes to the menu. NotifySoundMessage answers 0:
+// the screen plays its own PlayUISoundFX. Magazine_Tweak_ReceiveAllMagazines (r13-0x72d0) is 0 in
+// retail and left out. Every message ends in RefreshThumbs (the first one arrives at once).
+// PORT: MiniWorldEnabled (r13-0x7484) is saved and cleared by the ctor -- the port keeps the 3D
+// backdrop on the top screen, which this screen does not draw over. Touching a thumb moves the
+// cursor there and accepts.
+
+#define MZ_TOTAL 0x17
+#define MZ_CURSOR(k)   (0xB5261C7Eu + (u32)(k))
+#define MZ_ICON(k)     (0xF1E6EA37u + (u32)(k)) // Mag_Icons_Header_01..08
+#define MZ_LOCK(k)     (0x9DB42DF9u + (u32)(k))
+#define MZ_NUMBER(k)   (0x44D080FCu + (u32)(k)) // Mag_Number_01..08
+#define MZ_THUMB(k)    (0xBBE88515u + (u32)(k)) // MagThumb01..08 (the buttons)
+#define MZ_THUMB8_CORNER 0x56CDC003u            // mag_corner_08
+#define MZ_TITLE       0xF9BAAA4Eu              // Mag_Title_DATA
+#define MZ_BLURB       0x3DF0D90Au              // Mag_blurb
+#define MZ_MSG_UP      0x72619778u
+#define MZ_MSG_DOWN    0x911C0A4Bu
+
+static const char* const k_magIcon[MAG_COUNT] = {
+	"MODIFIEDMAG", "SPORTCOMPACTCAR", "CHROM", "TURBOHIGHTECH", "IMPORTTUNER", "IMPORTRACER",
+	"SUPERSTREET", "SPORTCOMPACTCAR", "IMPORTTUNER", "HOT", "STUFF", "AUTOPRESS", "SUPERSTREET",
+	"MAXI", "OPTION", "ELABORARE", "MAXI", "HOT", "DUB", "TURBOHIGHTECH", "IMPORTRACER",
+	"IMPORTTUNER", "SPORTCOMPACTCAR", "IMPORTTUNER", "HOT", "ELABORARE", "IMPORTTUNER",
+};
+
+static struct {
+	int cur;   // +0x3c
+	int top;   // +0x40
+} s_mz;
+
+static u32 mz_icon_hash(int i) {
+	char b[40];
+	snprintf(b, sizeof b, "MAG_ICONS_%s", k_magIcon[i]);
+	return cp_hash(b);
+}
+
+static bool mz_filled(int i) {
+	return i >= 0 && i < MAG_COUNT && mag_career_mag(ug_career(), i)[0];
+}
+
+static void mz_thumb(int k) {
+	const int i = s_mz.top + k;
+	const bool f = mz_filled(i);
+	if (f) {
+		const int o = fe_find_object(MZ_ICON(k));
+		if (o >= 0)
+			g_texSet[o] = mz_icon_hash(i);
+	}
+	fe_set_visible(MZ_ICON(k), f);
+	fe_set_visible(MZ_LOCK(k), !f);
+}
+
+// RefreshThumbs.
+static void mz_refresh(void) {
+	for (int k = 0; k < 8; k++) {
+		const int n = s_mz.top + k + 1;
+		fe_printf(MZ_NUMBER(k), n < 10 ? "0%d" : "%d", n);
+	}
+	const int sel = s_mz.top + s_mz.cur;
+	fe_set_language_at(fe_find_object(MZ_TITLE), mz_filled(sel) ? k_magTitle[sel & 0xff] : 0xD1431C0Bu);
+	for (int k = 0; k < 8; k++) // HideAllCursorsButOne
+		fe_set_visible(MZ_CURSOR(k), k == s_mz.cur);
+	for (int k = 0; k < 7; k++)
+		mz_thumb(k);
+	if (s_mz.top == MZ_TOTAL - 7) { // the last row has one thumb
+		fe_set_visible(MZ_ICON(7), false);
+		fe_set_visible(MZ_LOCK(7), false);
+		fe_set_visible(MZ_NUMBER(7), false);
+		fe_set_visible(MZ_THUMB(7), false);
+		fe_set_visible(MZ_THUMB8_CORNER, false);
+	} else {
+		fe_set_visible(MZ_NUMBER(7), true);
+		fe_set_visible(MZ_THUMB(7), true);
+		fe_set_visible(MZ_THUMB8_CORNER, true);
+		mz_thumb(7);
+	}
+	fe_set_language_at(fe_find_object(MZ_BLURB), mz_filled(sel) ? k_magDesc[sel] : 0x4207C198u);
+	layout_screen();
+}
+
+static void mz_arrows(bool hideUp, bool hideDown) {
+	fe_set_visible(fe_hash_upper("mouse_over_U"), !hideUp);
+	fe_set_visible(fe_hash_upper("mouse_over_D"), !hideDown);
+}
+
+static void mz_message(u32 msg, int from) {
+	(void)from;
+	const int last = MZ_TOTAL - 7; // the last first-thumb
+	switch (msg) {
+	case QR_MSG_BACK:
+		fesound_trigger(5);
+		s_qr.next = "MU_UG_UndergroundMenu.fng";
+		break;
+	case MZ_MSG_UP:
+		if (s_mz.cur < 2) {
+			if (s_mz.top > 1) {
+				s_mz.top -= 2;
+				fesound_trigger(0);
+				break;
+			}
+		} else {
+			s_mz.cur -= 2;
+			fesound_trigger(0);
+		}
+		mz_arrows(s_mz.top < 2, false);
+		break;
+	case MZ_MSG_DOWN:
+		if (s_mz.cur < 6 || s_mz.top >= last) {
+			if (s_mz.cur == 5 && s_mz.top == last) {
+				fesound_trigger(7);
+			} else if (s_mz.cur < 6) {
+				s_mz.cur += 2;
+				fesound_trigger(1);
+			}
+			mz_arrows(false, s_mz.top == last || s_mz.top == last + 1);
+		} else {
+			s_mz.top += 2;
+			if (s_mz.top > last + 1)
+				s_mz.top = last + 1;
+			else
+				fesound_trigger(1);
+		}
+		break;
+	case QR_MSG_LEFT:
+		if (s_mz.cur & 1) {
+			s_mz.cur--;
+			fesound_trigger(2);
+		}
+		break;
+	case QR_MSG_RIGHT:
+		if (!(s_mz.cur & 1)) {
+			if (s_mz.cur == 6 && s_mz.top == last) {
+				fesound_trigger(7);
+			} else {
+				s_mz.cur++;
+				fesound_trigger(3);
+			}
+		}
+		break;
+	case QR_MSG_ACCEPT:
+	case QR_MSG_PAD_ACCEPT: {
+		const int i = s_mz.top + s_mz.cur;
+		const u32 h = mag_thumb_hash(i);
+		s_magHash = h;
+		if (!h)
+			return;
+		if (mz_filled(mag_career_index(h))) {
+			fesound_trigger(4);
+			s_magFromGiveth = false;
+			ulog("UndergroundMagazineScreen: magazine %d -- DummyMagazine.fng", i);
+			s_qr.next = "DummyMagazine.fng";
+		} else {
+			fesound_trigger(7);
+			ulog("UndergroundMagazineScreen: magazine %d not won", i);
+		}
+		break;
+	}
+	case QR_MSG_TICK:
+		return;
+	default:
+		break;
+	}
+	if (msg == MZ_MSG_UP || msg == MZ_MSG_DOWN || msg == QR_MSG_LEFT || msg == QR_MSG_RIGHT)
+		ulog("UndergroundMagazineScreen: cursor %d, first %d (magazine %d)", s_mz.cur, s_mz.top,
+		     s_mz.top + s_mz.cur);
+	mz_refresh();
+}
+
+static void mz_keys(u32 down) {
+	if (down & KEY_UP)
+		mz_message(MZ_MSG_UP, -1);
+	if (down & KEY_DOWN)
+		mz_message(MZ_MSG_DOWN, -1);
+	if (down & KEY_LEFT)
+		mz_message(QR_MSG_LEFT, -1);
+	if (down & KEY_RIGHT)
+		mz_message(QR_MSG_RIGHT, -1);
+	bool accept = (down & KEY_A) != 0;
+	if (down & KEY_TOUCH) {
+		touchPosition tp;
+		hidTouchRead(&tp);
+		for (int k = 0; k < 8; k++) {
+			float r[4];
+			if (ps_rect(fe_find_object(MZ_THUMB(k)), 30.0f, 36.0f, r) && tp.px >= r[0] && tp.px <= r[2] &&
+			    tp.py >= r[1] && tp.py <= r[3]) {
+				s_mz.cur = k;
+				accept = true;
+				break;
+			}
+		}
+	}
+	if (accept)
+		mz_message(QR_MSG_ACCEPT, -1);
+	if (down & KEY_B)
+		mz_message(QR_MSG_BACK, -1);
+	if (down & KEY_ZL)
+		screen_help("MU_UG_MagazineScreen.fng");
+}
+
+// The ctor: LoadMagazineTexturePack, three objects hidden, the cursor at the first thumb, the up
+// arrow hidden. Coming back from a cover builds it anew (cursor and first thumb 0), as retail.
+static bool mz_enter(void) {
+	if (!load_screen("MU_UG_MagazineScreen.fng"))
+		return false;
+	if (!g_packs[PK_MAGTEX].ok)
+		load_pack_file(PK_MAGTEX, "MAGTEX", "FRONTEND/MAGAZINE_TEXTURES.BIN");
+	fe_set_visible(0x017E83CCu, false);
+	fe_set_visible(0x98861BEEu, false);
+	fe_set_visible(0x98861BEFu, false);
+	memset(&s_mz, 0, sizeof s_mz);
+	fe_set_visible(fe_hash_upper("mouse_over_U"), false);
+	int won = 0;
+	for (int i = 0; i < MZ_TOTAL; i++)
+		won += mz_filled(i);
+	const C2D_Image icon = find_image(mz_icon_hash(0));
+	ulog("UndergroundMagazineScreen: %d of %d magazines won; icon MAG_ICONS_%s %s", won, MZ_TOTAL,
+	     k_magIcon[0], icon.tex ? "found" : "NOT FOUND");
+	mz_refresh();
+	return true;
+}
+
+// The dtor: UnloadMagazineTexturePack -- PORT: kept while a cover opened from here is up.
+static void mz_leave(void) {
+	if (s_qr.next && strcmp(s_qr.next, "DummyMagazine.fng") == 0)
+		return;
+	texcache_free(&g_tex);
+	texcache_pool_flush();
+	if (g_packs[PK_MAGTEX].ok)
+		texpack_free(&g_packs[PK_MAGTEX].pack);
+	g_packs[PK_MAGTEX].ok = false;
+}
+
+// ---- UndergroundRankScreen (MU_UG_RankScreen.fng): the menu's Rankings ----
+// GC Speed.elf: ctor 0x800f7438, Redraw 0x800f74e0, ScrollRankCategory 0x800f76b0,
+// NotificationMessage 0x800f77f4, NotifySoundMessage 0x800fb638 (FilterSoundForBrowser);
+// FECareerManager::GetTheRightRankLadder 0x801b7bcc / GetRank 0x801b6bc8, GetRankLadderCharacterName
+// 0x801b9078 (career_rank_ladder / career_get_rank / career_ladder_name in userprofile.c),
+// RankCatHashes 0x802bcc00. The ctor pops MU_HorizontalBrowserBack.fng (the port never pushes it
+// here), hides mouse_over_L and draws category +0x3c 0 (circuit). Redraw: RaceMode_DATA the
+// category's name; rows 1..10 "%2d" and the ladder's racer (rank n is ladder[10 - n]), the player's
+// profile name on the row of their rank; with no rank UNRANKED_GROUP shows and PlayerName_DATA_11
+// is the player. Left / right step the category 0..3, no wrap, with the arrows and
+// TranslateLeftRightIntoSound(msg, 1, 2); back to the menu.
+// PORT: before any event is won GetTheRightRankLadder answers 0 and retail reads its rows from
+// address 0; the port leaves the rows empty. The menu shows only after the first race anyway.
+
+#define RK_MODE 0xA9205BD8u  // RaceMode_DATA
+static const u32 k_rankCat[4] = { 0xECF60094u, 0xCFE84681u, 0xD61474FFu, 0x98A3371Au }; // RankCatHashes
+static int s_rkCat;  // +0x3c
+
+// Redraw.
+static void rk_redraw(void) {
+	const u8* career = ug_career();
+	const u8* ladder = career_rank_ladder(career, s_rkCat);
+	const int rank = career_get_rank(career, s_rkCat);
+	fe_set_language_at(fe_find_object(RK_MODE), k_rankCat[s_rkCat]);
+	char b[32];
+	for (int n = 1; n <= 10; n++) {
+		snprintf(b, sizeof b, "RANK_DATA_%02d", n);
+		fe_printf(cp_hash(b), "%2d", n);
+		snprintf(b, sizeof b, "PLAYERNAME_DATA_%02d", n);
+		if (n == rank)
+			fe_printf(cp_hash(b), "%s", g_userProfile.name);
+		else
+			fe_printf(cp_hash(b), "%s", ladder ? career_ladder_name((s8)ladder[10 - n]) : "");
+	}
+	fe_set_visible(0x212F91C3u, rank == -1);  // UNRANKED_GROUP
+	if (rank == -1)
+		fe_printf(0xB0D708C7u, "%s", g_userProfile.name);  // PlayerName_DATA_11
+	layout_screen();
+	ulog("UndergroundRankScreen: category %d, rank %d, ladder %s", s_rkCat, rank, ladder ? "found" : "none");
+}
+
+// ScrollRankCategory.
+static void rk_scroll(u32 msg) {
+	const int was = s_rkCat;
+	if (msg == QR_MSG_LEFT && s_rkCat != 0)
+		s_rkCat--;
+	else if (msg == QR_MSG_RIGHT && s_rkCat != 3)
+		s_rkCat++;
+	fe_set_visible(fe_hash_upper("mouse_over_l"), s_rkCat != 0);
+	fe_set_visible(fe_hash_upper("mouse_over_r"), s_rkCat != 3);
+	if (s_rkCat != was) {
+		rk_redraw();
+		fesound_event(msg == QR_MSG_LEFT ? FE_SOUND_MENU_LEFT : FE_SOUND_MENU_RIGHT);
+	}
+}
+
+static void rk_message(u32 msg, int from) {
+	(void)from;
+	if (msg == QR_MSG_LEFT || msg == QR_MSG_RIGHT) {
+		rk_scroll(msg);
+	} else if (msg == QR_MSG_BACK) {
+		fesound_event(FE_SOUND_MENU_BACK);
+		s_qr.next = "MU_UG_UndergroundMenu.fng";
+	}
+}
+
+static void rk_keys(u32 down) {
+	if (down & KEY_LEFT)
+		rk_message(QR_MSG_LEFT, -1);
+	if (down & KEY_RIGHT)
+		rk_message(QR_MSG_RIGHT, -1);
+	if (down & KEY_B)
+		rk_message(QR_MSG_BACK, -1);
+	if (down & KEY_ZL)
+		screen_help("MU_UG_RankScreen.fng");
+}
+
+static bool rk_enter(void) {
+	if (!load_screen("MU_UG_RankScreen.fng"))
+		return false;
+	s_rkCat = 0;
+	fe_set_visible(fe_hash_upper("mouse_over_l"), false);
+	rk_redraw();
+	return true;
+}
+
+// ---- UndergroundStatsScreen (MU_UG_StatsScreen.fng): the menu's Statistics ----
+// GC Speed.elf: ctor 0x800f78a0, ScrollStats 0x800f796c, DrawCurrentStats 0x800f7ab0,
+// ClearAllStatsLines 0x800f7b28, AddStatsLine (float 0x800f7bbc "%3.2f", int 0x800f7c64 and uint
+// 0x800f7cf8 "%d"), Draw{Circuit,Sprint,Drag,Drift,Global}Stats 0x800f7fa0 / 0x800f7d8c /
+// 0x800f7e34 / 0x800f7ef8 / 0x800f8048, NotificationMessage 0x800f819c, NotifySoundMessage
+// 0x800fb660 (FilterSoundForBrowser). Page +0x3c: 0 circuit, 1 sprint, 2 drag, 3 drift, 4 global;
+// each clears the 10 rows and fills StatsType_DATA_n (a label) / Stats_DATA_n from the profile's
+// HighScoresDatabase (hs_* in userprofile.c; CommitHighScoresPreRace / PostRace / PauseQuit are
+// called by the race, qr_run_race). Global: starts, wins, losses, the win percentage x 100,
+// the mileage (UserProfile +0x50, the units: 0 km x 0.6213, 1 km, else metres) and the profile's
+// total style points (+0x28c, UP_S_28C). Left / right as the rank screen; back to the menu.
+// Not yet: the main menu's way in (FEDatabase mode 0x80: the help 0xC1703E7A, back to MU_Main.fng).
+
+static int s_stPage;  // +0x3c
+
+static void st_line_int(int row, u32 label, int v) {  // AddStatsLine(int, uint, int)
+	char b[32];
+	snprintf(b, sizeof b, "STATSTYPE_DATA_%02d", row + 1);
+	fe_set_language_at(fe_find_object(cp_hash(b)), label);
+	snprintf(b, sizeof b, "STATS_DATA_%02d", row + 1);
+	fe_printf(cp_hash(b), "%d", v);
+}
+
+static void st_line_float(int row, u32 label, float v) {  // AddStatsLine(int, uint, float)
+	char b[32], num[32];
+	snprintf(num, sizeof num, "%3.2f", (double)v);  // LocalizeFloat
+	snprintf(b, sizeof b, "STATSTYPE_DATA_%02d", row + 1);
+	fe_set_language_at(fe_find_object(cp_hash(b)), label);
+	snprintf(b, sizeof b, "STATS_DATA_%02d", row + 1);
+	fe_printf(cp_hash(b), "%s", num);
+}
+
+static void st_clear(void) {  // ClearAllStatsLines
+	char b[32];
+	for (int n = 1; n <= 10; n++) {
+		snprintf(b, sizeof b, "STATSTYPE_DATA_%02d", n);
+		fe_printf(cp_hash(b), "%s", "");
+		snprintf(b, sizeof b, "STATS_DATA_%02d", n);
+		fe_printf(cp_hash(b), "%s", "");
+	}
+}
+
+// One race type's page: its name, then starts, wins and style points.
+static void st_type_page(u32 name, int type, u32 starts, u32 wins, u32 style) {
+	fe_set_language_at(fe_find_object(RK_MODE), name);
+	st_clear();
+	st_line_int(0, starts, hs_stat(HS_TYPE_STARTS + type * 0xc));
+	st_line_int(1, wins, hs_stat(HS_TYPE_WINS + type * 0xc));
+	st_line_int(2, style, hs_stat(HS_TYPE_STYLE + type * 0xc));
+}
+
+// DrawCurrentStats.
+static void st_draw(void) {
+	switch (s_stPage) {
+	case 0:
+		st_type_page(0xD14B7FCDu, HS_CIRCUIT, 0x7FB43183u, 0x6480E3C3u, 0xEAAFFD6Fu);
+		break;
+	case 1:
+		st_type_page(0x817E429Au, HS_SPRINT, 0x836A10F0u, 0xB86E03F0u, 0xE39CFA9Cu);
+		break;
+	case 2:
+		st_type_page(0x8D9A96D8u, HS_DRAG, 0x74C345EEu, 0x3F59E16Eu, 0xE855761Au);
+		st_line_int(3, 0x49250A46u, hs_stat(HS_TOTALED));  // "Times Totaled:"
+		break;
+	case 3:
+		st_type_page(0x40ED9413u, HS_DRIFT, 0x2CE41D89u, 0x269A1649u, 0xFCFE55F5u);
+		break;
+	case 4: {
+		fe_set_language_at(fe_find_object(RK_MODE), 0xDDA5E29Eu);
+		st_clear();
+		st_line_int(0, 0x0E67ADA1u, hs_stat(HS_STARTS));
+		st_line_int(1, 0x994AC061u, hs_stat(HS_WINS));
+		st_line_int(2, 0xFDC2F7D9u, hs_stat(HS_LOSSES));
+		st_line_int(3, 0x35D89F9Cu, (int)(hs_win_percentage() * 100.0f));
+		// The units (DAT_8031d05c, g_optMetric): 0 the km x 0.6213 (miles), 1 the km.
+		const float km = hs_distance() / 1000.0f;
+		st_line_float(4, 0x78EFF98Fu, g_optMetric ? km : km * 0.6213f);
+		st_line_int(5, 0x32429D3Du, (int)rd32le(g_userProfile.state + UP_S_28C));
+		break;
+	}
+	default:
+		break;
+	}
+	layout_screen();
+	ulog("UndergroundStatsScreen: page %d (%d starts, %d wins, %d losses, %.0f m)", s_stPage, hs_stat(HS_STARTS),
+	     hs_stat(HS_WINS), hs_stat(HS_LOSSES), (double)hs_distance());
+}
+
+// ScrollStats.
+static void st_message(u32 msg, int from) {
+	(void)from;
+	if (msg == QR_MSG_LEFT || msg == QR_MSG_RIGHT) {
+		const int was = s_stPage;
+		if (msg == QR_MSG_LEFT && s_stPage != 0)
+			s_stPage--;
+		else if (msg == QR_MSG_RIGHT && s_stPage != 4)
+			s_stPage++;
+		fe_set_visible(fe_hash_upper("mouse_over_l"), s_stPage != 0);
+		fe_set_visible(fe_hash_upper("mouse_over_r"), s_stPage != 4);
+		if (s_stPage != was) {
+			fesound_event(msg == QR_MSG_LEFT ? FE_SOUND_MENU_LEFT : FE_SOUND_MENU_RIGHT);
+			st_draw();
+		}
+	} else if (msg == QR_MSG_BACK) {
+		fesound_event(FE_SOUND_MENU_BACK);
+		s_qr.next = "MU_UG_UndergroundMenu.fng";
+	}
+}
+
+static void st_keys(u32 down) {
+	if (down & KEY_LEFT)
+		st_message(QR_MSG_LEFT, -1);
+	if (down & KEY_RIGHT)
+		st_message(QR_MSG_RIGHT, -1);
+	if (down & KEY_B)
+		st_message(QR_MSG_BACK, -1);
+	if (down & KEY_ZL)
+		screen_help("MU_UG_StatsScreen.fng");
+}
+
+static bool st_enter(void) {
+	if (!load_screen("MU_UG_StatsScreen.fng"))
+		return false;
+	s_stPage = 0;
+	fe_set_visible(fe_hash_upper("mouse_over_l"), false);
+	st_draw();
 	return true;
 }
 
@@ -18028,9 +20123,11 @@ static bool sg_enter(void) {
 		sg_show_ride();
 	}
 	sg_redraw();
-	ulog("UndergroundSamanthaGiveth: event %d, upgrade type %d (slot 0x%x), %d parts, first %s; "
-	     "GetSamanthaRewardSpeech -- speech not yet",
-	     s_ug.event, up, slot, s_sg.count, s_sg.count ? cp_name(s_sg.pick[0]) : "none");
+	const int sp = ug_samantha_reward_speech(s_ug.event);
+	if (sp >= 0)
+		ug_speak(g_layer, sp, -1, -1);
+	ulog("UndergroundSamanthaGiveth: event %d, upgrade type %d (slot 0x%x), %d parts, first %s; speech %d",
+	     s_ug.event, up, slot, s_sg.count, s_sg.count ? cp_name(s_sg.pick[0]) : "none", sp);
 	return true;
 }
 
@@ -18046,6 +20143,15 @@ static const struct {
 	{ 0xF20E404Au, 0x76421903u },  // STATISTICS
 	{ 0x001C8ACEu, 0xA52E8CC7u },  // SAVE
 };
+
+// The menu's own buttons: qr_loop zeroes g_optionCount (its screens keep their own lists), so
+// with the globals the menu took no Up / Down / A (only B) -- the user's report on hardware,
+// 2026-11-24, after the first career race.
+static struct {
+	int opt[MAX_OPTIONS];
+	int count;
+	int sel;
+} s_ugm;
 
 static bool ugm_disabled(u32 button) {
 	return career_event_state(ug_career(), 0x71) == 2 &&
@@ -18077,11 +20183,11 @@ static void ugm_make_choice(u32 b) {
 	} else if (b == 0xD6D4315Du && open) {
 		s_qr.next = "MU_UG_MapScreen.fng";
 	} else if (b == 0x74FD9DE5u) {
-		ulog("UndergroundMenuScreen: MU_UG_RankScreen.fng not yet");
+		s_qr.next = "MU_UG_RankScreen.fng";
 	} else if (b == 0xF20E404Au) {
-		ulog("UndergroundMenuScreen: MU_UG_StatsScreen.fng not yet");
+		s_qr.next = "MU_UG_StatsScreen.fng";
 	} else if (b == 0xF9A69DBEu) {
-		ulog("UndergroundMenuScreen: MU_UG_MagazineScreen.fng not yet");
+		s_qr.next = "MU_UG_MagazineScreen.fng";
 	}
 }
 
@@ -18097,15 +20203,42 @@ static void ugm_highlight(int obj) {
 		g_langSet[desc] = blurb;
 		fes_set_script(&g_fes, desc, fe_hash_upper("FadeIn"), true);
 	}
+	ulog("UndergroundMenuScreen: highlight 0x%08lx (blurb 0x%08lx)", (unsigned long)b, (unsigned long)blurb);
+}
+
+static void ugm_select(int k) {
+	if (k == s_ugm.sel)
+		return;
+	s_ugm.sel = k;
+	fes_set_current_button(&g_fes, s_ugm.opt[k]);
+}
+
+// PORT: the PC mouse, as on MU_Main: a tap on a button's text picks it and accepts it.
+static int ugm_touched(const touchPosition* t) {
+	for (int k = 0; k < s_ugm.count; k++) {
+		float r[4];
+		if (text_rect(s_ugm.opt[k], r) && t->px >= r[0] - MAIN_TOUCH_PAD && t->px <= r[2] + MAIN_TOUCH_PAD &&
+		    t->py >= r[1] - MAIN_TOUCH_PAD && t->py <= r[3] + MAIN_TOUCH_PAD)
+			return k;
+	}
+	return -1;
 }
 
 static void ugm_message(u32 msg, int from) {
 	if (msg == 0x12345678u) {  // the back dialog's yes: the main menu
 		s_qr.next = "MU_Main.fng";
 	} else if (msg == FES_MSG_HIGHLIGHT && from >= 0) {
-		ugm_highlight(from);
+		// NotificationMessage 0x800f8858: event 0x71 done greys Map, Customize and Save again; only
+		// the current button, past its "Init" script, lights (the buttons' Init scripts send this
+		// message too: without the test every button lit, the user's report 2026-11-24).
+		if (career_event_state(ug_career(), 0x71) == 2)
+			for (int k = 0; k < s_ugm.count; k++)
+				if (ugm_disabled(ugm_button_hash(s_ugm.opt[k])))
+					gm_set_color(s_ugm.opt[k], 0x60606060u);
+		if (!fe_script_running(from, fe_hash_upper("Init")) && from == g_fes.button)
+			ugm_highlight(from);
 	} else if (msg == QR_MSG_ACCEPT) {
-		const u32 b = ugm_button_hash(g_options[g_selected]);
+		const u32 b = ugm_button_hash(s_ugm.opt[s_ugm.sel]);
 		s_ug.menuButton = b;
 		ugm_make_choice(b);
 	} else if (msg == QR_MSG_BACK) {
@@ -18116,20 +20249,29 @@ static void ugm_message(u32 msg, int from) {
 }
 
 static void ugm_keys(u32 down) {
-	if (g_optionCount && (down & (KEY_UP | KEY_DOWN))) {
-		int k = g_selected;
-		for (int n = 0; n < g_optionCount; n++) {
-			k = (k + ((down & KEY_DOWN) ? 1 : g_optionCount - 1)) % g_optionCount;
-			if (!ugm_disabled(ugm_button_hash(g_options[k])))
+	if (s_ugm.count && (down & (KEY_UP | KEY_DOWN))) {
+		int k = s_ugm.sel;
+		for (int n = 0; n < s_ugm.count; n++) {
+			k = (k + ((down & KEY_DOWN) ? 1 : s_ugm.count - 1)) % s_ugm.count;
+			if (!ugm_disabled(ugm_button_hash(s_ugm.opt[k])))
 				break;
 		}
-		if (k != g_selected) {
-			g_selected = k;
-			fes_set_current_button(&g_fes, g_options[g_selected]);
+		if (k != s_ugm.sel) {
+			ugm_select(k);
 			fesound_event((down & KEY_DOWN) ? FE_SOUND_MENU_DOWN : FE_SOUND_MENU_UP);
 		}
 	}
-	if ((down & KEY_A) && g_optionCount) {
+	bool accept = (down & KEY_A) && s_ugm.count;
+	if (down & KEY_TOUCH) {
+		touchPosition tp;
+		hidTouchRead(&tp);
+		const int k = ugm_touched(&tp);
+		if (k >= 0 && !ugm_disabled(ugm_button_hash(s_ugm.opt[k]))) {
+			ugm_select(k);
+			accept = true;
+		}
+	}
+	if (accept) {
 		fesound_event(FE_SOUND_MENU_SELECT);
 		ugm_message(QR_MSG_ACCEPT, -1);
 	}
@@ -18147,6 +20289,8 @@ static bool ugm_enter(void) {
 		return false;
 	layout_screen();
 	find_options();
+	s_ugm.count = g_optionCount;
+	memcpy(s_ugm.opt, g_options, sizeof s_ugm.opt);
 	// BuildRide of the career car into the CarViewer.
 	TradeRide r;
 	if (trade_build_config_ride(ug_career(), &r)) {
@@ -18163,9 +20307,9 @@ static bool ugm_enter(void) {
 	miniworld_set_car_visible(true);
 	miniworld_set_dramatic_mode(1);
 	if (career_event_state(ug_career(), 0x71) == 2) {
-		for (int k = 0; k < g_optionCount; k++)
-			if (ugm_disabled(ugm_button_hash(g_options[k])))
-				gm_set_color(g_options[k], 0x60606060u);
+		for (int k = 0; k < s_ugm.count; k++)
+			if (ugm_disabled(ugm_button_hash(s_ugm.opt[k])))
+				gm_set_color(s_ugm.opt[k], 0x60606060u);
 		s_ug.menuButton = 0x74FD9DE5u;
 		if (!s_ug.okShown) {
 			s_ug.okShown = true;
@@ -18179,15 +20323,15 @@ static bool ugm_enter(void) {
 	char money[16];
 	snprintf(money, sizeof money, "%d", (int)career_money());
 	fe_printf(0xD6E229BAu, lang_text(0x0013C45Eu), money);
-	g_selected = 0;
-	for (int k = 0; k < g_optionCount; k++)
-		if (ugm_button_hash(g_options[k]) == s_ug.menuButton)
-			g_selected = k;
-	if (g_optionCount)
-		fes_set_current_button(&g_fes, g_options[g_selected]);
-	ulog("UndergroundMenuScreen: %d buttons, money %ld, events won %d", g_optionCount, (long)career_money(),
+	s_ugm.sel = 0;
+	for (int k = 0; k < s_ugm.count; k++)
+		if (ugm_button_hash(s_ugm.opt[k]) == s_ug.menuButton)
+			s_ugm.sel = k;
+	if (s_ugm.count)
+		fes_set_current_button(&g_fes, s_ugm.opt[s_ugm.sel]);
+	ulog("UndergroundMenuScreen: %d buttons, money %ld, events won %d", s_ugm.count, (long)career_money(),
 	     career_events_completed(ug_career()));
-	return g_optionCount > 0;
+	return s_ugm.count > 0;
 }
 
 // ---- TrackMapScroller (MU_TrackMapScroller.fng) ----
@@ -18301,6 +20445,9 @@ static struct {
 	TScroller ts;
 	int ev[CAREER_MAP_SLOTS], count, cur;
 	bool brief;              // MU_UG_EventBriefing.fng pushed (layer 1)
+	bool briefMag;           // +0x48: IsMagazineEvent
+	bool briefSpoke;         // +0x50: the magazine line said (or none to say)
+	bool briefPre;           // +0x54: PlayPreRaceSpeech played a line
 	int briefDecide;         // +0x40: the event is a kind 2 / 3 (accept or decline first)
 	int briefState;          // +0x44: 1 accept / decline, 2 the difficulties
 	int briefButton[3], briefCount, briefCur;
@@ -18456,6 +20603,8 @@ static void ub_redraw(void) {
 			g_texSet[img] = head;
 		ulog("UndergroundBriefScreen: MapHeadShotToCharacter (0x%08lx) not yet", (unsigned long)head);
 	}
+	// DAT_80323a04 is the career's +0x348 (FECareerManager 0x803236bc): saved with the profile.
+	s_ug.diff = (int)rd32le(ug_career() + 0x348);
 	ub_redraw_description(s_ug.diff);
 	snprintf(b, sizeof b, "EVENT_%d_REWARD_BLURB", (int)rd32le(d));
 	fe_set_language_at(fe_find_object(0x7C34F6DBu), cp_hash(b));
@@ -18464,6 +20613,14 @@ static void ub_redraw(void) {
 		fes_set_current_button(&g_fes, s_ump.briefButton[s_ump.briefCur]);
 	ulog("UndergroundBriefScreen: SetFirstButton %d (buttons %d %d %d)", s_ump.briefCur, s_ump.briefButton[0],
 	     s_ump.briefButton[1], s_ump.briefCount > 2 ? s_ump.briefButton[2] : -1);
+}
+
+static void ub_magazine_speech(int ev) {
+	if (!s_ump.briefMag)
+		return;
+	const int ix = ug_magazine_speech_ix(ev);
+	if (ix > 0)
+		ug_speak(1, 0x59, ix, 0);
 }
 
 static void ub_open(void) {
@@ -18476,7 +20633,17 @@ static void ub_open(void) {
 	const int kind = d ? (int)rd32le(d + 4) : 0;
 	s_ump.briefDecide = kind == 2 || kind == 3;
 	s_ump.briefState = s_ump.briefDecide ? 1 : 2;
-	ulog("UndergroundBriefScreen: pre-race speech not yet");
+	// The ctor 0x800d3be0: StopSpeechStream; the pre-race line, else the magazine event's (0x59,
+	// GetMagazineSpeechIx, 0); IsEventWithSpecialCharacterPreSpeech is always 0.
+	fespeech_stop();
+	const int ev = d ? (int)rd32le(d) : 0;
+	s_ump.briefMag = d && ug_is_magazine_event(d);
+	s_ump.briefPre = ug_prerace_speech(1, ev);
+	s_ump.briefSpoke = false;
+	if (!s_ump.briefPre) {
+		ub_magazine_speech(ev);
+		s_ump.briefSpoke = true;
+	}
 	ub_redraw();
 	layout_screen();
 	g_layer = 0;
@@ -18485,6 +20652,7 @@ static void ub_open(void) {
 }
 
 static void ub_pop(void) {
+	speech_layer_closed(1);  // ~UndergroundBriefScreen 0x800d3a18: StopSpeechStream
 	g_layer = 1;
 	free(g_screen);
 	g_screen = NULL;
@@ -18496,6 +20664,7 @@ static void ub_pop(void) {
 static void ub_launch(int skill) {
 	const u8* d = ub_desc();
 	s_ug.diff = skill;
+	wr32le(ug_career() + 0x348, (u32)skill);  // DAT_80323a04 = career +0x348
 	s_ug.event = (int)rd32le(d);
 	career_commit_enter(ug_career(), s_ug.event);
 	ulog("UndergroundBriefScreen: event %d entered at difficulty %d (EnableCareerGameTips not yet)", s_ug.event, skill);
@@ -18556,7 +20725,17 @@ static void ub_back(void) {
 	fe_set_visible(fe_hash_upper("INCOMING_TEXT"), true);
 }
 
+// NotificationMessage 0x800d472c's tick: after the pre-race line, a magazine event's line.
+static void ub_speech_tick(void) {
+	if (s_ump.briefSpoke || !s_ump.briefPre || !s_ump.briefMag || fespeech_playing())
+		return;
+	const u8* d = ub_desc();
+	ub_magazine_speech(d ? (int)rd32le(d) : 0);
+	s_ump.briefSpoke = true;
+}
+
 static void ub_frame(u32 down) {
+	ub_speech_tick();
 	g_layer = 1;
 	fe_tick();
 	u32 m;
@@ -18741,14 +20920,30 @@ static bool run_underground(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 			ok = sg_enter();
 			alive = ok ? qr_loop(top, bot, sg_message, sg_keys) : true;
 			next = ok ? s_qr.next : jg_leave();
+		} else if (strcmp(pkg, "MU_UG_MagazineGiveth.fng") == 0) {
+			ok = mg_enter();
+			alive = ok ? qr_loop(top, bot, mg_message, mg_keys) : true;
+			next = ok ? s_qr.next : mg_leave();
+		} else if (strcmp(pkg, "DummyMagazine.fng") == 0) {
+			next = run_magazine_screen(top, bot, &alive);
+		} else if (strcmp(pkg, "MU_UG_MagazineScreen.fng") == 0) {
+			ok = mz_enter();
+			alive = ok ? qr_loop(top, bot, mz_message, mz_keys) : true;
+			next = ok ? s_qr.next : "MU_UG_UndergroundMenu.fng";
+			if (ok)
+				mz_leave();
+		} else if (strcmp(pkg, "MU_UG_RankScreen.fng") == 0) {
+			ok = rk_enter();
+			alive = ok ? qr_loop(top, bot, rk_message, rk_keys) : true;
+			next = ok ? s_qr.next : "MU_UG_UndergroundMenu.fng";
+		} else if (strcmp(pkg, "MU_UG_StatsScreen.fng") == 0) {
+			ok = st_enter();
+			alive = ok ? qr_loop(top, bot, st_message, st_keys) : true;
+			next = ok ? s_qr.next : "MU_UG_UndergroundMenu.fng";
 		} else if (strcmp(pkg, "MU_UG_UndergroundMenu.fng") == 0) {
 			ok = ugm_enter();
-			if (ok) {
-				// qr_loop re-reads the options (layout_screen); the menu keeps its own.
-				const int sel = g_selected;
+			if (ok)  // qr_loop zeroes g_optionCount; the menu keeps its own (s_ugm)
 				alive = qr_loop(top, bot, ugm_message, ugm_keys);
-				(void)sel;
-			}
 			next = ok ? s_qr.next : "MU_Main.fng";
 		} else if (strcmp(pkg, "MU_UG_MapScreen.fng") == 0 || strcmp(pkg, "MU_UG_MapScreen.fng:brief") == 0) {
 			next = run_map_screen(top, bot, strcmp(pkg, "MU_UG_MapScreen.fng:brief") == 0, &alive);
@@ -18835,6 +21030,10 @@ int main(int argc, char** argv) {
 		game_path(abk, sizeof(abk), "SOUND/STRMBANK/STRM_MUSIC_UG0_MB.ABK");
 		game_path(ast, sizeof(ast), "SNDSTREAMS/STRM_MUSIC_UG0_MB.AST");
 		femusic_init(abk, ast);
+		// The front end's speech (fespeech.h; the PC ships only English).
+		game_path(abk, sizeof(abk), "SOUND/STRMBANK/STRM_ENGLISH_SPEECH_MB.ABK");
+		game_path(ast, sizeof(ast), "SPEECHSTREAMS/STRM_ENGLISH_SPEECH_MB.AST");
+		fespeech_init(abk, ast);
 	}
 	{
 		// The PC save dir is "%APPDATA%\NFS Underground\"; here it is under the GameDir

@@ -8,8 +8,10 @@
 #include <time.h>
 #include "carparts.h"
 #include "dbglog.h"
+#include "magazine.h"
 #include "pcprofile.h"
 #include "rideinfo.h"
+#include "trackinfo.h"
 
 UserProfile g_userProfile;
 
@@ -616,14 +618,10 @@ int career_commit_win(u8* c, int i) {
 	wr32(c + 0x1374, rd32(c + 0x1374) + (u32)purse);
 	wr32(c + 0x1378, rd32(c + 0x1378) + (u32)purse);
 	c[0x34c + i] = 2;
-	int mags = 0;
-	const int n = (int)rd32(d + 0x74);
-	for (int k = 0; k < n && k < 5; k++)
-		if (rd32(d + 0x38 + 12 * k) == 1)
-			mags++;
-	uplog("FECareerManager::CommitWinEvent(%d): purse %d (difficulty %lu), money %d%s%s", i, purse,
-	      (unsigned long)diff, (int)rd32(c + 0x1374),
-	      mags ? "; its magazine rewards (FillACareerMagFromGeneratedMagazine) -- not yet" : "",
+	// Its type-1 rewards' magazines, then the task magazines won but not filled or viewed.
+	const int mags = mag_commit_win(c, d);
+	uplog("FECareerManager::CommitWinEvent(%d): purse %d (difficulty %lu), money %d, %d magazine(s) "
+	      "filled%s", i, purse, (unsigned long)diff, (int)rd32(c + 0x1374), mags,
 	      i == 0x71 ? "; the last event: the game is complete (DAT_8032bf70)" : "");
 	return purse;
 }
@@ -734,4 +732,198 @@ bool career_commit_choose_car(u8* c, int type) {
 
 void career_reset_public(u8* c) {
 	career_reset(c);
+}
+
+// ---- The ranking ladders (FRONTB chunk 0x34A03) ----
+// LoaderRankingLadders 0x801b8f68: 0x40 names of 0xc bytes (u32 id, char[8]) at RankLadderNameTable
+// (r13-0x6634), then 0x80 ladder states of 0x2c bytes (u32 id, then four ladders of 10 character
+// ids: +4 circuit, +0xe drag, +0x18 drift, +0x22 sprint as GetTheRightRankLadder picks them) at
+// RankLadderTable (r13-0x6630). The GC swaps each record's first word; FRONTB's are little-endian.
+#define LADDER_NAMES 0x40
+#define LADDER_STATES 0x80
+static const u8* s_ladderNames;
+static const u8* s_ladderStates;
+
+void career_ladders_init(const u8* frontB, u32 len) {
+	u32 size = 0;
+	const u8* c = frontB ? find_chunk(frontB, 0, len, 0x34A03u, &size, 0) : NULL;
+	if (!c || size < LADDER_NAMES * 0xc + LADDER_STATES * 0x2c) {
+		s_ladderNames = s_ladderStates = NULL;
+		uplog("ranking ladders: FRONTB has no chunk 0x34A03");
+		return;
+	}
+	s_ladderNames = c;
+	s_ladderStates = c + LADDER_NAMES * 0xc;
+	uplog("ranking ladders: %d names, %d states (chunk 0x34A03)", LADDER_NAMES, LADDER_STATES);
+}
+
+const u8* career_rank_ladder(const u8* c, int cat) {
+	// GetTheRightRankLadder 0x801b7bcc: the highest event won (kind != 8); 0x71 counts as 0x70.
+	int last = -1;
+	for (int i = 0; i < CAREER_EVENTS; i++)
+		if (s_eventDesc[i] && rd32(s_eventDesc[i] + 4) != 8 && c[0x34c + i] == 2 && i > last)
+			last = i;
+	if (last == 0x71)
+		last = 0x70;
+	if (last < 0 || !s_ladderStates || last >= LADDER_STATES)
+		return NULL;
+	const u8* st = s_ladderStates + last * 0x2c;  // GetRankStateDescription 0x801b9068
+	switch (cat) {
+	case 0: return st + 4;
+	case 1: return st + 0x22;
+	case 2: return st + 0xe;
+	case 3: return st + 0x18;
+	default: return NULL;
+	}
+}
+
+const char* career_ladder_name(int id) {
+	// GetRankLadderCharacterName 0x801b9078: the record's id must be `id`, else "" (0x8028a214).
+	static char name[9];
+	if (!s_ladderNames || id < 0 || id >= LADDER_NAMES || (int)rd32(s_ladderNames + id * 0xc) != id)
+		return "";
+	memcpy(name, s_ladderNames + id * 0xc + 4, 8);
+	name[8] = '\0';
+	return name;
+}
+
+// ---- HighScoresDatabase (UserProfile GC +0xef70, the state's UP_S_HISCORES) ----
+// GC Speed.elf: CommitHighScoresPreRace 0x800b6b60, CommitHighScoresPauseQuit 0x800b6ba0,
+// FindHighScore 0x800b6bb0, GetEmptyHighScore 0x800b6bf4, DidPlayerBreakRecord 0x800b6c24,
+// MaybeAddTrackHighScore 0x800b6cbc, CommitHighScoresPostRace 0x800b6e6c, GetWinPercentage
+// 0x800b71ac. 0x140 track records of 8 bytes (s16 track, u8 laps, u8 direction, u32 the best lap
+// in ticks or a drift race's points), then the counters (HS_* below).
+static u8* hs(void) {
+	return g_userProfile.state + UP_S_HISCORES;
+}
+
+static void wrf(u8* p, float f) {
+	u32 v;
+	memcpy(&v, &f, 4);
+	wr32(p, v);
+}
+
+static void inc32(u8* p, int n) {
+	wr32(p, rd32(p) + (u32)n);
+}
+
+int hs_race_type(u32 tiFlags) {
+	// CalcRaceTypeForHighScores 0x800b8778 (TrackInfo +0x74).
+	if (tiFlags & 1) return HS_CIRCUIT;
+	if (tiFlags & 2) return HS_DRAG;
+	if (tiFlags & 4) return HS_SPRINT;
+	if (tiFlags & 8) return HS_DRIFT;
+	return -1;
+}
+
+void hs_commit_pre_race(int type, bool twoPlayer) {
+	u8* h = hs();
+	inc32(h + HS_STARTS, 1);
+	if (type != -1)
+		inc32(h + HS_TYPE_STARTS + type * 0xc, 1);
+	if (twoPlayer)
+		inc32(h + HS_TWO_PLAYER, 1);
+	uplog("HighScoresDatabase::CommitHighScoresPreRace(type %d): %d starts", type, (int)rd32(h + HS_STARTS));
+}
+
+void hs_commit_pause_quit(void) {
+	inc32(hs() + HS_LOSSES, 1);
+	uplog("HighScoresDatabase::CommitHighScoresPauseQuit: %d losses", (int)rd32(hs() + HS_LOSSES));
+}
+
+static u8* hs_find(int track, int dir, int laps) {
+	u8* r = hs();
+	for (int k = 0; k < 0x140; k++, r += 8)
+		if ((s16)(r[0] | r[1] << 8) == track && r[3] == (u8)dir && r[2] == (u8)laps)
+			return r;
+	return NULL;
+}
+
+static bool hs_lap_valid(int t) {
+	return t != 0 && t != 0x7fffffff;
+}
+
+// MaybeAddTrackHighScore: a new record when there is none (a drift score of 0 or more, else a best
+// lap), or a better one (DidPlayerBreakRecord: more points, or a shorter lap).
+static bool hs_maybe_add_track(int type, int track, int dir, int laps, const HsRaceResult* r) {
+	u8* rec = hs_find(track, dir, laps);
+	bool better = false;
+	if (!rec) {
+		u8* e = hs();
+		for (int k = 0; k < 0x140 && !rec; k++, e += 8)
+			if (e[0] == 0 && e[1] == 0)
+				rec = e;
+		if (rec) {
+			const bool ok = type == HS_DRIFT ? !(r->stylePoints < 0.0f)
+			                                 : hs_lap_valid(r->bestLap) && (float)r->bestLap * 0.00025f != 0.0f;
+			if (ok) {
+				rec[0] = (u8)track;
+				rec[1] = (u8)(track >> 8);
+				rec[3] = (u8)dir;
+				rec[2] = (u8)laps;
+				better = true;
+			}
+		}
+	} else if (type == HS_DRIFT) {
+		better = (float)(int)rd32(rec + 4) < r->stylePoints;
+	} else {
+		better = hs_lap_valid(r->bestLap) && r->bestLap < (int)rd32(rec + 4);
+	}
+	if (better && rec) {
+		if (type == HS_DRIFT)
+			wr32(rec + 4, (u32)(int)(r->stylePoints + 0.5f));
+		else if (hs_lap_valid(r->bestLap))
+			wr32(rec + 4, (u32)r->bestLap);
+	}
+	return better;
+}
+
+bool hs_commit_post_race(int type, int track, int dir, int laps, const HsRaceResult* r) {
+	u8* h = hs();
+	const bool won = r->rank == 1;
+	if (type != -1) {
+		// floor(+0xc0) times (int)+0xbc: the race's style points at the driver's multiplier.
+		float mult = (float)(int)r->styleMult;
+		if (r->styleMult < mult)
+			mult -= 1.0f;
+		inc32(h + HS_TYPE_STYLE + type * 0xc, (int)((float)(int)r->stylePoints * mult));
+		inc32(h + HS_TYPE_WINS + type * 0xc, won);
+		if (type == HS_DRAG && r->status == 7)
+			inc32(h + HS_TOTALED, 1);
+	}
+	wrf(h + HS_DISTANCE, rdf(h + HS_DISTANCE) + r->distance);
+	inc32(h + HS_LOSSES, !won);
+	inc32(h + HS_WINS, won);
+	const bool rec = hs_maybe_add_track(type, track, dir, laps, r);
+	// The magazine tasks (hard only, DAT_80323a04 = career +0x348). Retail takes the preset of
+	// direction 0 from +0x80 / +0x88 and of direction 1 from +0x7c / +0x84 (read as-is here). A
+	// race with no lap done has best lap 0, which beats any preset time -- as retail.
+	u8* career = g_userProfile.state + UP_S_CAREER;
+	const u8* ti = ti_get(track);
+	if (ti && rd32(career + 0x348) == 2) {
+		if ((unsigned)(track - 0x514) < 100)
+			mag_check_drift(career, track, r->bestLapScore, (int)rd32(ti + (dir == 0 ? 0x88 : 0x84)),
+			                r->lapsDone);
+		else
+			mag_check_best_time(career, (float)r->bestLap * 0.00025f * 1000.0f,
+			                    rdf(ti + (dir == 0 ? 0x80 : 0x7c)), track);
+	}
+	uplog("HighScoresDatabase::CommitHighScoresPostRace(type %d, track %d, dir %d, laps %d): rank %d, "
+	      "best lap %d, %.0f style points; %d wins, %d losses, %.0f m; record %s",
+	      type, track, dir, laps, r->rank, r->bestLap, (double)r->stylePoints, (int)rd32(h + HS_WINS),
+	      (int)rd32(h + HS_LOSSES), (double)rdf(h + HS_DISTANCE), rec ? "set" : "kept");
+	return rec;
+}
+
+int hs_stat(int off) {
+	return (int)rd32(hs() + off);
+}
+
+float hs_distance(void) {
+	return rdf(hs() + HS_DISTANCE);
+}
+
+float hs_win_percentage(void) {
+	const int starts = hs_stat(HS_STARTS);
+	return starts == 0 ? 0.0f : (float)hs_stat(HS_WINS) / (float)starts;
 }

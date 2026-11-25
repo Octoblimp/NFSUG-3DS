@@ -49,7 +49,8 @@
 // is slot 0). The witness and contact code asks them through body_* functions with retail's
 // virtual calls' meanings, so world objects and smokeables can become new handle kinds later.
 // Car::AddDamage / AnimateCollisionReaction, the collision effects / sounds and
-// CheckForWildCollision are not ported; the stats say what each frame did.
+// CheckForWildCollision (but for its drag-race totalling) are not ported; the stats say what each
+// frame did.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -205,6 +206,11 @@ typedef struct CollWorldS {
 	// the witness's index (MiscStyleManager::RegisterCollisionImpulse's caller). NULL: none.
 	void (*impulseHook)(void* ctx, const struct CollWorldS* w, int witness);
 	void* impulseCtx;
+	// A drag race (TheRaceParameters +0x60 / bIsDragRace): CheckForWildCollision 0x8006d204 totals
+	// a car (Car +0x85c) on an impulse of 35 or more (DAT_8026f0e0; |impulse| held at 50). The
+	// caller reads and clears `totalled`.
+	bool drag;
+	bool totalled[CW_MAX_CARS];
 } CollWorld;
 
 // One car's part of a multi-car step.
@@ -242,6 +248,11 @@ void coll_world_multi_step(CollWorld* w, const CwCarStep step[CW_MAX_CARS], floa
 // Collisions' +0x48 impulse sums: what TrafficController::CheckForMajorCollisions 0x8018faac reads
 // (traffic_set_collisions). 0 / 0 for an empty or bad slot.
 void coll_world_car_collisions(const CollWorld* w, int slot, int* count, float* maxImpulseSum);
+// NFSUG-3DS (AI, IJustGotHit): car `slot`'s live Collisions with other cars, in list order: the
+// other car's slot and the Collision's +0x48 impulse sum (AIAction::
+// GetMostImportantNearbyCollidingAvoidable 0x8004fe64's walk of GetCollision). Returns how many
+// (at most `max`).
+int coll_world_car_hits(const CollWorld* w, int slot, int other[], float impulseSum[], int max);
 // NFSUG-3DS: one of car `slot`'s live Collisions has a wallish track polygon (Collision::
 // IsWallInvolved 0x8006dd0c), what the AI's nitrous reads (AiCar.wallContact).
 bool coll_world_car_touches_wall(const CollWorld* w, int slot);

@@ -170,8 +170,8 @@ typedef struct {
 	TrackRoute* routes[TR_MAX_ROUTES];  // +0x10: by number
 	Signpost* signposts;                // SignpostArray (r13 - 0x7a08)
 	int numSignposts;                   // NumSignposts (r13 - 0x7a04)
-	uint8_t* intersections;             // TrafficIntersectionArray: 0x170-byte records, not yet
-	int numIntersections;               // decoded (see track_routes.md)
+	uint8_t* intersections;             // TrafficIntersectionArray (r13 - 0x7a00): 0x170-byte
+	int numIntersections;               // records, trafficinter.h's TrafficIntersection
 	CrossTrafficEmitter* emitters;      // CrossTrafficEmitterArray (r13 - 0x79f8): traffic.c's
 	int numEmitters;                    // NumCrossTrafficEmitters (r13 - 0x79f4)
 } TrackRouteManager;
@@ -212,7 +212,7 @@ Signpost* tr_point_get_signpost(const TrackRoutePoint* pt, int i);  // 0x8003e92
 int tr_point_get_num_signposts(const TrackRoutePoint* pt);          // 0x8003ea94
 int tr_point_get_traffic_intersection_number(const TrackRoutePoint* pt);  // 0x802632b4
 // GetTrafficIntersection 0x8003e950: the raw 0x170-byte record. NFSUG-3DS: NULL past the array
-// (retail returns array + n x 0x170 regardless). The record itself is not yet decoded.
+// (retail returns array + n x 0x170 regardless). trafficinter.h decodes it.
 const uint8_t* tr_point_get_traffic_intersection(const TrackRoutePoint* pt);
 // GetDistanceAway 0x8003e988: max(|pos - pt|, |CompareDistances(pt dist, dist)| - 24).
 float tr_point_get_distance_away_pos(const TrackRoutePoint* pt, const float pos[2], float dist);

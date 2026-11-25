@@ -48,6 +48,10 @@ void ri_check_physics_extrema(const u8* globalB, u32 len);
 void ri_ratings(const u8* cti, const u8 spec[RI_SPEC_SIZE], float* accel, float* topSpeed,
                 float* handling);
 
+// RideInfo::GetTheoreticalTopSpeed 0x8018bcc0 for that ride: the first 3 mph step (m/s) where the
+// drag passes the acceleration (DriftManager::CalcBonusZoneMult's speed gate).
+float ri_theoretical_top_speed(const u8* cti, const u8 spec[RI_SPEC_SIZE]);
+
 // RideInfo::ComputeMiscStats 0x8018c0bc (RideInfo +0x430..+0x440) for that ride: the peak power and
 // its RPM, 0-60 (s), the quarter mile's time (s) and speed (m/s). PerfStatsScreen shows them.
 typedef struct {

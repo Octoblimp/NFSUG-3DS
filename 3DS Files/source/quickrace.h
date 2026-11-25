@@ -23,7 +23,8 @@ typedef struct {
 	int track;         // RaceParameters +0x00: the TrackInfo number (+0x6c)
 	int direction;     // +0x0c: 0 forward, 1 reverse
 	int traffic;       // +0x10: 0 none .. 3 heavy (cRaceOptions +0x18; drift 0)
-	int field18;       // +0x20: 1 (lap knockout 3)
+	int field18;       // +0x20: 1 (lap knockout 3, a career time trial 2)
+	int goalTime;      // +0x24: Timer ticks, the time trial's lap to beat (0 none; StartUndergroundModeRace)
 	int pointToPoint;  // +0x2c: TrackInfo +0x69 (1 sprint / drag: Race::FigureOutBoundaries 0x80035ed4
 	                   // then adds a finish line apart from the start line)
 	int laps;          // +0x30: circuit / drift the options' laps, sprint 1, lap KO 3, else 0

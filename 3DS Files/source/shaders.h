@@ -20,6 +20,7 @@ typedef enum {
 	SHADER_CARENV,   // carenv.v.pica: the car's reflection
 	SHADER_ENVMAP,   // envmap.v.pica: the env sphere's fold
 	SHADER_HUDMAP,   // hudmap.v.pica: the HUD track map (NFSUG-3DS #63)
+	SHADER_WETROAD,  // wetroad.v.pica: the wet road (NFSUG-3DS #56)
 	SHADER_COUNT
 } ShaderId;
 

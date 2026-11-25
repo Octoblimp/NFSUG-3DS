@@ -716,10 +716,11 @@ static const float k_nosCurve[9] = {0.3f, 0.4f, 0.45f, 0.5f, 0.55f, 0.6f, 0.7f, 
 
 // Engine::GetTotalEngineTorque 0x80076598 (GetTorque 0x80076534: the curve x boost, x 1.05 with
 // the HP flag; the turbo's curve is already in the torque table, ri_build_cpi). With the nitro
-// flag (+0x84) the car's CarPhysicsInfo +0x2ac x NOSCurve(rpm) is added to the throttled torque.
-// Not yet (drag races only: TheRaceParameters +0x60 or bIsDragRace 0x803c0c6c): the x1.5 for the
-// first OneTimeNitroBoostTime (0.5 s, 0x803c0f68) of a burn and the engine heat's penalty (+0x8c
-// over HeatPenaltyThreshold 0.7, 0x803c0f58), both off in circuit and sprint races.
+// flag (+0x84) the car's CarPhysicsInfo +0x2ac x NOSCurve(rpm) is added to the throttled torque;
+// in a drag race (TheRaceParameters +0x60 or bIsDragRace 0x803c0c6c) that is x1.5 (DAT_8026f874)
+// for the first OneTimeNitroBoostTime (0.5 s, 0x803c0f68) of a burn. Engine heat (+0x8c) over
+// HeatPenaltyThreshold (0.7, 0x803c0f58) cuts it: x (1 - (heat - 0.7) / (1 - 0.7)) / 1.1
+// (DAT_8026f878 / 87c), nothing left at 1.
 static float engine_total(const CarSim* c) {
 	const float rpm = c->engW * RAD_RPM;
 	const float eff = engine_eff(c);
@@ -730,7 +731,11 @@ static float engine_total(const CarSim* c) {
 	if (c->engNitro) {
 		const Table nos = {9, c->info.idle, c->info.red, k_nosCurve};
 		drive = c->nosTorque * table_get(&nos, rpm) + drive;
+		if (c->drag && (float)c->nowTicks * 0.00025f <= c->engNitroStart + 0.5f)
+			drive *= 1.5f;
 	}
+	if (0.7f < c->heat)
+		drive *= (1.0f - (c->heat - 0.7f) / (1.0f - 0.7f)) / 1.1f;
 	const float brk = braking_table(c, rpm) * (c->cut != 0.0f && c->gear != 1 ? 4.0f : 1.0f);
 	float total = drive - brk * (1.0f - eff);
 	if (total < 0.0f) {
@@ -747,16 +752,124 @@ static float engine_acc(const CarSim* c) {
 	return (engine_total(c) + c->ext) / c->info.moi;
 }
 
-// Engine::ComputeAuxiliaries 0x80075e7c: the speed held between idle and the maximum, the rev
-// limiter's cut (RevCut per gear). The turbo pressure display is not yet.
+// Engine::ComputeTurboPressure 0x800761cc, at most 60 times a second (DAT_8026f824) by the
+// WorldTimer (r13 -0x5508; the sim's clock here). The peak is the TurboTorqueCurve's over 0.19;
+// off the throttle (GetEffectiveThrottle under 0.3) the boost is a vacuum, a quarter of the peak
+// below 0 at the rpm's share of idle..max (x2, at most 1); on it, it builds by that share x 2 x
+// the throttle a second up to the peak; let off while building, with no rev cut, it bounces
+// (a sine over its clock) down to the vacuum, settling when a swing turns within 0.15 or after
+// 0.5 s.
+static void engine_turbo(CarSim* c) {
+	if (!(c->turboMax > 0.0f))
+		return;
+	const float now = c->clock;
+	const float el = now - c->turboLast;
+	if (!(el > 0.0166667f))
+		return;
+	const float peak = c->turboMax / 0.19f;
+	c->turboLast = now;
+	const float rpm = c->engW * 9.5493f;
+	const float low = -(peak * 0.25f);
+	const float share = (rpm - c->info.idle) / (c->info.max - c->info.idle);
+	if (c->turboState == 1) {
+		float eff = engine_eff(c);
+		if (eff < 0.3f) {
+			if (c->cut == 0.0f) {
+				c->turboState = 2;
+				c->turboB0 = c->turboBoost;
+				c->turboB4 = el;
+			}
+		} else {
+			if (1.0f - eff < 0.0f)
+				eff = 1.0f;
+			float b = (share + share) * eff * el + c->turboBoost;
+			if (peak - b < 0.0f)
+				b = peak;
+			c->turboBoost = b;
+		}
+	} else if (c->turboState == 0) {
+		if (engine_eff(c) < 0.3f) {
+			float f = share + share;
+			if (1.0f - f < 0.0f)
+				f = 1.0f;
+			c->turboBoost = low * f;
+		} else {
+			c->turboState = 1;
+		}
+	} else if (c->turboState == 2) {
+		float t = c->turboB4 + 1.1f;
+		t = t * t;
+		const float s = sinf(t * t * 6.5f + 90.0f * 0.0174533f);  // bSin__Ff
+		const float b0 = c->turboB0, last = c->turboB8;
+		float v = (b0 / peak * 0.015f) * s / c->turboB4 + low;
+		if (v - (low + low) < 0.0f)
+			v = low + low;
+		if (b0 - v < 0.0f)
+			v = b0;
+		bool settled = false;
+		if (last == 0.0f) {
+			c->turboB8 = v;
+		} else {
+			const float cur = c->turboBoost;
+			if ((cur < v && v < last) || (v < cur && last < v)) {
+				if (0.15f <= fabsf(cur - c->turboB8))
+					c->turboB8 = cur;
+				else
+					settled = true;
+			}
+		}
+		c->turboBoost = v;
+		c->turboB4 = c->turboB4 + el;
+		if (settled || 0.5f < c->turboB4) {
+			c->turboState = 0;
+			c->turboB8 = 0.0f;
+		}
+	}
+}
+
+// Engine::ComputeAuxiliaries 0x80075e7c: the speed held between idle and the maximum, a drag
+// race's engine heat, the rev limiter's cut (RevCut per gear), then the turbo's pressure.
+//
+// The heat (+0x8c): from its last update (+0x90; the WorldTimer, s) it climbs HeatDelta[0]
+// (0.35, 0x802b6f18) a second at or over the redline (EngineInfo +4), else falls HeatDelta[2]
+// (0.1); a nitrous burn adds HeatDelta[1] (0). It only climbs while under 1, never goes under 0,
+// and stands still before GO (pCurrentRace's stage under 4) and in first gear after a launch with
+// a shift bonus. 1 s (DAT_8026f804) at 0.95 (DAT_8026f808) or more blows the engine (+0x94).
+static void engine_heat(CarSim* c, float rpm) {
+	if (!c->drag || c->blown)
+		return;
+	const float now = c->clock;
+	if (c->raceState < 4 || (c->gear == 2 && 0.0f < c->shiftBonus))
+		c->heatLast = now;
+	const float last = c->heatLast;
+	c->heatLast = now;
+	float d = c->info.red <= rpm ? 0.35f : -0.1f;
+	if (c->engNitro)
+		d += 0.0f;
+	if (d < 0.0f || c->heat < 1.0f)
+		c->heat += d * (now - last);
+	if (c->heat < 0.0f)
+		c->heat = 0.0f;
+	if (c->heat < 0.95f) {
+		c->heatHigh = 0.0f;
+	} else {
+		if (c->heatHigh == 0.0f)
+			c->heatHigh = now;
+		if (1.0f < now - c->heatHigh)
+			c->blown = 1;
+	}
+}
+
 static void engine_aux(CarSim* c) {
 	c->engW = clampf(c->engW, c->info.idle * RPM_RAD, c->info.max * RPM_RAD);
 	c->ext = 0.0f;
 	const float rpm = c->engW * RAD_RPM;
+	engine_heat(c, rpm);
 	if (c->cut == 0.0f && rpm > c->info.max - 50.0f)
 		c->cut = c->clock + k_revCut[(unsigned)c->gear < 8u ? c->gear : 7];
 	else if (c->cut != 0.0f && c->cut < c->clock)
 		c->cut = 0.0f;
+	engine_turbo(c);
 }
 
 // ---- DriveTrain --------------------------------------------------------------------------------
@@ -925,7 +1038,9 @@ static void dt_new_modifiers(CarSim* c) {  // ChooseNewShiftModifiers 0x80076f34
 }
 
 // DriveTrain::ComputeAuxiliaries 0x800773f8 (transmission modes 0..2; the manual clutch, mode 3,
-// is not yet). The shift-bonus timer and the drag / drift arms do not apply.
+// and its gear grinding (+0x5c) are not yet). After a shift with a bonus (+0x68 over 0) the
+// engaged box's throttle multiplier (Engine +0x80) gets 1 + 2 x bonus, fading to 1 over 0.5 s
+// (DAT_8026f95c); then the bonus is spent.
 static void dt_aux(CarSim* c) {
 	c->diffW = dt_diff(c, false);
 	switch (c->dtState) {
@@ -956,6 +1071,8 @@ static void dt_aux(CarSim* c) {
 			c->dtState = 0;
 		break;
 	case 3:
+		if (0.0f < c->shiftBonus && c->bonusStart == 0.0f)
+			c->bonusStart = c->clock;
 		c->e4 = k_misc[c->misc][1];
 		c->mult = 1.0f;
 		if (c->gear != 1) {
@@ -977,6 +1094,14 @@ static void dt_aux(CarSim* c) {
 				c->e4 = k_misc[c->misc][3];
 		}
 		break;
+	}
+	if (c->dtState == 3 && 0.0f < c->bonusStart) {  // LAB_80077910
+		const float el = c->clock - c->bonusStart;
+		const float f = ((c->shiftBonus + c->shiftBonus) * (0.5f - el)) / 0.5f;
+		if (0.0f < f)
+			c->mult = f + 1.0f;
+		if (0.5f <= el)
+			c->shiftBonus = c->bonusStart = 0.0f;
 	}
 }
 
@@ -1020,18 +1145,62 @@ static float dt_down_rpm(const CarSim* c, int g, bool optimal) {
 	return c->down[g] + (optimal ? -100.0f : c->mod7c);
 }
 
+// PerfectShiftMaxRPMDiff 0x802b6e88: by car class, then gear (0 R, 1 N, 2 first, ...).
+static const float k_perfectShift[4][9] = {
+	{0, 560, 360, 175, 160, 140, 140, 0, 0},
+	{0, 600, 400, 230, 220, 160, 160, 0, 0},
+	{0, 850, 550, 300, 250, 200, 180, 0, 0},
+	{0, 1100, 750, 400, 325, 290, 230, 0, 0},
+};
+
+// DriveTrain::GetPerfectShiftRange 0x8007877c.
+static float dt_perfect_range(const CarSim* c, int g) {
+	const int row = (unsigned)c->carClass < 4u ? c->carClass : 0;
+	return k_perfectShift[row][(unsigned)g < 9u ? g : 8] * c->psMult;
+}
+
+// DriveTrain::CheckPerfectShift 0x800787a4 (drag races only), on an up-shift out of `gear` at
+// `rpm`: against the gear's optimal up-shift (+0x80), within PerfectShiftSplit (0.95, r13-0x776c)
+// of the range under it scores 1 - miss / (range x 0.95), shown as 0.5 under half (DAT_8026f9e4)
+// and 0.85 (DAT_8026f9e8) from it; over it, within the last 5% is perfect (1), past that late
+// (-1, DAT_8026f9ec); under the whole range 0.
+static void dt_check_perfect_shift(CarSim* c, float rpm) {
+	if (!c->drag || c->desired < c->gear)
+		return;
+	c->shiftBonus = 0.0f;
+	const float miss = c->up[c->gear] - rpm;
+	const float range = dt_perfect_range(c, c->gear);
+	if (miss < 0.0f) {
+		c->shiftBonus = fabsf(miss) < range * (1.0f - 0.95f) ? 1.0f : -1.0f;
+		return;
+	}
+	float b = 1.0f - miss / (range * 0.95f);
+	if (b < 0.0f)
+		b = 0.0f;
+	c->shiftBonus = b;
+	if (b <= 0.0f)
+		return;
+	c->shiftBonus = b < 0.5f ? 0.5f : 0.85f;
+}
+
 // DriveTrain::SetDesiredGear 0x80078304: a gear (>= 0) or -1, the automatic box. The sport box
-// (-2) is not yet.
+// (-2) is not yet. An up-shift from neutral or a forward gear gets CheckPerfectShift.
 static int dt_set_desired(CarSim* c, int param) {
+	const float rpmNow = c->engW * RAD_RPM;
 	if (param >= 0) {
-		if (param != c->gear && param != c->desired)
+		if (param != c->gear && param != c->desired) {
 			c->desired = param;
+			if (param > c->gear && c->gear >= 1)
+				dt_check_perfect_shift(c, rpmNow);
+		}
 		return param;
 	}
 	if (param != -1)
 		return param;  // not yet: sport
 	if (c->gear <= 1) {
 		c->desired = 2;
+		if (c->dtState == 3 && c->gear == 1)  // LAB_800784c8
+			dt_check_perfect_shift(c, rpmNow);
 		return -1;
 	}
 	if (c->dtState != 3)
@@ -1058,6 +1227,8 @@ static int dt_set_desired(CarSim* c, int param) {
 		if (ok)
 			c->desired = g + 1;
 	}
+	if (c->gear < c->desired && 0 < c->gear)  // LAB_800784c8 (dtState is 3 here)
+		dt_check_perfect_shift(c, rpm);
 	return -1;
 }
 
@@ -1424,8 +1595,9 @@ void carsim_nitrous_timers(const CarSim* c, int* total, int* left, int* start, i
 
 // Player::RacingJoyHandler 0x80032c40, the nitrous event (0x80033044; PORT: from the held button's
 // edges): pressed with some available starts a burn (StartNitrous); released while burning stops
-// it (NitrousContinuous). Not in drift races (TheRaceParameters +0x68, bIsSmokeshow 0x803c0c64),
-// none of which the port runs. Not yet: its StylePointsAccumulator moment, radial blur and rumble.
+// it (NitrousContinuous). Not in drift or drag races (r13-0x7a58 / r13-0x7a5c): racescene.c's
+// drive_input never sets in->nitrous there. Not yet: its StylePointsAccumulator moment, radial
+// blur and rumble.
 static void nitrous_joy(CarSim* c, const CarSimInput* in) {
 	if (in->nitrous && !c->nosHeld) {
 		if (carsim_nitrous_available(c))
@@ -1439,11 +1611,15 @@ static void nitrous_joy(CarSim* c, const CarSimInput* in) {
 
 // PhysicsMover::Move 0x80080ec8.
 static void move(CarSim* c, float dt) {
-	// SetBoost 0x80082a08 (1: no catch-up), then the calibration.
-	c->engBoost = c->rbBoost = c->aeroBoost = 1.0f;
-	c->aeroDamage = 1.0f;
+	// SetBoost 0x80082a08 (Car +0x400: the AI's catch-up, 1 for the player), then the calibration:
+	// the engine torque (Engine +0xa0; x 0.4 for a land shark, not ported), the governor (+0x1d0),
+	// the aero speed (+8), the drag (+0xc: 1 - the draft, Car +0x464), the tyre grip (each
+	// wheel's +0x17c).
+	const float b = c->catchBoost > 0.0f ? c->catchBoost : 1.0f;
+	c->engBoost = c->rbBoost = c->aeroBoost = b;
+	c->aeroDamage = 1.0f - c->draft;
 	for (int i = 0; i < 4; i++)
-		c->wheel[i].grip1 = 1.0f;
+		c->wheel[i].grip1 = b;
 	calibrate(c);
 	if (c->gear != 1) {  // throttle against the brakes: the lesser under half drops out
 		if (c->drvThr <= c->drvBrake || c->drvThr <= c->drvEBrake) {
@@ -1504,7 +1680,7 @@ static void move(CarSim* c, float dt) {
 		w->damage = 0.0f;
 	}
 	// CalcBurnout 0x8008316c: its burnout arm runs only for Car +0x24 in 1..3, which nothing
-	// sets for a race car here; not yet. The catch-up SetBoost is not yet.
+	// sets for a race car here; not yet.
 	c->aeroThr = c->drvThr;
 	c->aeroWd = (float)c->wheelsDown * 0.25f;
 	if (c->style == 0) {
@@ -1767,6 +1943,8 @@ void carsim_init(CarSim* c, const u8 cpi[0x2b0], const u8* cti) {
 	c->info.yawClampNFS = cpif(cpi, 0x28c);
 	c->info.governor = cpif(cpi, 0x290);
 	c->info.hp = cti ? cpii(cti, 0xd8) != 0 : 0;
+	for (int k = 0; k < 4; k++)  // CarHudInfo (CarTypeInfo +0xc00) +4..+0x10: DragTachometer's dial
+		c->hudAngle[k] = cti ? cpif(cti, 0xc04 + 4 * k) : 0.0f;
 	c->nosTime = cpif(cpi, 0x2a0);    // NitrousInfo (ri_build_cpi: the car's nitrous level)
 	c->nosShots = cpii(cpi, 0x2a4);
 	c->nosTorque = cpif(cpi, 0x2ac);
@@ -1782,12 +1960,15 @@ void carsim_init(CarSim* c, const u8 cpi[0x2b0], const u8* cti) {
 	c->zDamp = 0;
 	c->gravity = 1;
 	c->rbBoost = 1.0f;
+	c->catchBoost = 1.0f;  // Car +0x400
+	c->draft = 0.0f;       // Car +0x464
 
 	for (int i = 0; i < 4; i++) {  // Wheel::__ct 0x80193640, Suspension::__ct 0x801956e0
 		CarSimWheel* w = &c->wheel[i];
 		for (int k = 0; k < 3; k++)
 			w->pos[k] = cpif(cpi, 0x10 + 0x30 * i + 4 * k);
 		w->radius = cpif(cpi, 0x20 + 0x30 * i);
+		w->width = cpif(cpi, 0x24 + 0x30 * i);
 		w->number = cpii(cpi, 0x28 + 0x30 * i);
 		for (int k = 0; k < 5; k++)
 			w->tire[k] = cpif(cpi, 0xd0 + 0x20 * (i / 2) + 4 * k);
@@ -1803,6 +1984,14 @@ void carsim_init(CarSim* c, const u8 cpi[0x2b0], const u8* cti) {
 	}
 
 	c->engBoost = 1.0f;  // Engine::__ct 0x80075b0c
+	// The ctor's +0xa8: the largest of EngineInfo +0x34's nine (CarPhysicsInfo +0x224, the
+	// TurboTorqueCurve), from 0; +0xa4..+0xbc 0.
+	c->turboMax = 0.0f;
+	for (int k = 0; k < 9; k++)
+		if (cpif(cpi, 0x224 + 4 * k) > c->turboMax)
+			c->turboMax = cpif(cpi, 0x224 + 4 * k);
+	c->turboBoost = c->turboB0 = c->turboB4 = c->turboB8 = c->turboLast = 0.0f;
+	c->turboState = 0;
 	c->aeroBoost = c->aeroDamage = 1.0f;
 
 	// DriveTrain::__ct 0x80076a1c.
@@ -1814,6 +2003,11 @@ void carsim_init(CarSim* c, const u8 cpi[0x2b0], const u8* cti) {
 	dt_new_modifiers(c);
 	c->up[1] *= k_misc[c->misc][0];
 	c->e4 = k_misc[c->misc][1];
+	c->psMult = 1.0f;  // PORT: PhysicsMover::__ct sets +0xd8 only in a drag race (carsim_set_drag)
+	c->shiftBonus = c->bonusStart = 0.0f;
+	c->drag = false;
+	c->heat = c->heatLast = c->heatHigh = 0.0f;
+	c->blown = 0;
 
 	// RealDriver::__ct 0x80066010 / PlayerSteering::__ct 0x80065750.
 	c->drvDesired = 1;
@@ -1991,6 +2185,51 @@ void carsim_update(CarSim* c, const CarSimInput* in, CarSimProbe probe, void* us
 	memcpy(c->prevPos, c->pos, sizeof c->prevPos);
 }
 
+void carsim_set_boost(CarSim* c, float boost) {
+	c->catchBoost = boost;
+}
+
+// Car::CalculateDraftFactor(Car*) 0x80024684. gDraftSpeedRange (r13 - 0x5a3c; vDraftSpeedRange
+// 0x802f54c4, set in the Car file's static init 0x8003ae58 from 0x8026b450..): the draft's reach
+// by the other car's speed (+0x3d0), m/s -> m. tDraftFalloff (0x802f54e4: 6 entries over 0..1,
+// fDraftFalloff 0x802b62d4) by the distance over that reach. The other car must be within 60 m
+// and the self car within acos(0.95) of its direction of travel (+0x6c), the reach scaled down
+// to 0 at the cone's edge (DAT_8026a048 0.95, DAT_8026a04c 0.05).
+float carsim_draft_from(const float self[3], const float pos[3], const float vel[3]) {
+	static const float rangeX[4] = {0.0f, 1.0f, 5.0f, 150.0f}, rangeY[4] = {0.0f, 0.0f, 10.0f, 60.0f};
+	static const float falloff[6] = {1.0f, 0.9f, 0.75f, 0.55f, 0.3f, 0.0f};
+	const float sp = len3(vel);
+	if (!(rangeX[1] <= sp))  // DAT_802f54cc
+		return 0.0f;
+	const float d[3] = {pos[0] - self[0], pos[1] - self[1], pos[2] - self[2]};
+	const float dist = len3(d);
+	if (!(1e-5f <= dist && dist <= rangeY[3]))  // DAT_8026a044, DAT_802f54e0
+		return 0.0f;
+	const float n[3] = {vel[0] / sp, vel[1] / sp, vel[2] / sp};
+	const float cone = (dot3(d, n) / dist - 0.95f) / 0.05f;
+	if (cone < 0.0f)
+		return 0.0f;
+	float reach = rangeY[3];  // Graph::GetValue: linear, clamped to the ends
+	for (int k = 1; k < 4; k++)
+		if (sp <= rangeX[k]) {
+			const float u = (sp - rangeX[k - 1]) / (rangeX[k] - rangeX[k - 1]);
+			reach = rangeY[k - 1] + (rangeY[k] - rangeY[k - 1]) * u;
+			break;
+		}
+	reach *= cone;
+	if (reach < 1e-5f)
+		return 0.0f;
+	float r = dist / reach;
+	r = r < 0.0f ? 0.0f : r > 1.0f ? 1.0f : r;
+	const float x = r * 5.0f;  // Table::GetValue: 6 entries over 0..1
+	const int i = x >= 5.0f ? 4 : (int)x;
+	return falloff[i] + (falloff[i + 1] - falloff[i]) * (x - (float)i);
+}
+
+void carsim_set_draft(CarSim* c, float draft) {
+	c->draft = draft;
+}
+
 void carsim_set_driving_style(CarSim* c, int style) {
 	c->style = style ? 1 : 0;
 }
@@ -2072,13 +2311,50 @@ float carsim_rpm(const CarSim* c) {
 	return c->displayRpm;
 }
 
+float carsim_turbo_boost(const CarSim* c, bool* has) {
+	if (has)
+		*has = 0.0f < c->turboMax;
+	return c->turboBoost;
+}
+
 int carsim_gear(const CarSim* c) {
 	return c->gear;
 }
 
-float carsim_shift_bonus(const CarSim* c) {
-	(void)c;
-	return 0.0f;  // Car::GetShiftBonus 0x80029bf4: drag races only
+float carsim_shift_bonus(const CarSim* c) {  // Car::GetShiftBonus 0x80029bf4 (DriveTrain +0x68)
+	return c->shiftBonus;
+}
+
+// PerfectShiftRangeMultipliers 0x80270510 by the race's difficulty (cRaceOptions +0x14).
+void carsim_set_drag(CarSim* c, bool drag, int difficulty) {
+	static const float k_mult[3] = {3.0f, 1.5f, 1.0f};
+	c->drag = drag;
+	if (drag)
+		c->psMult = k_mult[(unsigned)difficulty < 3u ? difficulty : 0];
+}
+
+float carsim_engine_heat(const CarSim* c) {
+	return c->heat;
+}
+
+bool carsim_engine_blown(const CarSim* c) {
+	return c->blown != 0;
+}
+
+void carsim_total(CarSim* c) {
+	c->heat = 1.5f;
+}
+
+float carsim_optimal_shift_up(const CarSim* c, int gear) {
+	return (unsigned)gear < 10u ? c->up[gear] : 0.0f;
+}
+
+float carsim_perfect_shift_range(const CarSim* c, int gear) {
+	return dt_perfect_range(c, gear);
+}
+
+bool carsim_is_shifting(const CarSim* c) {
+	return c->shifting != 0;
 }
 
 float carsim_wheel_spin(const CarSim* c, int i) {
@@ -2096,6 +2372,10 @@ float carsim_wheel_steer(const CarSim* c, int i) {
 	return (unsigned)i < 2u ? c->susp[i].steer : 0.0f;
 }
 
+u16 carsim_steer_angle(const CarSim* c) {
+	return c->steerU16;
+}
+
 bool carsim_reset_requested(const CarSim* c) {
 	return c->resetRequest;
 }
@@ -2110,6 +2390,21 @@ float carsim_wheel_slip(const CarSim* c, int i) {
 
 float carsim_wheel_slip_lat(const CarSim* c, int i) {
 	return c->wheel[i].sndSlip[1];
+}
+
+void carsim_wheel_skid_in(const CarSim* c, int i, CarSimSkidIn* out) {
+	const CarSimWheel* w = &c->wheel[i & 3];
+	out->sliding = w->sliding;
+	out->onGround = w->onGround;
+	out->Fz = w->Fz;
+	out->gripUse = w->gripUse;
+	for (int k = 0; k < 3; k++) {
+		out->cvel[k] = w->cvel[k];
+		out->axle[k] = w->wrow[1][k];
+		out->gpt[k] = w->gpt[k];
+	}
+	out->terrain = w->terrain;
+	out->width = w->width;
 }
 
 float carsim_yaw(const CarSim* c) {

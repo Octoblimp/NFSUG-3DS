@@ -42,6 +42,7 @@
 // CrossTrafficEmitter records (loaded; traffic.c reads the emitters), the route editor stubs
 // 0x80040898..0x800408b8.
 #include "trackroute.h"
+#include "trafficinter.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -156,6 +157,9 @@ static bool load_chunk(uint32_t id, uint8_t* d, uint32_t sz) {
 		s_trm.numSignposts = (int)(sz >> 5);
 		return true;
 	case CHUNK_INTERSECTIONS:
+		// NFSUG-3DS: read in place (trafficinter.c), so a misaligned array is left out.
+		if (((uintptr_t)d & 3) != 0)
+			return true;
 		s_trm.intersections = d;
 		s_trm.numIntersections = (int)(sz / INTERSECTION_SIZE);
 		return true;
@@ -195,6 +199,7 @@ bool tr_load(uint8_t* trackb, uint32_t len) {
 		return false;
 	}
 	s_loaded = true;
+	tint_reset_all();
 	return true;
 }
 

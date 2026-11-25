@@ -14,7 +14,8 @@
 // PORT: the driving buttons (retail's are the profile's JoyE mapping): circle pad or D-pad left /
 // right steer, A throttle, B brake (reverse from a standstill), Y e-brake, R / L shift up / down
 // (manual box: the profile's transmission, UserProfile +0xb8), X look back, D-pad down reset
-// (RacingJoyHandler's event 0x99), ZR nitrous (event 0xab, held). The POV is Player +0x24 =
+// (RacingJoyHandler's event 0x99), ZR or D-pad up nitrous (event 0xab, held; D-pad up for the
+// original 3DS, which has no ZR). The POV is Player +0x24 =
 // cPlayerSettings +4, the Options' Favorite Drive Camera (SetOptionsMenuSettings 0x800c2964:
 // UserProfile +0x98[+0xa8]); the driving style Player +0x22 = cPlayerSettings +2 (Stability
 // Control), which Player::InitForRace 0x80031c0c puts in the car (CarState +0x3bc).
@@ -43,8 +44,8 @@
 // car then blinks for 2 s (hidden on odd frames, never damped).
 // Every car collides with the track and the other cars (collworld.c, one CollWorld). A reset car
 // (the player's or an AI's) blinks for 2 s.
-// Not yet: the wheels' steer and suspension travel in the model (only their
-// roll), nitrous, the sky, the track's lights (elSetupLights' light packs: the car is lit by the
+// The wheels steer and ride their suspension in the model (CalculateWheelMatrices).
+// Not yet: nitrous, the sky, the track's lights (elSetupLights' light packs: the car is lit by the
 // front end's rig), the car's flares and reflection in the race, the head start
 // CalculateRacerPositions gives when TheRaceParameters +0x58 (or r13 - 0x7a54) is set (+0xd8
 // metres along the track path). The player's slot is its start position's (InitCars); the grid z
@@ -59,6 +60,9 @@
 
 #include "carparts.h"
 #include "carrender.h"
+#include "carshadow.h"
+#include "skids.h"
+#include "flares.h"
 #include "carsim.h"
 #include "collision.h"
 #include "collworld.h"
@@ -78,6 +82,8 @@
 #include "trackworld.h"
 #include "ugengine.h"
 #include "traffic.h"
+#include "trafficinter.h"
+#include "drift.h"
 #include "testinput.h" // last: routes the hid calls through the test hook
 
 #define CAM_ASPECT (400.0f / 240.0f)
@@ -88,6 +94,16 @@
 static bool s_ready;
 // TheOnlyEnvMap (eInitEnvMap) for the race: the cars' reflection (ps_Model mode 7, carenv.v.pica).
 static EnvMap* s_env;
+// NFSUG-3DS (#56): the wet road's reflection picture (docs/retail_wet_road.md): eView 4's render
+// target 6, drawn each frame from the player's camera and captured (cCaptureBuffer 0x802e6160).
+// PORT: drawn straight into a projection-mode texture. Its x is the tilted clip x (the top
+// screen's 240), its y the 400; s = 0.5 x + 0.5 w, t = 0.5 y + 0.5 w (wetroad.v.pica).
+#define WET_W 128
+#define WET_H 256
+static C3D_Tex s_wetTex;
+static C3D_RenderTarget* s_wetTarget;
+static bool s_wetTexOk;
+static const float s_wetST[4] = { 0.5f, 0.5f, 0.5f, 0.5f };
 // The cars, in the race's input order (AddRacingCars 0x800361bc: the player, then the AI in
 // InitCars' order, start position 1..4).
 static CarRender* s_car[RACE_MAX_CARS];
@@ -111,6 +127,7 @@ static float s_dbgFinishSecs;  // PORT test hook (racescene_debug_finish_after)
 // they read off the world (AiWorld: WorldTimer, the GO, TheDifficultyInfo).
 static AiWorld s_aiWorld;
 static AiCar s_ai[RACE_MAX_CARS];
+static float s_playerBrake;  // the player's brake this frame (RealDriver +0x1c0), for the brake lights
 static AiAvoidable s_playerAv;  // the player's car as the AI sees it (Avoidable, Car::Car)
 static bool s_aiOn[RACE_MAX_CARS], s_aiDone[RACE_MAX_CARS];
 static int s_oppSkill[RACE_MAX_CARS], s_oppClass[RACE_MAX_CARS];
@@ -125,7 +142,23 @@ static TrackPathCoord s_tpc[RACE_MAX_CARS];
 static TrackRouteLocation s_route;
 static bool s_routeOn;
 static int s_carClass;
+static float s_topSpeed;    // RideInfo::GetTheoreticalTopSpeed (DriftManager's bonus zones)
+static float s_lastStepDt;  // the last race step's seconds (UpdateDriftScore's pass at the finish)
+static float drift_finish_cb(void* ctx);
+static void drift_lap_pos_cb(void* ctx, int lap, int pos) {
+	(void)ctx;
+	drift_set_lap_pos(lap, pos);
+}
 static bool s_drag;
+// The catch-up rubber band's player side (aidriver.c decide_boost_factor): the options, and
+// Player::UpdateGameState 0x80031370's speed ratio (Player +0xa8 Average(10), +0xac the 1 s timer).
+static bool s_catchUpOpt;  // TheRaceParameters +0x128
+static int s_trafficOpt;   // +0x10
+static AiAverage s_speedRatio;
+static int s_speedRatioTimer;
+static int s_dragLaneState = 2;  // DragController +0x4e4 (drag_steer)
+static int s_dragLane = -1;
+static int s_dragLanesLeft, s_dragLanesRight;  // PORT: lanes beside the drag lane (drag_steer; the test hook's dodge)
 static int s_numCars;
 
 // The player's car (driver 0): its physics, the chase camera and the collision body whose box
@@ -244,6 +277,15 @@ static bool ground_probe(void* user, const float p[3], CarSimGround* out) {
 }
 
 // What DriveCameraMover reads from the Car, from the sim.
+// CarState::CalculateWheelMatrices 0x8006c334's steer and suspension travel for a simulated
+// car's model (PhysicsMover::UpdateCar 0x800824d0 sets CarState +0x372 and +0x2fc).
+static void wheels_from_sim(CarRender* cr, const CarSim* c) {
+	float lift[4];
+	for (int k = 0; k < 4; k++)
+		lift[k] = carsim_wheel_compression(c, k);
+	carrender_set_wheels(cr, carsim_steer_angle(c), lift);
+}
+
 static void fill_drivecam_car(void) {
 	carsim_target(&s_sim, s_dcar.target);
 	carsim_position(&s_sim, s_dcar.pos);
@@ -287,9 +329,29 @@ static void player_car_init(const QrRaceEvent* ev, const CarBuild* car) {
 	static u8 cpi[0x2b0];
 	s8 cls = 0;
 	ri_build_cpi(ev->carTypeInfo, ev->carConfig + 0x2e0, cpi, &cls);
+	if (s_dbgAutoDrive) {
+		// PORT test hook (DebugAutoDrive): a stock car gets a turbo gauge's curve (CarPhysicsInfo
+		// +0x224, the gauge only: the torque table already holds it) and a 2 s, 2-shot nitrous
+		// (+0x2a0 / +0x2a4 / +0x2ac), so the HUD's turbo and nitrous show in the tests.
+		float f;
+		memcpy(&f, cpi + 0x224 + 4 * 6, 4);
+		if (!(f > 0.0f)) {
+			f = 0.1f;
+			memcpy(cpi + 0x224 + 4 * 6, &f, 4);
+		}
+		memcpy(&f, cpi + 0x2a0, 4);
+		if (!(f > 0.0f)) {
+			const float t = 2.0f, q = 0.5f;
+			const int n = 2;
+			memcpy(cpi + 0x2a0, &t, 4);
+			memcpy(cpi + 0x2a4, &n, 4);
+			memcpy(cpi + 0x2ac, &q, 4);
+		}
+	}
 	carsim_init(&s_sim, cpi, ev->carTypeInfo);
 	carsim_set_car_class(&s_sim, cls);
 	s_carClass = cls;
+	s_topSpeed = ri_theoretical_top_speed(ev->carTypeInfo, ev->carConfig + 0x2e0);
 	topo_coord_init(&s_probeCoord);
 	topo_coord_init(&s_groundCoord);
 	const u16 ang = batan(s_carRot[0][0][0], s_carRot[0][0][1]);
@@ -297,7 +359,9 @@ static void player_car_init(const QrRaceEvent* ev, const CarBuild* car) {
 	carsim_place(&s_sim, at, ang);
 	carsim_set_race_state(&s_sim, RACE_STAGE_NONE);
 	carsim_set_hold(&s_sim, true);
-	s_manual = ev->transmission == 1;
+	// SetupDragRace 0x800c3d20 stores 1 in the player's DriverInfo +0x37 (0x802f577f), which the
+	// DragDriver ctor 0x80065170 hands SetManualTransmission: a drag race is always manual.
+	s_manual = ev->transmission == 1 || ev->raceType == QR_DRAG;
 	carsim_set_driving_style(&s_sim, ev->drivingStyle);  // Player::InitForRace: Car +0x3fc = Player +0x22
 	s_nosStopped = false;
 	s_direction = ev->direction;
@@ -443,6 +507,12 @@ static void opponents_ai_init(void) {
 	s_aiWorld.racing = true;
 	s_aiWorld.drag = s_drag;
 	s_aiWorld.laps = s_race.params.laps;  // TheRaceParameters +0x30
+	s_aiWorld.catchUp = s_catchUpOpt;
+	s_aiWorld.pointToPoint = s_race.params.pointToPoint != 0;
+	s_aiWorld.traffic = s_trafficOpt;
+	s_aiWorld.numPlayers = s_race.params.numPlayers;
+	s_aiWorld.trackLength = tp_manager()->length;
+	s_aiWorld.playerWeight = 1.0f;  // RaceParameters::InitWithDefaults 0x80033128
 	s_aiWorld.startPercent = s_race.startBoundary >= 0 ? s_race.boundary[(int)s_race.startBoundary] : 0.0f;
 	// The AvoidableList in the cars' order: the player's car first (its collision body's box), then
 	// each AI car's (ai_init registers it).
@@ -519,11 +589,12 @@ static void opponents_log(void) {
 		const AiCar* a = &s_ai[i];
 		const CarSim* c = &s_oppSim[i];
 		rlog("AI car %d: %.1f %.1f %.1f, %.1f mph, gear %d, wheels %d, route %d point %d, action %d, lat %.2f, "
-		     "thr %.2f brk %.2f, track %.1f m, contacts resolved %d",
+		     "thr %.2f brk %.2f, track %.1f m, contacts resolved %d, boost %.3f (car %.3f, dist %.3f pos %.3f speed %.3f, rank %d vs %d, ratio %.2f)",
 		     i, (double)c->pos[0], (double)c->pos[1], (double)c->pos[2], (double)(c->speed * 2.23694f),
 		     carsim_gear(c), c->wheelsDown, a->loc.route ? a->loc.route->number : -1, ai_route_point(a),
 		     a->action.type, (double)ai_lateral_error(a), (double)a->pd.throttle, (double)a->pd.brake,
-		     (double)a->coord.dist, s_oppCollOn[i] ? s_big->coll.car[i].total.resolutions : -1);
+		     (double)a->coord.dist, s_oppCollOn[i] ? s_big->coll.car[i].total.resolutions : -1, (double)a->boost,
+		     (double)a->carBoost, (double)a->boostDist, (double)a->boostPos, (double)a->boostSpeed, a->rank, s_aiWorld.playerRank, (double)s_aiWorld.playerSpeedRatio);
 	}
 }
 
@@ -582,6 +653,7 @@ static void traffic_fill_players(void) {
 		}
 		p->wrongWay = s_wrongWay;  // Player +0x48c
 		p->index = 0;              // Player +0x10
+		p->line = s_drag ? s_dragLane : -1;  // the DragController's lane (vtable +0x44), 11..16
 		t->numPlayers = 1;
 	}
 	t->numOthers = 0;
@@ -670,7 +742,7 @@ static void traffic_load(const QrRaceEvent* ev) {
 	s_aiWorld.numTraffic = t->numCars;
 	s_trafficGoSeen = s_race.trafficGo;
 	rlog("traffic: %d car(s), density %d, %s, %d CrossTrafficEmitters -- PlaceNewCar placed %d (%d ambient), "
-		"%d wait for the teleporter", t->numCars, ev->traffic, s_drag ? "drag race (its track: not yet)" : "race track",
+		"%d wait for the teleporter", t->numCars, ev->traffic, s_drag ? "drag track" : "race track",
 		tr_manager()->numEmitters, t->placedAtLoad, t->ambientPlaced, t->notPlacedAtLoad);
 }
 
@@ -810,6 +882,37 @@ static void traffic_log(void) {
 			(double)(s_big->tsim[i].speed * 2.23694f));
 	}
 	rlog("traffic: cars%s", line);
+	// MaybeHonkAndOrBlinkHeadlights' bursts at the player, and the cars honking / flashing now.
+	{
+		int bursts = 0, horn = 0, lights = 0;
+		for (int i = 0; i < s_numTraffic; i++) {
+			const AiCar* ai = &s_big->tcar[i].ai;
+			bursts += ai->hbCount;
+			horn += ai->hornOn;
+			lights += ai->brightLights;
+		}
+		rlog("traffic: %d honk / flash burst(s) at the player; now %d horn(s), %d flashing", bursts, horn, lights);
+	}
+	// The traffic intersections: each one's baton and incoming cars; the cars obeying one.
+	if (tint_count() > 0) {
+		int obey = 0, stopped = 0;
+		for (int i = 0; i < s_numTraffic; i++) {
+			const AiAction* x = &s_big->tcar[i].ai.action;
+			if (s_big->tcar[i].ai.haveAction && x->type == AI_ACTION_OBEY_INTERSECTIONS) {
+				obey++;
+				stopped += x->oiStopped;
+			}
+		}
+		n = 0;
+		for (int k = 0; k < tint_count() && n < (int)sizeof(line) - 24; k++) {
+			const TrafficIntersection* ti = tint_get(k);
+			int inc = 0;
+			for (int c = 0; c < TI_MAX_CARS; c++)
+				inc += ti->in[c].on != 0;
+			n += snprintf(line + n, sizeof(line) - (size_t)n, " %d:b%d/%d", k, (int)ti->baton, inc);
+		}
+		rlog("traffic: %d intersection(s), %d car(s) obeying one (%d stopped):%s", tint_count(), obey, stopped, line);
+	}
 }
 
 static void traffic_draw(const C3D_Mtx* vp, float H, const float eye[3], const float fwd[3],
@@ -843,6 +946,59 @@ static void traffic_free(void) {
 // The opponents' half of Car::Move before the move: the AI's Think and PsychoDriver::Drive set
 // the controls (ai_step). cars_step then moves them (the PhysicsMover without RealDriver::Drive)
 // and opponents_post reads off what the race and the renderer need. False: no step this frame.
+// Player::UpdateGameState 0x80031370..0x800314e4: every second the player's speed over its route
+// point's line speed for its car class (GetSpeedRatio 0x80031bd4 reads the mean).
+static void player_speed_ratio_update(float dt) {
+	s_speedRatioTimer -= (int)(dt * 4000.0f);
+	if (s_speedRatioTimer >= 0)
+		return;
+	const TrackRoute* route = s_routeOn ? tr_location_route(&s_route) : NULL;  // Car::GetRoute(true)
+	if (route && s_simOn) {
+		const TrackRoutePoint* pt = tr_location_point(&s_route);  // GetRoutePoint(true)
+		const int cls = s_carClass;
+		float v = 1.0f;  // DAT_8026ac10
+		if (pt && (route->lineInfo[cls].unk30[0] || route->lineInfo[cls].unk30[1])) {
+			const float line = (float)pt->lineSpeed[cls];  // +0x6a + class
+			if (line > 0.0f)
+				v = s_sim.speed / line;  // Car +0x3d0
+			else
+				v = s_sim.speed < 0.01f ? 0.0f : 1.0f;  // DAT_8026ac18
+		}
+		ai_average_record(&s_speedRatio, v);
+	}
+	s_speedRatioTimer = 4000;  // 0xfa0
+}
+
+// The Avoidable of CollWorld car slot `slot` (0 the player, 1.. the AI racers, RACE_MAX_CARS + i
+// traffic car i), NULL for none.
+static const AiAvoidable* slot_avoidable(int slot) {
+	if (slot == 0)
+		return s_simOn ? &s_playerAv : NULL;
+	if (slot > 0 && slot < RACE_MAX_CARS)
+		return s_oppCollOn[slot] ? &s_ai[slot].self : NULL;
+	const int t = slot - RACE_MAX_CARS;
+	if (t >= 0 && t < TRAFFIC_MAX)
+		return s_tCollOn[t] ? &s_big->tcar[t].ai.self : NULL;
+	return NULL;
+}
+
+// The car's Collisions with other cars from the last step (IJustGotHit's
+// GetMostImportantNearbyCollidingAvoidable).
+static void opponent_hits(AiCar* a, int slot) {
+	int other[AI_MAX_HITS];
+	float j[AI_MAX_HITS];
+	const int n = s_oppCollOn[slot] ? coll_world_car_hits(&s_big->coll, slot, other, j, AI_MAX_HITS) : 0;
+	a->numHits = 0;
+	for (int k = 0; k < n; k++) {
+		const AiAvoidable* av = slot_avoidable(other[k]);
+		if (!av)
+			continue;
+		a->hitAv[a->numHits] = av;
+		a->hitImpulse[a->numHits] = j[k];
+		a->numHits++;
+	}
+}
+
 static bool opponents_pre(float dt) {
 	// PORT: the frame time comes from osGetTime's milliseconds, so two frames can land in the same
 	// one; retail's World timer never steps 0. A 0 step would put 0 / 0 into the PsychoDriver's
@@ -853,8 +1009,8 @@ static bool opponents_pre(float dt) {
 	ai_world_tick(&s_aiWorld, dt);
 	s_aiFrame++;
 	static int s_aiLogFrame;
-	if (s_aiWorld.canStart && (++s_aiLogFrame == 30 || s_aiLogFrame == 90 || s_aiLogFrame == 180))
-		opponents_log();  // PORT: 0.5, 1.5 and 3 s after the GO
+	if (s_aiWorld.canStart && (++s_aiLogFrame == 30 || s_aiLogFrame == 90 || s_aiLogFrame == 180 || s_aiLogFrame % 900 == 0))
+		opponents_log();  // PORT: 0.5, 1.5 and 3 s after the GO, then every 15 s
 	if (!s_aiWorld.canStart && stage >= RACE_STAGE_RACING) {
 		s_aiLogFrame = 0;
 		// Race::CanAICarsStartDriving 0x80037524: the GO.
@@ -864,6 +1020,19 @@ static bool opponents_pre(float dt) {
 			if (s_aiOn[i])
 				ai_set_start_line(&s_ai[i], false);
 	}
+	if (stage >= RACE_STAGE_RACING)
+		player_speed_ratio_update(dt);
+	s_aiWorld.raceTime = (uint32_t)s_race.raceTime;  // Race +0x14
+	s_aiWorld.secsToGo = race_seconds_until_go(&s_race);
+	s_aiWorld.havePlayer = false;
+	for (int k = 0; k < s_race.numCars; k++)
+		if (s_race.cars[k].car == 0) {
+			s_aiWorld.havePlayer = true;
+			s_aiWorld.playerProgress = s_race.cars[k].progress;
+			s_aiWorld.playerRank = s_race.cars[k].rank;
+		}
+	s_aiWorld.playerSpeed = s_simOn ? s_sim.speed : 0.0f;
+	s_aiWorld.playerSpeedRatio = s_speedRatio.avg;
 	ai_avoidables_update(&s_aiWorld);  // World::DoTimestep's AvoidableUpdate, before the cars move
 	traffic_pre(dt);                   // TrafficTeleporter::DoTimestep
 	for (int i = 1; i < s_numCars && i < RACE_MAX_CARS; i++) {
@@ -886,16 +1055,21 @@ static bool opponents_pre(float dt) {
 						rlog("AI car %d finished -- EndOfRace", i);
 					}
 			for (int k = 0; k < s_race.numCars; k++)
-				if (s_race.cars[k].car == i)
+				if (s_race.cars[k].car == i) {
 					a->lapsDone = s_race.cars[k].lapsDone;  // Car +0x1c +9
+					a->progress = s_race.cars[k].progress;  // +0x14
+					a->rank = s_race.cars[k].rank;          // +0x0a
+				}
 			// The Collisions of the car's body from the last step (ShortTermCanUseNitrousRightNow).
 			a->wallContact = s_oppCollOn[i] && coll_world_car_touches_wall(&s_big->coll, i);
+			opponent_hits(a, i);
 			int nosTotal, nosLeft, nosStart, nosNow;
 			carsim_nitrous_timers(c, &nosTotal, &nosLeft, &nosStart, &nosNow);
 			const bool nosWas = nosStart != 0 && nosStart != 0x7fffffff;
 			ai_nan_check(i, "before the AI step");
 			ai_step(a, dt);
 			ai_nan_check(i, "after ai_step");
+			carsim_set_boost(c, a->carBoost);  // Car +0x400 (PhysicsMover::SetBoost at the move)
 			carsim_nitrous_timers(c, &nosTotal, &nosLeft, &nosStart, &nosNow);
 			const bool nosIs = nosStart != 0 && nosStart != 0x7fffffff;
 			if (nosIs != nosWas)  // PORT: the AI's burns, for the log
@@ -914,6 +1088,25 @@ static bool opponents_pre(float dt) {
 	}
 	traffic_think_all(dt);  // the traffic cars' Think + Drive, after the racers'
 	return true;
+}
+
+// A drag race's Race::Update 0x80036c58 reads Car +0x85c (totalled: CheckForWildCollision, the
+// CollWorld's flag, which also heats the engine to 1.5) and Car::IsEngineBlown for car `i`.
+static void drag_flags(int i, CarSim* c) {
+	if (!s_drag)
+		return;
+	if (s_big->coll.totalled[i]) {
+		s_big->coll.totalled[i] = false;
+		if (!s_in[i].dragOut) {
+			s_in[i].dragOut = true;
+			carsim_total(c);
+			rlog("drag: car %d totalled (CheckForWildCollision)", i);
+		}
+	}
+	const bool blown = carsim_engine_blown(c);
+	if (blown && !s_in[i].engineBlown)
+		rlog("drag: car %d's engine blew (heat %.2f)", i, (double)carsim_engine_heat(c));
+	s_in[i].engineBlown = blown;
 }
 
 // The opponents' half of Car::Move after the move: an AI car's reset request, then what the race
@@ -937,8 +1130,15 @@ static void opponents_post(void) {
 		if (hit)
 			s_ground[i] = gz;
 		const float odo = carsim_odometer(c);
-		if (s_car[i])
+		if (s_car[i]) {
 			carrender_roll(s_car[i], odo - s_oppOdo[i]);
+			wheels_from_sim(s_car[i], c);
+		}
+		for (int w = 0; w < 4; w++) {  // Wheel::MaybeMakeSkids, each wheel after the step
+			CarSimSkidIn si;
+			carsim_wheel_skid_in(c, w, &si);
+			skids_wheel(i, w, &si, &s_big->oppGround[i], p);
+		}
 		s_oppOdo[i] = odo;
 		memcpy(s_in[i].pos, p, sizeof(p));
 		s_in[i].speed = carsim_forward_speed(c);
@@ -947,6 +1147,7 @@ static void opponents_post(void) {
 		s_in[i].gear = carsim_gear(c);
 		s_in[i].wheelsOnGround = carsim_wheels_on_ground(c);
 		s_in[i].shiftBonus = carsim_shift_bonus(c);
+		drag_flags(i, c);
 	}
 }
 
@@ -962,6 +1163,11 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		return false;
 	}
 	s_trackInfo = ev->trackInfo;
+	// CarRenderInfo's SHADOWRAMP and SunTrackLoader's sun, for the hull shadow.
+	carshadow_load(gameDir);
+	carshadow_set_track(ev->trackInfo);
+	skids_load();  // InitSkids (World's ctor): SKID_* from the same pack
+	flares_use_textures(carshadow_pack());  // GLOBALB's light flare textures, for the cars' flares
 	char stream[0x2a];
 	memcpy(stream, ev->trackInfo + 0x40, 0x29);
 	stream[0x29] = 0;
@@ -978,9 +1184,20 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	// eInitEnvMap: the env views (10..15) around the player's car. StuffSky draws the
 	// SkydomeEnvmapModel (0x72923c81) in them; the PC data has no such solid (no file in Tracks/,
 	// Global/ or FrontEnd/ holds the hash), so PORT: the env faces draw the race's sky dome, and
-	// no scenery (its reflection-view models, SceneryInfo NameHash[4], are not packed).
+	// no scenery (its reflection-view models, SceneryInfo NameHash[4], go to the wet road's picture).
 	if (skyrender_load(gameDir, stream, ev->track) && !s_env)
 		s_env = envmap_create(env_log);
+	// #56: the wet road's picture (VRAM: 64 KB colour + 128 KB depth).
+	if (!s_wetTarget) {
+		s_wetTexOk = C3D_TexInitWithParams(&s_wetTex, NULL,
+			(C3D_TexInitParams){ WET_W, WET_H, 0, GPU_RGB565, GPU_TEX_PROJECTION, true });
+		if (s_wetTexOk) {
+			C3D_TexSetFilter(&s_wetTex, GPU_LINEAR, GPU_LINEAR);
+			C3D_TexSetWrap(&s_wetTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+			s_wetTarget = C3D_RenderTargetCreateFromTex(&s_wetTex, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH24_STENCIL8);
+		}
+		rlog("wet road: %s (%dx%d)", s_wetTarget ? "on" : "no VRAM -- dry roads", WET_W, WET_H);
+	}
 
 	// InitCars 0x80021128: CalculateRacerPositions(4, ...), then each start position p (DriverInfo
 	// +3, 1..4) gets RacerStartLocation p - 1: the player's car (control mode 1), the opponents'
@@ -1006,6 +1223,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		const float rot[3][3] = { { c, sn, 0.0f }, { -sn, c, 0.0f }, { 0.0f, 0.0f, 1.0f } };
 		memcpy(s_carRot[i], rot, sizeof(rot));
 		s_car[i] = cars && cars[k] ? carrender_create(cars[k], car_log) : NULL;
+		carrender_drop_fe_shadow(s_car[i]);  // in game: carshadow.c's hull shadow instead
 		if (!s_car[i])
 			rlog("no car for driver %d (carbuild.c built none; its lines above say why)", k);
 		s_ground[i] = pos[2];
@@ -1046,6 +1264,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	memset(&rp, 0, sizeof(rp));
 	rp.direction = ev->direction;
 	rp.goal = ev->field18;
+	rp.goalTime = ev->goalTime;
 	rp.pointToPoint = ev->pointToPoint;
 	rp.laps = ev->laps;
 	rp.numPlayers = ev->numPlayers;
@@ -1073,10 +1292,29 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		s_in[i].trackDist = s_tpc[i].dist;
 	}
 	race_start(&s_race, s_in, s_numCars, RACE_STAGE_NONE);  // InitForRace: Race::Init(0)
-	style_start();  // the Player's StylePointsAccumulator and MiscStyleManager
+	style_start(rp.drift, rp.drag);  // the Player's StylePointsAccumulator and MiscStyleManager
+	if (rp.drift) {  // Player::InitForRace 0x80031ca0: DriftManager::Initialize
+		drift_init(s_carClass, s_topSpeed);
+		s_race.driftFinish = drift_finish_cb;
+		s_race.driftLapPos = drift_lap_pos_cb;
+		rlog("DriftManager: class %d, top speed %.1f m/s", s_carClass, (double)s_topSpeed);
+	}
 	// The player's controller (RealController ctor 0x801af120 over TrackedController 0x801aec54):
 	// FindWhereIAm(true) from the grid.
 	s_drag = rp.drag;
+	s_catchUpOpt = ev->catchUp != 0;
+	s_trafficOpt = ev->traffic;
+	ai_average_init(&s_speedRatio, 10);
+	s_speedRatioTimer = 0;
+	// Every racer's Engine / DriveTrain reads the drag flag (heat, the nitrous kick, the perfect
+	// shift), and the CollWorld's CheckForWildCollision totals cars in one.
+	carsim_set_drag(&s_sim, s_drag, ev->aiSkill);
+	for (int i = 1; i < s_numCars && i < RACE_MAX_CARS; i++)
+		carsim_set_drag(&s_oppSim[i], s_drag, ev->aiSkill);
+	s_big->coll.drag = s_drag;
+	s_dragLaneState = 2;  // DragController::__ct: +0x4e4 = 2
+	s_dragLane = -1;
+	memset(s_big->coll.totalled, 0, sizeof s_big->coll.totalled);
 	s_routeOn = false;
 	if (s_simOn && tr_ready()) {
 		tr_set_race_parameters(s_direction, s_drag);
@@ -1100,6 +1338,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 // One world step of the race (World::DoTimestep's part): the cars' track positions, the
 // coordinator's state, Race::Update, then AdvanceWorldTime.
 static void race_step(float dt) {
+	s_lastStepDt = dt;
 	race_clock_prepare(&s_clock, dt);
 	for (int i = 0; i < s_numCars && i < RACE_MAX_CARS; i++) {
 		// The opponents stand on their grid slots until the AI drives them (not yet).
@@ -1120,6 +1359,8 @@ static void race_step(float dt) {
 			s_rcState = s_rcNext;
 		}
 	}
+	if (s_race.params.drift)
+		s_in[0].driftScore = drift_player_score();  // UpdateDriftScore reads the DRIFT total
 	race_update(&s_race);
 	if (s_dbgFinishSecs > 0.0f && s_rcState == RC_RACE_IN_PROGRESS && s_race.stage == RACE_STAGE_RACING &&
 	    race_ticks_to_seconds(s_clock.timer - s_race.goTime) >= s_dbgFinishSecs) {
@@ -1132,7 +1373,15 @@ static void race_step(float dt) {
 		// (race_finish), FEDatabase NotifyTheRaceIsOver 0x800b87ec's cFinishedRaceStats::Construct
 		// (its high scores / odometer commits: not yet), then the post-race state through loading.
 		race_finish(&s_race);
-		racestats_construct(&s_stats, &s_race);
+		RaceStatsDrift dr;  // Player +0xa3c and the accumulator's DRIFT bests
+		for (int l = 1; l <= 10; l++)
+			dr.lapPos[l - 1] = drift_lap_pos(l);
+		dr.bestPoints = style_moment_best_points(STYLE_DRIFT);
+		dr.bestDur = style_moment_best_dur(STYLE_DRIFT);
+		racestats_construct(&s_stats, &s_race, s_race.params.drift ? &dr : NULL);
+		if (s_race.params.drift)  // CalculateUnofficialResultsRace's AddFakeDrifter(100..102)
+			for (int id = 100; id < 103; id++)
+				racestats_add_fake_drifter(&s_stats, id, drift_leaderboard_pos(id));
 		const RacingCar* rc = race_car(&s_race, 0);
 		rlog("RaceCoordinator: the race has finished -- P%d, %.2f s; %d drivers in the results",
 			rc ? rc->finishRank : 0, rc ? race_ticks_to_seconds(rc->raceTime) : 0.0f, s_stats.count);
@@ -1191,6 +1440,9 @@ bool racescene_loading(void) {
 
 void racescene_free(void) {
 	ugengine_stop();
+	flares_free();  // before carshadow_free: it borrows carshadow's pack
+	skids_free();
+	carshadow_free();
 	s_collOn = false;
 	if (s_bodyOn)
 		coll_car_body_free(&s_body);
@@ -1214,6 +1466,13 @@ void racescene_free(void) {
 	memset(s_oppOn, 0, sizeof(s_oppOn));
 	traffic_free();
 	envmap_destroy(s_env);
+	model3d_set_wet(NULL, NULL);
+	if (s_wetTarget)
+		C3D_RenderTargetDelete(s_wetTarget);
+	s_wetTarget = NULL;
+	if (s_wetTexOk)
+		C3D_TexDelete(&s_wetTex);
+	s_wetTexOk = false;
 	s_env = NULL;
 	model3d_set_car_env(NULL, NULL);
 	skyrender_free();
@@ -1332,10 +1591,159 @@ static void drive_input(u32 held, u32 down, CarSimInput* in) {
 	in->ebrake = (held & KEY_Y) ? 1.0f : 0.0f;
 	in->shiftUp = (down & KEY_R) != 0;
 	in->shiftDown = (down & KEY_L) != 0;
-	in->nitrous = (held & KEY_ZR) != 0;  // PORT: the button (retail: JoyE's event 0xab)
+	// PORT: the buttons (retail: JoyE's event 0xab). Player::RacingJoyHandler 0x80032c40 turns the
+	// press into Player +0x124's toggle in a smokeshow (TheRaceParameters +0x68 / r13 -0x7a5c); no
+	// nitrous in a drift race (+0x64 / r13 -0x7a58). A drag race keeps it (and its x1.5 kick,
+	// carsim's engine_total).
+	in->nitrous = (held & (KEY_ZR | KEY_DUP)) != 0 && !s_race.params.drift;
 }
 
 static void handle_reset(void);
+
+// A drag race's player car is steered by a DragController (DragController::__ct 0x80061d20, its
+// DragDriver takes the pad's throttle / brakes): EnableCrazyOtherNewDragRaceSteering (hold mode).
+// The JoyHandler 0x800655xx: holding a steer sets the state (+0x4e4) 0 / 1, each Think
+// (0x80061f70) then ChangeLaneNumber(-6 / +6) (0x800620cc): from the nearest traffic lane, up to
+// six lanes that way that CanChangeDrivingLine allows -- the outermost lane. Letting go sets state 2:
+// LockOnToNearestTrafficLane (0x80062040) every Think. No change before the car has gone
+// MinDistanceBeforeSteeringAllowed (2 m, Car +0x3b4). PORT: AICarController's drive-to-target is a
+// pursuit of the lane 15..30 m ahead, the lanes are picked by their offset.
+
+// PORT test hook (DebugAutoDrive in a drag race): dodge the traffic as a player would, by holding
+// left / right (drag_steer's states 0 / 1) while a traffic car is in the lane ahead, toward the
+// side that has a lane and the fewer cars ahead; let go (the nearest lane) once it is clear. The
+// look-ahead grows with speed (oncoming cars close fast).
+static float autodrive_dodge(void) {
+	static int side;     // +1 left, -1 right, 0 none
+	static float hold;   // seconds the current dodge is kept at least
+	float v[3], p[3];
+	carsim_velocity(&s_sim, v);
+	carsim_position(&s_sim, p);
+	const float sp = sqrtf(v[0] * v[0] + v[1] * v[1]);
+	if (hold > 0.0f)
+		hold -= 1.0f / 60.0f;
+	if (sp < 2.0f)
+		return side = 0, 0.0f;
+	const float fx = v[0] / sp, fy = v[1] / sp;
+	const float look = fminf(30.0f + 2.5f * sp, 170.0f);
+	const TrafficWorld* t = &s_big->traffic;
+	bool threat = false;
+	int busy[2] = { 0, 0 };  // cars ahead in the left / right lanes
+	for (int i = 0; i < t->numCars; i++) {
+		const TrafficCar* tc = t->car[i];
+		if (!tc || !tc->placed || tc->mode == TRAFFIC_MOVE_NONE || !tc->sim)
+			continue;
+		const float* q = tc->mode == TRAFFIC_MOVE_KINEMATIC ? tc->mvPos : tc->sim->pos;
+		const float dx = q[0] - p[0], dy = q[1] - p[1];
+		const float ahead = dx * fx + dy * fy, lat = dx * -fy + dy * fx;  // lat > 0: left
+		if (ahead < -3.0f || ahead > look)
+			continue;
+		if (fabsf(lat) < 2.6f)
+			threat = true;
+		else if (fabsf(lat) < 7.5f && ahead < look * 0.6f)
+			busy[lat > 0.0f ? 0 : 1]++;
+	}
+	if (!threat && hold <= 0.0f)
+		return side = 0, 0.0f;
+	if (threat && side == 0) {
+		const bool canL = s_dragLanesLeft > 0, canR = s_dragLanesRight > 0;
+		if (canL && (!canR || busy[0] < busy[1] || (busy[0] == busy[1] && s_dragLanesLeft >= s_dragLanesRight)))
+			side = 1;
+		else if (canR)
+			side = -1;
+		if (side != 0) {
+			hold = 1.0f;
+			rlog("DebugAutoDrive: dodge %s (busy %d / %d, lanes %d / %d)", side > 0 ? "left" : "right", busy[0],
+			     busy[1], s_dragLanesLeft, s_dragLanesRight);
+		}
+	}
+	return (float)side;
+}
+
+static void drag_steer(CarSimInput* in) {
+	if (!s_routeOn)
+		return;
+	TrackRoute* route = tr_location_route(&s_route);
+	TrackRoutePoint* pt = tr_location_point(&s_route);
+	if (!route || !pt)
+		return;
+	TrackRouteCar rc;
+	fill_route_car(&rc);
+	// PORT (the user, 2026-11-24): the race's way along the route (the track path's direction,
+	// DetectWrongWay's), not the car's: spun round by a crash, the car's own direction led the
+	// pursuit back to the start line with WRONG WAY up.
+	int dir = tr_location_direction(&rc);
+	const TrackRoutePoint* ahead = tr_route_get_relative_point(route, pt, true);
+	const TrackRoutePoint* behind = ahead ? pt : tr_route_get_relative_point(route, pt, false);
+	if (!ahead)
+		ahead = pt;
+	if (behind && ahead != behind) {
+		const float fx = ahead->pos[0] - behind->pos[0], fy = ahead->pos[1] - behind->pos[1];
+		dir = fx * s_tpc[0].dir[0] + fy * s_tpc[0].dir[1] >= 0.0f ? 0 : 1;
+	}
+	float p[3], v[3];
+	carsim_position(&s_sim, p);
+	carsim_velocity(&s_sim, v);
+	const float sp = sqrtf(v[0] * v[0] + v[1] * v[1]);
+	const float sgn = dir == 1 ? -1.0f : 1.0f;  // the travel's right in the route's forward frame
+	const int want = carsim_distance(&s_sim) < 2.0f ? 2 : in->steer > 0.3f ? 0 : in->steer < -0.3f ? 1 : 2;
+	if (want != s_dragLaneState || s_dragLane < 0) {
+		s_dragLaneState = want;
+		rlog("drag steering: state %d", want);
+	}
+	const int first = dir == 1 ? TR_LINE_TRAFFIC_BWD : TR_LINE_TRAFFIC_FWD;
+	int lane = tr_get_nearest_traffic_lane(p, pt, dir, 0xff, 0xff);
+	if (lane < 0)
+		return;
+	if (s_dragLaneState != 2) {
+		float best = -1e9f;
+		for (int l = first; l < first + 6; l++) {
+			if (!route->hasLine[l])
+				continue;
+			const float side = sgn * tr_point_get_forwards_driving_line_offset(pt, l);
+			const float score = s_dragLaneState == 0 ? -side : side;  // 0: left, 1: right
+			if (score > best) {
+				best = score;
+				lane = l;
+			}
+		}
+	}
+	s_dragLane = lane;
+	s_dragLanesLeft = s_dragLanesRight = 0;
+	const float mine = sgn * tr_point_get_forwards_driving_line_offset(pt, lane);
+	for (int l = first; l < first + 6; l++) {
+		if (!route->hasLine[l] || l == lane)
+			continue;
+		const float side = sgn * tr_point_get_forwards_driving_line_offset(pt, l);
+		if (side < mine - 0.5f)
+			s_dragLanesLeft++;
+		else if (side > mine + 0.5f)
+			s_dragLanesRight++;
+	}
+	// The pursuit point: the route point >= 15 m (0.5 s, up to 30 m) ahead, at the lane's offset.
+	const float look = sp * 0.5f < 15.0f ? 15.0f : sp * 0.5f > 30.0f ? 30.0f : sp * 0.5f;
+	const TrackRoutePoint* q = pt;
+	for (int n = 0; n < 64; n++) {
+		const float dx = q->pos[0] - p[0], dy = q->pos[1] - p[1];
+		if (dx * dx + dy * dy >= look * look)
+			break;
+		const TrackRoutePoint* nx = tr_route_get_relative_point(route, q, dir != 1);
+		if (!nx)
+			break;
+		q = nx;
+	}
+	float t[3];
+	tr_point_get_forward_position3(q, t, 0.0f, tr_point_get_forwards_driving_line_offset(q, lane));
+	const float tx = t[0] - p[0], ty = t[1] - p[1];
+	const float tl = sqrtf(tx * tx + ty * ty);
+	in->steer = 0.0f;
+	if (sp > 1.0f && tl > 0.1f) {
+		const float c = (v[0] * ty - v[1] * tx) / (sp * tl);
+		in->steer = c * 4.0f > 1.0f ? 1.0f : c * 4.0f < -1.0f ? -1.0f : c * 4.0f;
+		if (v[0] * tx + v[1] * ty < 0.0f)  // PORT: the point behind (facing the wrong way): full lock
+			in->steer = c < 0.0f ? -1.0f : 1.0f;
+	}
+}
 
 // The player's car before the move: the race's stage gates it (below stage 4 the driver is held
 // on the grid; the countdown's 2..3 is the mover's start-line lurch) and RealDriver's controls
@@ -1358,7 +1766,7 @@ static bool player_pre(u32 held, u32 down, CarSimInput* in) {
 		carsim_velocity(&s_sim, v);
 		carsim_position(&s_sim, p);
 		const float sp = sqrtf(v[0] * v[0] + v[1] * v[1]);
-		in->throttle = sp < 32.0f ? 1.0f : 0.0f;
+		in->throttle = sp < 32.0f || s_drag ? 1.0f : 0.0f;  // a drag race: flat out
 		in->steer = 0.0f;
 		// Stuck (the path's centre line can be a median: trees, kerbs): under 1 m/s for 3 s, the
 		// reset button, as a player would.
@@ -1379,6 +1787,28 @@ static bool player_pre(u32 held, u32 down, CarSimInput* in) {
 				in->steer = c * 2.5f > 1.0f ? 1.0f : c * 2.5f < -1.0f ? -1.0f : c * 2.5f;
 			}
 		}
+		// In a drift race, the e-brake into a hard turn above 15 m/s, so the car slides (the
+		// DRIFT moment's test); elsewhere nitrous held above 20 m/s (the burn and the gauge).
+		if (s_race.params.drift)
+			in->ebrake = sp > 15.0f && fabsf(in->steer) > 0.6f ? 1.0f : 0.0f;
+		else
+			in->nitrous = sp > 20.0f;
+		// A drag race's box is manual: up-shift at the gear's optimal rpm (the perfect shift).
+		if (s_race.params.drag) {
+			const int g = carsim_gear(&s_sim);
+			static int wait;
+			if (wait > 0)
+				wait--;
+			else if (g == 1 || (g >= 2 && carsim_rpm(&s_sim) >= carsim_optimal_shift_up(&s_sim, g) - 50.0f)) {
+				in->shiftUp = true;
+				wait = 30;
+			}
+		}
+	}
+	if (s_drag && !s_debugCam && stage >= RACE_STAGE_RACING) {
+		if (s_dbgAutoDrive)
+			in->steer = autodrive_dodge();  // the test hook: dodge traffic, else the nearest lane
+		drag_steer(in);
 	}
 	in->manual = s_manual;
 	// Player::SetFinishedRacing 0x8002b534 (0x8002b6c4): StopNitrous once the player has finished.
@@ -1401,6 +1831,59 @@ static bool player_pre(u32 held, u32 down, CarSimInput* in) {
 		}
 	}
 	return true;
+}
+
+// Car::Think 0x8002491c, Car +0x464 for every car that moves this frame: CalculateDraftFactor
+// 0x80024864 sums carsim_draft_from over the World's other cars (the racers, then the traffic),
+// stopping at 0.9 (s__fff_f_8026a054) and clamped to it. A kinematic traffic car is at its
+// TrafficMover's x, y, moving at its speed along its heading.
+static void drafts_update(const CwCarStep st[CW_MAX_CARS]) {
+	float pos[CW_MAX_CARS][3], vel[CW_MAX_CARS][3];
+	bool on[CW_MAX_CARS];
+	for (int k = 0; k < CW_MAX_CARS; k++) {
+		on[k] = false;
+		const CarSim* c = NULL;
+		const TrafficCar* tc = NULL;
+		if (k < RACE_MAX_CARS) {
+			if (k == 0)
+				c = st[0].sim;
+			else if (k < s_numCars && s_oppOn[k])
+				c = &s_oppSim[k];
+		} else if (k - RACE_MAX_CARS < s_numTraffic) {
+			tc = &s_big->tcar[k - RACE_MAX_CARS];
+			if (!tc->placed || !tc->sim || tc->mode == TRAFFIC_MOVE_NONE)
+				continue;
+			if (tc->mode == TRAFFIC_MOVE_KINEMATIC) {
+				pos[k][0] = tc->mvPos[0];
+				pos[k][1] = tc->mvPos[1];
+				pos[k][2] = tc->sim->pos[2];
+				vel[k][0] = cosf(tc->mvHeading) * tc->mvSpeed;
+				vel[k][1] = sinf(tc->mvHeading) * tc->mvSpeed;
+				vel[k][2] = 0.0f;
+				on[k] = true;
+				continue;
+			}
+			c = tc->sim;
+		}
+		if (!c)
+			continue;
+		carsim_position(c, pos[k]);
+		carsim_velocity(c, vel[k]);
+		on[k] = true;
+	}
+	for (int k = 0; k < CW_MAX_CARS; k++) {
+		if (!st[k].sim || !on[k])
+			continue;
+		float f = 0.0f;
+		for (int o = 0; o < CW_MAX_CARS && f < 0.9f; o++)
+			if (o != k && on[o])
+				f += carsim_draft_from(pos[k], pos[o], vel[o]);
+		carsim_set_draft(st[k].sim, f < 0.9f ? f : 0.9f);
+	}
+	// PORT: the log, once a second while the player drafts
+	static int s_draftLog;
+	if (st[0].sim && st[0].sim->draft > 0.0f && ++s_draftLog % 60 == 1)
+		rlog("draft: player %.2f at %.1f mph", (double)st[0].sim->draft, (double)(st[0].sim->speed * 2.23694f));
 }
 
 // World::DoTimestep for every car at once (collworld.c coll_world_multi_step): each car's
@@ -1429,6 +1912,7 @@ static void cars_step(float dt, const CarSimInput* pin, bool opp) {
 		}
 	if (opp)
 		traffic_steps(st);  // car slots RACE_MAX_CARS.. by each traffic car's mover
+	drafts_update(st);
 	const u64 t0 = svcGetSystemTick();
 	coll_world_multi_step(&s_big->coll, st, dt);
 	s_prof.sim += svcGetSystemTick() - t0;
@@ -1468,8 +1952,15 @@ static void player_post(float dt, u32 held) {
 	if (hit)
 		s_ground[0] = gz;
 	const float odo = carsim_odometer(&s_sim);
-	if (s_car[0])
+	if (s_car[0]) {
 		carrender_roll(s_car[0], odo - s_lastOdo);
+		wheels_from_sim(s_car[0], &s_sim);
+	}
+	for (int w = 0; w < 4; w++) {  // Wheel::MaybeMakeSkids, each wheel after the step
+		CarSimSkidIn si;
+		carsim_wheel_skid_in(&s_sim, w, &si);
+		skids_wheel(0, w, &si, &s_groundCoord, p);
+	}
 	s_lastOdo = odo;
 	memcpy(s_in[0].pos, p, sizeof(p));
 	s_in[0].speed = carsim_forward_speed(&s_sim);
@@ -1478,6 +1969,7 @@ static void player_post(float dt, u32 held) {
 	s_in[0].gear = carsim_gear(&s_sim);
 	s_in[0].wheelsOnGround = carsim_wheels_on_ground(&s_sim);
 	s_in[0].shiftBonus = carsim_shift_bonus(&s_sim);
+	drag_flags(0, &s_sim);
 	// MovementDousingAndRoofReset's PleaseResetMeLater (PleaseResetMeLater 0x80026864 sets
 	// Car +0x864 for every driver but a drag race's AI).
 	if (carsim_reset_requested(&s_sim))
@@ -1490,7 +1982,10 @@ static void player_post(float dt, u32 held) {
 		handle_reset();
 	}
 	fill_drivecam_car();
+	const float shakeT = s_dcam.shakeOn ? s_dcam.shakeT : 1.0f;
 	drivecam_update(&s_dcam, &s_dcar, dt, !s_debugCam && (held & KEY_X));
+	if (s_dcam.shakeOn && s_dcam.shakeT < shakeT)
+		rlog("camera shake: %.2f for %.2f s", sqrtf(s_dcam.shakeDir[0] * s_dcam.shakeDir[0] + s_dcam.shakeDir[1] * s_dcam.shakeDir[1] + s_dcam.shakeDir[2] * s_dcam.shakeDir[2]), s_dcam.shakeDur);
 }
 
 // Car::ResetToPosition 0x800265b0: ResetCore (carsim_reset; for the human, Player::JustReset
@@ -1551,6 +2046,8 @@ static void reset_to_route_point(TrackRoute* route, TrackRoutePoint* pt, float s
 // the nearest TrackPathPoint (TheTrackPathManager +0x10 / +0x14) with topology under it
 // (HasTopology 0x8003c8d0), at speed 0, facing the track path coordinate's direction (Car +0x7f0).
 static void handle_reset(void) {
+	if (s_race.params.drift)
+		drift_notify_reset();  // HandleReset 0x80032584: DriftManager::NotifyPlayerReset
 	TrackRoute* route = s_routeOn ? tr_location_route(&s_route) : NULL;
 	if (route) {
 		TrackRoutePoint* pt = tr_location_point(&s_route);
@@ -1715,14 +2212,11 @@ static void player_reset_button(u32 down) {
 	handle_reset();
 }
 
-// Player::UpdateGameState's MiscStyleManager::Update and StylePointsAccumulator::Update
-// (0x80031658 / 0x800316d4) for the player's car, after the race's step (style.c).
-static void player_style(float dt) {
-	if (!s_simOn || s_rcState != RC_RACE_IN_PROGRESS)
-		return;
+// What the style moments and DriftManager read from the player's car this frame.
+static bool fill_style_input(StyleInput* inp, float dt) {
 	const RacingCar* rc = race_car(&s_race, 0);
 	if (!rc)
-		return;
+		return false;
 	StyleInput in;
 	memset(&in, 0, sizeof in);
 	in.race = &s_race;
@@ -1755,7 +2249,40 @@ static void player_style(float dt) {
 	in.coll = s_collOn ? &s_big->coll : NULL;
 	for (int i = 0; i < s_numCars && i < RACE_MAX_CARS; i++)
 		in.carBlink[i] = car_is_blinking(i);
+	in.drift = s_race.params.drift;
+	for (int i = 0; i < 4; i++)
+		in.terrain[i] = s_sim.wheel[i].terrain;
+	in.wrongWay = s_wrongWay;
+	*inp = in;
+	return true;
+}
+
+// Player::UpdateGameState's MiscStyleManager::Update, DriftManager::Update (a drift race) and
+// StylePointsAccumulator::Update (0x80031658 / 0x80031690 / 0x800316d4) for the player's car,
+// after the race's step (style.c, drift.c).
+static void player_style(float dt) {
+	if (!s_simOn || s_rcState != RC_RACE_IN_PROGRESS)
+		return;
+	StyleInput in;
+	if (!fill_style_input(&in, dt))
+		return;
 	style_update(&in, true);
+	if (in.drift && drift_take_reset_request()) {
+		rlog("DriftManager::DetectWrongWay: 4 s the wrong way -> Player::HandleReset");
+		handle_reset();
+	}
+}
+
+// RacingCar::UpdateDriftScore(true)'s DriftManager pass as the player finishes (race.c).
+static float drift_finish_cb(void* ctx) {
+	(void)ctx;
+	StyleInput in;
+	if (!s_simOn || !fill_style_input(&in, s_lastStepDt))
+		return drift_player_score();
+	in.finished = false;  // Player +0x58 is set after UpdateDriftScore
+	const float s = drift_finish(&in);
+	rlog("DriftManager: the player finished -- DRIFT %.0f points", (double)s);
+	return s;
 }
 
 void racescene_update(float dt, u32 held) {
@@ -1775,6 +2302,7 @@ void racescene_update(float dt, u32 held) {
 	player_reset_button(down);  // the joy handler runs before the car moves
 	CarSimInput pin;
 	const bool pOn = player_pre(held, down, &pin);
+	s_playerBrake = pOn ? pin.brake : 0.0f;
 	const bool oOn = opponents_pre(dt);
 	cars_step(dt, pOn ? &pin : NULL, oOn);
 	player_post(dt, held);
@@ -1881,6 +2409,9 @@ void racescene_update(float dt, u32 held) {
 				carsim_gear(&s_sim), (double)carsim_rpm(&s_sim), carsim_wheels_on_ground(&s_sim),
 				(double)carsim_odometer(&s_sim), rp ? rp->route : -1,
 				rp ? tr_point_index(tr_location_route(&s_route), rp) : -1);
+			if (s_drag)
+				rlog("drag: heat %.2f, shift bonus %.2f, lane %d (state %d)", (double)carsim_engine_heat(&s_sim),
+				     (double)carsim_shift_bonus(&s_sim), s_dragLane, s_dragLaneState);
 			opponents_log();
 		}
 		traffic_log();
@@ -1999,15 +2530,6 @@ void racescene_draw(C3D_RenderTarget* top) {
 		model3d_set_car_env(envmap_sphere(s_env), viewRot);
 	} else
 		model3d_set_car_env(NULL, NULL);
-	C3D_FrameDrawOn(top);
-	model3d_begin();
-	u64 t0 = svcGetSystemTick();
-	// eDisplayFrame 0x80004fc0: StuffSky before StuffScenery.
-	skyrender_draw(&vp);
-	trackworld_set_lod_view(eye, carrender_calc_h((float)fov * BANGLE_TO_RAD));
-	trackworld_draw(&vp);
-	s_prof.world += svcGetSystemTick() - t0;
-	t0 = svcGetSystemTick();
 	// The camera's frame (bWare's right, down, forward) for the front end's light rig.
 	float f[3] = { look[0] - eye[0], look[1] - eye[1], look[2] - eye[2] };
 	norm3(f);
@@ -2016,20 +2538,107 @@ void racescene_draw(C3D_RenderTarget* top) {
 	const float dn[3] = { f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0] };
 	Model3DLight light;
 	model3d_light_fe(&light, r, dn, f);
+	u64 t0 = svcGetSystemTick();
+	trackworld_set_lod_view(eye, carrender_calc_h((float)fov * BANGLE_TO_RAD));
+	// #56, eDisplayFrame's reflection pass (view 4, before the main views): the same camera into
+	// the wet road's picture -- the reflection scenery (StuffScenery with 0x800), then
+	// RenderCarReflections (the player's car at LOD D, mirrored). Cleared to black (PORT: the
+	// view's clear). Then RenderFlares(view, 1): every car's headlights and brake lights as
+	// flareType 2, mirrored in its ground (flares.c). Not drawn: eRenderWorldLightFlares (the port
+	// draws no world light flares in the race at all).
+	if (s_wetTarget) {
+		C3D_FrameDrawOn(s_wetTarget);
+		model3d_begin();
+		model3d_clear(0xFF000000u);
+		trackworld_draw_reflection(&vp);
+		if (s_car[0] && !car_blinked_out(0))
+			carrender_draw_reflection(s_car[0], &vp, (const float (*)[3])s_carRot[0], s_carOrigin[0], eye, &light);
+		FlareView rfv = { .vp = &vp, .h = carrender_calc_h((float)fov * BANGLE_TO_RAD), .type = FLARE_VIEW_REFLECT };
+		memcpy(rfv.eye, eye, sizeof(rfv.eye));
+		memcpy(rfv.right, r, sizeof(rfv.right));
+		memcpy(rfv.down, dn, sizeof(rfv.down));
+		memcpy(rfv.fwd, f, sizeof(rfv.fwd));
+		for (int i = 0; i < s_numCars; i++)
+			if (s_car[i] && !car_blinked_out(i)) {
+				rfv.plane = s_ground[i];
+				carrender_draw_flares(s_car[i], &rfv, (const float (*)[3])s_carRot[i], s_carOrigin[i], false,
+					i == 0 ? s_playerBrake : s_ai[i].pd.brake);
+			}
+		for (int i = 0; i < s_numTraffic; i++) {
+			const TrafficCar* tc = &s_big->tcar[i];
+			if (s_tCar[i] && tc->placed && traffic_movement(tc) != TRAFFIC_MOVE_NONE) {
+				rfv.plane = s_tGround[i];
+				carrender_draw_flares(s_tCar[i], &rfv, (const float (*)[3])s_tRot[i], s_tOrigin[i], true,
+					tc->ai.pd.brake);
+			}
+		}
+		model3d_end();
+	}
+	C3D_FrameDrawOn(top);
+	model3d_begin();
+	// eDisplayFrame 0x80004fc0: StuffSky before StuffScenery.
+	skyrender_draw(&vp);
+	model3d_set_wet(s_wetTarget ? &s_wetTex : NULL, s_wetST);
+	trackworld_draw(&vp);
+	model3d_set_wet(NULL, NULL);
+	s_prof.world += svcGetSystemTick() - t0;
+	t0 = svcGetSystemTick();
 	// Render's LOD choice (carrender_pick_lod): H from the view's FOV (CreateViewMatricies,
 	// CalculateH), the camera's position and forward.
 	const float H = carrender_calc_h((float)fov * BANGLE_TO_RAD);
+	int px[RACE_MAX_CARS] = { 0 };
 	for (int i = 0; i < s_numCars; i++)
 		if (s_car[i])
-			carrender_pick_lod(s_car[i], H, eye, f, s_carOrigin[i]);
+			px[i] = carrender_pick_lod(s_car[i], H, eye, f, s_carOrigin[i]);
 	// Camera +0x274 (DriveCameraMover::Update: set when the POV is not outside, Bumper / in car):
 	// the player's car is not drawn.
 	const bool hidePlayer = !s_debugCam && s_dcam.carNotToRender;
+	// Render's fancy shadow (carshadow.c), each car's from its hull (Car +0x3c) and the topology
+	// that follows it (Car +0x518), before the cars.
+	carshadow_begin(&vp, eye);
+	skids_draw(eye, f, H);  // RenderSkids, on the road under the shadows
+	if (s_frames % 300 == 299) {
+		int ns, nseg, nd;
+		skids_stats(&ns, &nseg, &nd);
+		rlog("skids: %d set(s), %d segment(s), %d drawn", ns, nseg, nd);
+		rlog("wet road: %lu batch draw(s), %lu reflected flare(s) in 300 frames",
+			(unsigned long)model3d_wet_take(), (unsigned long)flares_reflect_take());
+	}
+	for (int i = 0; i < s_numCars; i++) {
+		if (!s_car[i] || car_blinked_out(i) || (i == 0 && hidePlayer))
+			continue;
+		const CollCarBody* b = i == 0 ? (s_bodyOn ? &s_body : NULL) : (s_oppCollOn[i] ? &s_oppBody[i] : NULL);
+		if (!b || (i > 0 && !s_oppOn[i]))
+			continue;
+		float p[3];
+		carsim_position(i == 0 ? &s_sim : &s_oppSim[i], p);
+		carshadow_draw(b->prim, (const float (*)[3])s_carRot[i], p, i == 0 ? &s_groundCoord : &s_big->oppGround[i],
+			carrender_lod(s_car[i]), px[i]);
+		if (i == 0 && s_frames == 30)
+			rlog("car shadow: %d point(s), LOD %d, %d px", carshadow_last_count(), carrender_lod(s_car[i]), px[i]);
+	}
+	carshadow_end();
 	for (int i = 0; i < s_numCars; i++)
 		if (s_car[i] && !car_blinked_out(i) && !(i == 0 && hidePlayer))
 			carrender_draw(s_car[i], &vp, (const float (*)[3])s_carRot[i], s_carOrigin[i], s_ground[i], eye,
 				&light, NULL, s_seconds);
 	traffic_draw(&vp, H, eye, f, &light);  // the traffic cars (the "traffic" section)
+	// RenderFlares 0x801755c8 (after the cars): each car ShouldCarBeRendered passes, up to 99,
+	// its headlights and brake lights (CarRenderInfo::RenderFlare 0x801717cc).
+	FlareView fv = { .vp = &vp, .h = H, .type = FLARE_VIEW_MAIN };
+	memcpy(fv.eye, eye, sizeof(fv.eye));
+	memcpy(fv.right, r, sizeof(fv.right));
+	memcpy(fv.down, dn, sizeof(fv.down));
+	memcpy(fv.fwd, f, sizeof(fv.fwd));
+	for (int i = 0; i < s_numCars; i++)
+		if (s_car[i] && !car_blinked_out(i) && !(i == 0 && hidePlayer))
+			carrender_draw_flares(s_car[i], &fv, (const float (*)[3])s_carRot[i], s_carOrigin[i], false,
+				i == 0 ? s_playerBrake : s_ai[i].pd.brake);
+	for (int i = 0; i < s_numTraffic; i++) {
+		const TrafficCar* tc = &s_big->tcar[i];
+		if (s_tCar[i] && tc->placed && traffic_movement(tc) != TRAFFIC_MOVE_NONE)
+			carrender_draw_flares(s_tCar[i], &fv, (const float (*)[3])s_tRot[i], s_tOrigin[i], true, tc->ai.pd.brake);
+	}
 	s_prof.cars += svcGetSystemTick() - t0;
 	s_prof.n++;
 	model3d_end();

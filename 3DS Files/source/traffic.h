@@ -82,6 +82,8 @@ typedef struct {
 	int direction;               // the controller's GetDirectionWithRespectToTrack (vtable +0x8c)
 	bool wrongWay;               // Player +0x48c
 	int index;                   // Player +0x10: its slot in DoTimestep's minimum-distance array
+	int line;                    // its controller's driving line (vtable +0x44; -1 none): a drag
+	                             // race's traffic copies it (ChooseRandomValidTrafficLaneInSingleDirection)
 } TrafficPlayer;
 
 // Another (non-traffic, non-player) car in the World: an AI racer.

@@ -76,6 +76,12 @@ u32 ti_sort_group(const u8* ti);          // +0xa0
 float ti_map_float(const u8* ti, int which);
 u16 ti_map_angle(const u8* ti, int which);
 
+// NFSUG-3DS (Cars): SetCurrentSunInfo 0x801659d0 (SunTrackLoader passes TrackInfo +0x70): the
+// SunInfo record (GLOBALB chunk 0x34202) named by the track's +0x70 hash, if it is type 2; the
+// position sh_Setup 0x80171598 lights the car shadow from (+0x2c..+0x34). False: no sun (sh_Setup
+// then uses (-16384, 0, 7000)).
+bool ti_sun_position(const u8* ti, float pos[3]);
+
 // IsTrackAvailableForRaceType 0x800b826c: the track's flags & the race type's mask (0 when no such
 // track or race type).
 u32 ti_available(int track, int raceType);
