@@ -39,3 +39,6 @@ void ambstream_set_intro(int nisSection, int opponents);
 void ambstream_pre_race(void);
 void ambstream_countdown(void);
 void ambstream_go(void);
+// RaceCoordinator state 8 (ProcessRaceStage 0x80150d60, EnterPostRace): the ending NIS's section (0
+// none) and the player's finish rank; the win (ID 1) or loss (ID 2) bed until ambstream_stop.
+void ambstream_post_race(int nisSection, int rank);

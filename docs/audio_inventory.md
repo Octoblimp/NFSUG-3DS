@@ -66,8 +66,8 @@ Ported in `ambstream.c` (2026-11-25); its header comment has the retail details:
   initializer (0x80158c6c). They were read by emulating it.
 - The mono bank's streams are 2-channel too. Some of its records have two parts, the first a
   stub of 1..8 samples; the second part plays after the first.
-- Not ported (PORT notes in ambstream.c): the pre-race, countdown and post-race streams (IDs
-  0..4); the transition streams; the stream levels (fixed gains); the 3D roll-off (linear).
+- Ported since: the pre-race / countdown streams (IDs 0, 4) and the post-race win / loss
+  streams (IDs 1, 2; #104). Not ported (PORT notes in ambstream.c): the transition streams; the stream levels (fixed gains); the 3D roll-off (linear).
 
 ### Special streams (#98)
 

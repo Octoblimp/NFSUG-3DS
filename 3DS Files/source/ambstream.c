@@ -53,7 +53,13 @@
  *   beds.
  * PORT: the pre-race stream starts unfaded, the skipped NIS's crossfade is 1 s out / 0.5 s in, and
  * the zone's bed takes over from the countdown's at the GO with the usual speed crossfade (9 s
- * standing). The post-race streams (EnterPostRace 0x80154d94: IDs 1 win / 2 loss) aren't played.
+ * standing).
+ * ProcessRaceStage 0x80150d60, RaceCoordinator state 8 (post-race): the stream index (+0x1d8) is
+ * (the ending NIS's section - 0x910) & 3 (0 with no scene), +0x1d4 the player's finish rank; each
+ * stream object gets +0x7c (leave) then +0x84, EnterPostRace 0x80154d94: the playing channel's fade
+ * (+0x78) is 0 (it stops at once), and the other plays ID 1 (rank 1) or ID 2 at that index, faded
+ * in over 8 s (+0x70 8000). The point sources go with the leave.
+ * PORT: the post-race stream replays (1 s crossfade) when it ends, as the zone beds' PlayStream does.
  * A race with no intro NIS (a restart, a drag race) starts on its zone's bed, faded in over 2 s.
  * PORT: gnAmbStereoTransitionMap's streams (28..30, on manager +0x130 / +0x12c) aren't played.
  * PORT: +0x70 is taken as the crossfade's time for both channels (the old one fades out over
@@ -441,7 +447,8 @@ static float s_stopIn[2];  // a faded-out channel stops after this, 0 none
 static u64 s_bedPlayed[STEREO_IDS];
 // The intro NIS's beds (#104): AMB_INTRO_WAIT until the pre-race begins, AMB_INTRO_PRE the pre-race
 // stream (ID 0), AMB_INTRO_COUNT the countdown's (ID 4, or queued after ID 0), then the zone's.
-enum { AMB_INTRO_NONE, AMB_INTRO_WAIT, AMB_INTRO_PRE, AMB_INTRO_COUNT };
+// AMB_INTRO_POST: the post-race bed (EnterPostRace), held until the race goes.
+enum { AMB_INTRO_NONE, AMB_INTRO_WAIT, AMB_INTRO_PRE, AMB_INTRO_COUNT, AMB_INTRO_POST };
 static int s_intro, s_introIdx = -1, s_introSlot;
 static float s_introAge;  // seconds since the pre-race began
 static bool s_introQueued;  // ID 4 starts when the pre-race stream ends
@@ -655,7 +662,7 @@ static bool bed_play_fixed(int id, int k, float tIn, float tOut) {
 	const int nx = s_cur ^ 1;
 	if (!s_stereo.ok || k < 0 || k >= k_stereoCh[id] ||
 	    !audioMusicPlayEa(bed_slot(nx), s_stereo.ast, s_stereo.off[stream], AUDIO_BUS_SFX, false)) {
-		alog("intro bed %d: stream %d did not start", id, stream);
+		alog("fixed bed %d: stream %d did not start", id, stream);
 		return false;
 	}
 	audioMusicSetGain(bed_slot(nx), tIn > 0.0f ? 0.0f : AMB_BED_GAIN);
@@ -670,7 +677,7 @@ static bool bed_play_fixed(int id, int k, float tIn, float tOut) {
 	s_cur = nx;
 	s_bed = id;
 	s_age = 0.0f;
-	alog("intro bed: stream ID %d, stream %d (%d of %d)", id, stream, k + 1, k_stereoCh[id]);
+	alog("fixed bed: stream ID %d, stream %d (%d of %d)", id, stream, k + 1, k_stereoCh[id]);
 	return true;
 }
 
@@ -725,7 +732,25 @@ void ambstream_go(void) {
 	s_age = 1.0f;  // the zone's bed may take over at once
 }
 
+void ambstream_post_race(int nisSection, int rank) {
+	if (!s_racing)
+		return;
+	const int idx = nisSection > 0 ? (nisSection - 0x910) & 3 : 0;
+	const int id = rank == 1 ? 1 : 2;
+	s_intro = AMB_INTRO_POST;
+	s_introQueued = false;
+	s_introIdx = idx;
+	// +0x7c: the point source leaves; a special stream plays out.
+	if (s_monoOn)
+		s_monoLeaving = true;
+	s_monoIdx = -1;
+	alog("post-race: ending NIS %d, P%d -> stream ID %d, index %d", nisSection, rank, id, idx);
+	bed_play_fixed(id, idx, 8.0f, 0.0f);  // the old channel cut (+0x78 0), the new faded in over 8 s
+}
+
 static void zone_changed(int section) {
+	if (s_intro == AMB_INTRO_POST)
+		return;  // the post-race bed stays; no point sources
 	const int letter = '@' + section / 100, sub = section % 100;
 	// The stereo bed: the zone row's stream (-1 keeps the one playing).
 	if (s_tab && sub >= 1 && sub <= 9)
@@ -780,6 +805,16 @@ static void bed_update(float dt, float speed) {
 				s_introQueued = false;
 				bed_play_fixed(4, s_introIdx, 1.0f, 1.0f);  // +0x18 3: ID 4 after the pre-race stream
 			}
+		}
+		return;
+	}
+	if (s_intro == AMB_INTRO_POST) {
+		s_age += dt;
+		const AudioMusicSlot cur = bed_slot(s_cur);
+		if (s_bed >= 0 && s_age > 2.0f && !audioMusicStarting(cur)) {
+			const float dur = audioMusicDuration(cur);
+			if (audioMusicFinished(cur) || audioMusicFailed(cur) || (dur > 0.0f && audioMusicPosition(cur) >= dur - 1.5f))
+				bed_play_fixed(s_bed, s_introIdx, 1.0f, 1.0f);
 		}
 		return;
 	}

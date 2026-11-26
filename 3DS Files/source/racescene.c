@@ -133,6 +133,7 @@ static int s_carStart[8];      // each car's grid position (1..4): its ZPM_Car<n
 // #104's ending NIS (EndingNisCameraCoordinator): on from the finish through the post-race
 // screens; each car's ZPM_Car<n> in it (SetCarAnimationPositions' finishing order), 0 none.
 static bool s_endOn;
+static int s_endSec;  // the ending NIS's section, 0 none (the post-race ambience's index)
 static int s_endSlot[8];
 static char s_nisDir[96];      // the race's game folder, the track number and its start line marker
 static int s_nisTrack, s_nisMarker;
@@ -1473,6 +1474,7 @@ static void nis_pose_cars(bool grid) {
 // player's camera on the scene, MakeAllTrafficCarsDisappear. PORT: no drag race (as the intro).
 static void ending_nis_setup(void) {
 	s_endOn = false;
+	s_endSec = 0;
 	if (!s_simOn || s_drag || !nis_load(s_nisDir))
 		return;
 	topo_coord_init(&s_big->nisCoord);
@@ -1496,6 +1498,7 @@ static void ending_nis_setup(void) {
 	if (s_numTraffic > 0)
 		traffic_make_all_disappear(&s_big->traffic);
 	s_endOn = s_nisOn = true;
+	s_endSec = sec;
 	s_nisSkip = false;
 	rlog("ending NIS %d: the player P%d; ZPM_Car slots %d %d %d %d", sec, pRank, s_endSlot[0], s_endSlot[1],
 	     s_endSlot[2], s_endSlot[3]);
@@ -1523,6 +1526,10 @@ static void race_step(float dt) {
 		if (s_rcLoadingSecs > 2.0f && !streaming) {
 			if (s_rcNext == RC_POST_RACE && s_endOn)
 				rlog("RaceCoordinator: loading done after %.1f s -- post-race, the ending NIS", (double)s_rcLoadingSecs);
+			if (s_rcNext == RC_POST_RACE) {  // ProcessRaceStage state 8: EnterPostRace
+				const RacingCar* pc = race_car(&s_race, 0);
+				ambstream_post_race(s_endOn ? s_endSec : 0, pc ? pc->finishRank : 0);
+			}
 			if (s_rcNext == RC_RACE_IN_PROGRESS) {
 				race_set_stage(&s_race, RACE_STAGE_COUNTDOWN);
 				rlog("RaceCoordinator: loading done -- race in progress, countdown");
