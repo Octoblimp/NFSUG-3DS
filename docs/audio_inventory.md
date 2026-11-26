@@ -34,7 +34,7 @@ classes it needs come from each bank's own Csis table in the `.AEM`.
 | `STRM_French/German/Italian/Japanese/Spanish_Speech_MB` | `.abk` only | -- | not shipped by the PC game (no `.ast`) |
 | `STRM_AMB_Stereo_MB` | 108 MB, 320 streams | EAXS_AmbStereoStream | ambstream.c: the zone's bed (#97) |
 | `STRM_AMB_MonoPoint_MB` | 9 MB, 92 streams | EAXS_AmbMonoStream | ambstream.c: the zone's point source (#97) |
-| `STRM_SpecialStream_MB` | 5 MB | EAXS_StreamManager::PlaySpecialStream | ported (#98; not the plane) |
+| `STRM_SpecialStream_MB` | 5 MB | EAXS_StreamManager::PlaySpecialStream | ported (#98; the plane #106) |
 | `*_PCD.abk` | small | -- | PC demo variants of the music / ambience tables; unused |
 
 ### Ambient streams (#97)
@@ -81,16 +81,21 @@ Ported in `ambstream.c` (2026-11-25); its header comment has the retail details:
   Car +0x85c), set each frame by `ProcessRace 0x80151594`, once each. The split-screen car's
   variants wait for `GetPlayerMixMode` == 1. ID 3 (the drag train, st3DMCTL_DragTrainSndObj)
   plays once on track 1201 (EAXSound +0x80, set by LoadInGameSoundBanks 0x8013395c).
-- In game mode 4 or 0x12, ID 4 (st3DMCTL_PlaneSndObj) plays once when EAXSound +0x8c is set:
+- In game mode 4 or 0x12, ID 4 (st3DMCTL_PlaneSndObj) plays when EAXSound +0x8c is set:
   `PlaneSoundObject::Update 0x8014ceb4` sets it on track 1004 while the plane is inside its
-  minimum distance.
+  minimum distance (`IsInsideMinDistance 0x80145b8c`: under st3DMCTL_PlaneSndObj_0 0x802c2610
+  +0x58, 150 m; +0x5c 200 m). `SoundObject::Update 0x8014be5c` moves the object with the
+  WorldObject, so it is the flying plane's distance. ProcessSpecialStreams' +0x230 latches as
+  it starts and clears when the plane is out of range and the stream has ended, so it can
+  play again.
 - The bank: 33 records, 3 per ID (`gnSTRMSpecialCase_CHMap 0x802c0b90`); the levels
   `gnSpecialCaseStreamVolumes 0x802c0fd0` (0x7fff for IDs 0, 1, 3; 0x5a81 for the others).
 
 `StopLowerPrioritySpecialStream 0x8015119c` makes room for a new stream when no channel is free.
 
-Ported (#98, ambstream.c): IDs 0, 1 and 3, unplaced, one at a time. Not ported: the plane (ID 4),
-which follows an animated world object the port doesn't have.
+Ported (#98, ambstream.c): IDs 0, 1 and 3, unplaced, one at a time. The plane (ID 4, #106) within
+150 m of worldobj.c's plane, placed at it (pan and a 150..200 m roll-off); it takes the ambience's
+point-source slot until it ends (retail has a slot for each).
 
 ## Stand-ins in what is ported
 
@@ -106,5 +111,5 @@ These are logged as PORT in the code (TASKS.md #75):
 - AI engines play only within 100 m, to save voices.
 - The bank index for upgrade levels 2..3 is a guess.
 - SetMixType(4) isn't ported.
-- Trolleys, the drag train and track 1004's plane need animated world objects the port doesn't
-  have yet.
+- The trolleys' and the drag train's sound objects (TrolleySoundObject, TrainSoundObject) are
+  not ported yet (#106).

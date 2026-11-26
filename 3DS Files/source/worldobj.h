@@ -29,5 +29,8 @@ void worldobj_free(void);
 void worldobj_update(float dt, const float player[3]);
 // After the scenery (opaque, then blended).
 void worldobj_draw(const C3D_Mtx* vp, const float eye[3]);
+// Track 1004's plane (XO_PlaneA_1b_01) where it is now; false with no plane. PlaneSoundObject
+// 0x8014cacc / SoundObject::Update 0x8014be5c follow it for the flyover (ambstream_set_plane).
+bool worldobj_plane_pos(float out[3]);
 // For the log: objects loaded / drawn last frame.
 void worldobj_stats(int* loaded, int* drawn);

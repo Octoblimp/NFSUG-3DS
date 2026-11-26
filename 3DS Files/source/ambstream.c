@@ -37,8 +37,8 @@
  *   (st3DMCTL_PlaneSndObj) plays when PlaneSoundObject::Update 0x8014ceb4 (track 1004 only) has
  *   the plane inside its minimum distance (EAXSound +0x8c). Levels gnSpecialCaseStreamVolumes.
  *   The split-screen car's IDs (+0x20c / +0x21c, GetPlayerMixMode 1) have no 3DS counterpart.
- * PORT: the plane (ID 4) isn't played: it follows track 1004's animated plane (XO_PlaneA_1b_01),
- * which the port doesn't have. The train (ID 3) plays unplaced at the GO (no train object for
+ * PORT: the plane (ID 4, #106) plays within 150 m of track 1004's plane (worldobj.c's
+ * XO_PlaneA_1b_01), placed at it, and takes the point source's slot until it ends. The train (ID 3) plays unplaced at the GO (no train object for
  * SetTrainObjectPositions), and IDs 0 / 1 unplaced (the player's car is the listener's). One
  * special stream at a time: a new one replaces the one playing (StopLowerPrioritySpecialStream
  * 0x8015119c isn't traced).
@@ -447,7 +447,18 @@ static Bank s_stereo, s_mono, s_special;
 // The special streams (#98): one at a time on the point source's slot (drag modes only, where
 // the point source never plays).
 static bool s_specialOn;
+static int s_specialId = -1;  // the ID on the slot while s_specialOn
 static u32 s_specialDone;  // the IDs played this race (ProcessSpecialStreams' once flags)
+// The plane's flyover (ID 4, #106): PlaneSoundObject::Update 0x8014ceb4 on track 1004 (game mode 4;
+// 0x12 is track 1109's, which has no plane). The plane's 3D mix, st3DMCTL_PlaneSndObj_0 0x802c2610:
+// IsInsideMinDistance 0x80145b8c is the distance to the listener under its +0x58, 150 m (+0x5c,
+// the far distance, 200 m). SoundObject::Update 0x8014be5c follows the WorldObject, so the
+// distance is to the plane as it flies. ProcessSpecialStreams' +0x230 (param_1[0x8c]) is set as
+// ID 4 starts and cleared once the plane is out of range and the stream has ended.
+#define PLANE_MIN  150.0f
+#define PLANE_MAX  200.0f
+static bool s_planeHave, s_planeLatch;
+static float s_planeAt[3];
 static u64 s_specialPlayed[SPECIAL_IDS];
 static u16 s_stereoFirst[STEREO_IDS];
 
@@ -641,6 +652,7 @@ void ambstream_race_start(int track, int raceType) {
 	s_tab = s_mode < (int)(sizeof k_mode / sizeof k_mode[0]) && k_mode[s_mode].row ? &k_mode[s_mode] : NULL;
 	s_racing = s_stereo.ok || s_mono.ok || s_special.ok;
 	s_specialDone = 0;
+	s_planeHave = s_planeLatch = false;
 	alog("track %d -> game mode 0x%x: %s%s", track, s_mode, s_tab ? "its zone table" : "no zone table, no beds",
 	     s_mode < 0x13 ? "" : "; no point sources (drag / drift)");
 }
@@ -866,6 +878,8 @@ static void bed_update(float dt, float speed) {
 	}
 }
 
+static void mix_point(const float eye[3], const float car[3], float dx, float dy, float d, float mn, float mx, float vol);
+
 static void mono_update(float dt, const float eye[3], const float car[3]) {
 	if (!s_mono.ok)
 		return;
@@ -909,9 +923,55 @@ static void mono_update(float dt, const float eye[3], const float car[3]) {
 mix:;
 	// The 3D mix: the distance's roll-off and the azimuth from the listener facing the car.
 	const float dx = s_monoAt[0] - eye[0], dy = s_monoAt[1] - eye[1];
-	const float d = sqrtf(dx * dx + dy * dy);
-	float g = d <= s_monoMin ? 1.0f : d >= s_monoMax ? 0.0f : 1.0f - (d - s_monoMin) / (s_monoMax - s_monoMin);
-	g *= s_monoVol * (s_monoFade < 0.0f ? 0.0f : s_monoFade);
+	mix_point(eye, car, dx, dy, sqrtf(dx * dx + dy * dy), s_monoMin, s_monoMax,
+	          s_monoVol * (s_monoFade < 0.0f ? 0.0f : s_monoFade));
+}
+
+// PlaySpecialStream 0x801512d4: the special bank's stream for `id` on the point source's slot
+// (the port has one slot for both: a special stream takes it from a point source, which comes
+// back when it ends).
+static void special_start(int id) {
+	const int k = pick(&s_specialPlayed[id], SPECIAL_PER_CH);
+	const int stream = id * SPECIAL_PER_CH + k;
+	if (s_specialOn || s_monoOn)
+		audioMusicStop(AUDIO_MUSIC_AMB_MONO);
+	s_monoOn = s_monoLeaving = false;
+	s_monoNext = 0;
+	s_specialOn = audioMusicPlayEa(AUDIO_MUSIC_AMB_MONO, s_special.ast, s_special.off[stream], AUDIO_BUS_SFX, false);
+	s_specialId = s_specialOn ? id : -1;
+	if (!s_specialOn) {
+		alog("special %d: stream %d did not start", id, stream);
+		return;
+	}
+	audioMusicSetPan(AUDIO_MUSIC_AMB_MONO, 1.0f, 1.0f);
+	audioMusicSetGain(AUDIO_MUSIC_AMB_MONO, id == 4 ? 0.0f : k_specialVol[id] / 32767.0f);
+	alog("special %d: stream %d", id, stream);
+}
+
+// ProcessSpecialStreams 0x80151360's drag branch (game modes 0x13..0x19, race stage 4): each ID
+// once a race.
+void ambstream_special(int id) {
+	if (!s_racing || s_paused || !s_special.ok || id < 0 || id >= SPECIAL_IDS || (s_specialDone & (1u << id)))
+		return;
+	if (s_mode < 0x13 || s_mode > 0x19)
+		return;  // the circuit branch's ID 4 is the plane's (ambstream_set_plane)
+	if (id == 3 && s_mode != 0x13)
+		return;  // the drag train: TheRaceParameters' track 1201 only
+	s_specialDone |= 1u << id;
+	special_start(id);
+}
+
+void ambstream_set_plane(const float pos[3]) {
+	s_planeHave = pos != NULL;
+	if (pos)
+		memcpy(s_planeAt, pos, sizeof s_planeAt);
+}
+
+// The listener's mix of a point at `at` (the azimuth from the view towards the car, as the point
+// source's): the pan and the linear roll-off between `mn` and `mx`, times `vol`.
+static void mix_point(const float eye[3], const float car[3], float dx, float dy, float d, float mn, float mx, float vol) {
+	float g = d <= mn ? 1.0f : d >= mx ? 0.0f : 1.0f - (d - mn) / (mx - mn);
+	g *= vol;
 	const u16 yaw = drivecam_batan(car[0] - eye[0], car[1] - eye[1]);
 	const u16 az = (u16)(yaw - drivecam_batan(dx, dy));  // 0 ahead, clockwise
 	const float s = sinf((float)az * (6.2831853f / 65536.0f));  // +1 right
@@ -921,28 +981,27 @@ mix:;
 	audioMusicSetGain(AUDIO_MUSIC_AMB_MONO, g);
 }
 
-// ProcessSpecialStreams 0x80151360's drag branch (game modes 0x13..0x19, race stage 4): each ID
-// once a race. PlaySpecialStream 0x801512d4 starts it on the special stream object.
-void ambstream_special(int id) {
-	if (!s_racing || s_paused || !s_special.ok || id < 0 || id >= SPECIAL_IDS || (s_specialDone & (1u << id)))
+// ProcessSpecialStreams' circuit branch (game mode 4 / 0x12) with PlaneSoundObject::Update.
+static void plane_update(const float eye[3], const float car[3]) {
+	if (!s_special.ok || (s_mode != 4 && s_mode != 0x12))
 		return;
-	if (s_mode < 0x13 || s_mode > 0x19)
-		return;  // the circuit branch's ID 4 (the plane) isn't ported; see the PORT note at the top
-	if (id == 3 && s_mode != 0x13)
-		return;  // the drag train: TheRaceParameters' track 1201 only
-	s_specialDone |= 1u << id;
-	const int k = pick(&s_specialPlayed[id], SPECIAL_PER_CH);
-	const int stream = id * SPECIAL_PER_CH + k;
-	if (s_specialOn)
-		audioMusicStop(AUDIO_MUSIC_AMB_MONO);
-	s_specialOn = audioMusicPlayEa(AUDIO_MUSIC_AMB_MONO, s_special.ast, s_special.off[stream], AUDIO_BUS_SFX, false);
-	if (!s_specialOn) {
-		alog("special %d: stream %d did not start", id, stream);
-		return;
+	float d = -1.0f, dx = 0.0f, dy = 0.0f;
+	if (s_planeHave) {
+		dx = s_planeAt[0] - eye[0];
+		dy = s_planeAt[1] - eye[1];
+		const float dz = s_planeAt[2] - eye[2];
+		d = sqrtf(dx * dx + dy * dy + dz * dz);
 	}
-	audioMusicSetPan(AUDIO_MUSIC_AMB_MONO, 1.0f, 1.0f);
-	audioMusicSetGain(AUDIO_MUSIC_AMB_MONO, k_specialVol[id] / 32767.0f);
-	alog("special %d: stream %d", id, stream);
+	const bool inside = d >= 0.0f && d < PLANE_MIN;
+	const bool playing = s_specialOn && s_specialId == 4;
+	if (inside && !s_planeLatch) {
+		s_planeLatch = true;
+		alog("the plane is %.0f m away: its flyover", (double)d);
+		special_start(4);
+	} else if (!inside && !playing)
+		s_planeLatch = false;
+	if (s_specialOn && s_specialId == 4)
+		mix_point(eye, car, dx, dy, d < 0.0f ? PLANE_MAX : d, PLANE_MIN, PLANE_MAX, k_specialVol[4] / 32767.0f);
 }
 
 void ambstream_update(float dt, int section, const float eye[3], const float car[3], float speed) {
@@ -951,13 +1010,16 @@ void ambstream_update(float dt, int section, const float eye[3], const float car
 	if (s_specialOn && (audioMusicFinished(AUDIO_MUSIC_AMB_MONO) || audioMusicFailed(AUDIO_MUSIC_AMB_MONO))) {
 		audioMusicStop(AUDIO_MUSIC_AMB_MONO);
 		s_specialOn = false;
+		s_specialId = -1;
 	}
 	if (section >= 0 && section != s_section) {
 		s_section = section;
 		zone_changed(section);
 	}
 	bed_update(dt, speed);
-	mono_update(dt, eye, car);
+	plane_update(eye, car);
+	if (!s_specialOn)
+		mono_update(dt, eye, car);
 }
 
 void ambstream_pause(bool paused) {
@@ -983,6 +1045,8 @@ void ambstream_stop(void) {
 	if (s_monoOn || s_specialOn)
 		audioMusicStop(AUDIO_MUSIC_AMB_MONO);
 	s_monoOn = s_monoLeaving = s_specialOn = false;
+	s_specialId = -1;
+	s_planeHave = s_planeLatch = false;
 	s_monoNext = 0;
 	s_racing = s_paused = false;
 	s_section = s_want = s_bed = s_monoIdx = -1;

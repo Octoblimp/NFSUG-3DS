@@ -97,4 +97,7 @@ are TRACKB chunk 0x36003 (0x20 each: +4 type, +8 data, +0xC direction bits, +0x1
 anims sampled per frame); `worldobj.c` reads the records and the 0x10009 / 0x10006 triggers from
 the race's TRACKB and runs sections 2..4. PORT: the train starts at its own speed when the player
 enters the trigger (no arrival timing); triggers fire once as the car enters; no collision; drawn
-to 600 m; the sounds of section 5 are not hooked yet.
+to 600 m. The plane's flyover (section 5) is ambstream.c's ID 4: `IsInsideMinDistance 0x80145b8c`
+compares the listener's distance to the plane (SoundObject::Update 0x8014be5c follows the
+WorldObject) with st3DMCTL_PlaneSndObj_0 0x802c2610 +0x58, 150 m. The trolley and train sound
+objects are not hooked yet.

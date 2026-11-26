@@ -2865,7 +2865,12 @@ void racescene_update(float dt, u32 held) {
 				carsim_position(&s_oppSim[i], op);
 				ugengine_ai_set(i - 1, carsim_rpm(&s_oppSim[i]), s_oppSim[i].info.max, s_oppSim[i].drvThr, op);
 			}
-		// EAXS_AmbStereoStream / EAXS_AmbMonoStream: the zone's ambience (#97).
+		// EAXS_AmbStereoStream / EAXS_AmbMonoStream: the zone's ambience (#97); PlaneSoundObject's
+		// flyover (#106).
+		{
+			float pp[3];
+			ambstream_set_plane(worldobj_plane_pos(pp) ? pp : NULL);
+		}
 		ambstream_update(dt, trackworld_drivable_section(), eye, sp, carsim_speed(&s_sim));
 		// EAXCollision: the player's live Collisions (stSoundCollision ends one whose last impulse is
 		// r13-0x7814 old: PORT 0.25 s).

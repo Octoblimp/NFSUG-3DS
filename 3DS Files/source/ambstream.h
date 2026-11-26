@@ -16,6 +16,9 @@ bool ambstream_special_init(const char* abk, const char* ast);
 // A drag race's special stream (ProcessSpecialStreams): 0 the player's engine blew, 1 the player's
 // car is totalled, 3 the train (track 1201) at the GO. Each plays once a race; others are ignored.
 void ambstream_special(int id);
+// Each frame before ambstream_update: track 1004's plane where it is now (worldobj_plane_pos), NULL
+// none. Within 150 m of the listener it plays its flyover (special stream ID 4, #106).
+void ambstream_set_plane(const float pos[3]);
 
 // A race starts (EAXSound::StartingRace 0x80133fac: the track picks the game mode, which picks the
 // zone tables). raceType is the quick race's QR_* (trackinfo.h).

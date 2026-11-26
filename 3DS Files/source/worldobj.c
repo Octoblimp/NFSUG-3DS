@@ -384,6 +384,18 @@ static void object_rows(const WoObj* o, float w[4][3]) {
 		w[3][c] = t[0] * o->place[0][c] + t[1] * o->place[1][c] + t[2] * o->place[2][c] + o->place[3][c];
 }
 
+bool worldobj_plane_pos(float out[3]) {
+	const u32 name = bstring_hash("XO_PlaneA_1b_01"), type = bstring_hash("WorldObject");
+	for (int i = 0; i < s_w.nObj; i++)
+		if (s_w.obj[i].type == type && s_w.obj[i].name == name) {
+			float w[4][3];
+			object_rows(&s_w.obj[i], w);
+			memcpy(out, w[3], 12);  // WorldObject::GetPosition: the node's translation
+			return true;
+		}
+	return false;
+}
+
 void worldobj_draw(const C3D_Mtx* vp, const float eye[3]) {
 	s_w.drawn = 0;
 	if (!s_w.nObj)
