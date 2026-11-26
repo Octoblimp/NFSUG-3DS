@@ -16020,7 +16020,7 @@ static struct {
 	int posLapAt;            // +0x40: WorldTimer at the last lap
 	int posShown;            // +0x44: the race time RaceTime shows
 	// LapCounter (ctor 0x800aed74)
-	int lapNumber, lapLaps, lapBest, lapCur;
+	int lapNumber, lapLaps, lapBest, lapCur, lapText;
 	int lapAt;               // +0x44: WorldTimer at the last lap
 	int lapShown;            // +0x48: the lap time CurrentLapTime shows
 	// WrongWIndi (ctor 0x800b0ca0)
@@ -16625,6 +16625,27 @@ static void hud_pos_update(const Race* r, const RacingCar* rc) {
 	fe_printf_at(s_hud.posTime, "%s", b);
 }
 
+// FEngGetTopLeft's x and FEngGetSize's width for a String: its text's width times the size's x;
+// the position is the left edge, the centre (justify 0x1) or the right edge (0x2).
+static float hud_str_left(int o, float* width) {
+	const FngWidget* w = &g_screen->widgets[o];
+	const FfnFont* f = NULL;
+	const char* t = widget_text(w);
+	f = widget_font(w);
+	const float sx = w->hasSize ? fes_data(&g_fes, o)[FES_SIZE] : 1.0f;
+	*width = (t && f) ? str_width(f, t) * sx : 0.0f;
+	const u32 j = w->hasJustify ? w->justify : 0;
+	const float x = fes_data(&g_fes, o)[FES_POS];
+	return (j & 0x1) ? x - *width * 0.5f : (j & 0x2) ? x - *width : x;
+}
+
+// FEngSetTopLeft's x for a String: the left edge back to its justified position.
+static void hud_str_set_left(int o, float left) {
+	float width;
+	const float now = hud_str_left(o, &width);
+	g_fes.obj[o].data[FES_POS] += left - now;
+}
+
 // LapCounter::Update 0x800aeee0.
 static bool hud_timer_set(int t);
 static void hud_lap_update(const Race* r, const RacingCar* rc) {
@@ -16636,7 +16657,12 @@ static void hud_lap_update(const Race* r, const RacingCar* rc) {
 		fe_set_visible_at(s_hud.lapLaps, true);
 	} else {
 		fe_set_visible_at(s_hud.lapLaps, false);
-		// LapText moves to LapNumber's right + 10: not yet (no free run in a quick race).
+		// LapText's left to LapNumber's right + 10 (0x80272ea0), its top kept.
+		if (s_hud.lapNumber >= 0 && s_hud.lapText >= 0) {
+			float w;
+			const float left = hud_str_left(s_hud.lapNumber, &w);
+			hud_str_set_left(s_hud.lapText, left + w + 10.0f);
+		}
 		if (lap > 0x62)
 			lap = 0x62;
 	}
@@ -17275,7 +17301,7 @@ static bool hud_open(void) {
 	s_hud.lapCur = hud_register(e, "CurrentLapTime");
 	hud_register(e, "BestLapTimeText");
 	hud_register(e, "CurrentLapTimeText");
-	hud_register(e, "LapText");
+	s_hud.lapText = hud_register(e, "LapText");
 	hud_register(e, "LapCounterBacking_1");
 	hud_register(e, "LapCounterBacking_2");
 	hud_register(e, "LapCounterBacking_3");
