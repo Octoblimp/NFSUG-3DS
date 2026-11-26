@@ -2,8 +2,8 @@
 
 Ghidra's decompiles of this image print every .sdata/.sbss access as
 `unaff_r13 + -0x1234`, because r13 is set once at boot and never in the
-function. The base is fixed: `bDefaultSeed` is at 0x8046D0A8 and the engine
-reads it as r13-0x7D38, so r13 == 0x80474DE0.
+function. The base is the ELF's `_SDA_BASE_` (0x803C86C0 in UG1's Speed.elf; the
+0x80474DE0 this script used before came from another game's image and was wrong).
 
 usage:
     r13.py -0x53b8 -0x5404 ...     # offsets, with or without the sign/0x
@@ -17,10 +17,9 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import gc_disasm as g  # noqa: E402
 
-R13 = 0x80474DE0
-
 data, secs = g.load()
 syms = g.symbols(data, secs)
+R13 = syms["_SDA_BASE_"][0]
 byaddr = sorted((v, n) for n, (v, _s) in syms.items())
 addrs = [v for v, _n in byaddr]
 

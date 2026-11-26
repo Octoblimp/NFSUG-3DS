@@ -67,7 +67,10 @@ Ported in `ambstream.c` (2026-11-25); its header comment has the retail details:
 - The mono bank's streams are 2-channel too. Some of its records have two parts, the first a
   stub of 1..8 samples; the second part plays after the first.
 - Ported since: the pre-race / countdown streams (IDs 0, 4) and the post-race win / loss
-  streams (IDs 1, 2; #104). Not ported (PORT notes in ambstream.c): the transition streams; the stream levels (fixed gains); the 3D roll-off (linear).
+  streams (IDs 1, 2; #104). The stream levels come from pnAmbStereoVolumeMaps / pnAmbMonoVolumeMaps (scaled; the mix's
+  global envelopes aren't modelled). The transition streams (gnAmbStereoTransitionMap: E1 / E2 ->
+  28, K2 -> 29, M3 -> 30) are dead in retail: nothing reads the ID ReMapAmbientStereoCodes stores.
+  Not ported: the 3D roll-off (linear).
 
 ### Special streams (#98)
 

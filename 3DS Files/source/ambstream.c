@@ -61,11 +61,18 @@
  * in over 8 s (+0x70 8000). The point sources go with the leave.
  * PORT: the post-race stream replays (1 s crossfade) when it ends, as the zone beds' PlayStream does.
  * A race with no intro NIS (a restart, a drag race) starts on its zone's bed, faded in over 2 s.
- * PORT: gnAmbStereoTransitionMap's streams (28..30, on manager +0x130 / +0x12c) aren't played.
+ * gnAmbStereoTransitionMap (E1 / E2 -> 28, K2 -> 29, M3 -> 30): ReMapAmbientStereoCodes stores it at
+ * manager +0x1f8, which nothing reads, and the control +0x130 / +0x5c UpdateStreams switches on
+ * are never stored (ppc_disp.py): retail never plays streams 28..30, so neither does the port.
  * PORT: +0x70 is taken as the crossfade's time for both channels (the old one fades out over
  * it too, at least 0.5 s); +0x6c / +0x68 aren't used.
- * PORT: the stream levels (EAXS_Streams +0x22c / +0x228, EAXMixMgr::AdjustVolume types 2 / 3)
- * aren't read: the beds play at AMB_BED_GAIN, the point sources at AMB_MONO_GAIN, on the SFX bus.
+ * The stream levels: SetupStartParameters 0x80153540 / UpdateVolume 0x801534e0 set +0x22c from the
+ * stream's volume map (+0x298, LoadInGameSoundBanks' AddStream: pnAmbStereoVolumeMaps ->
+ * 0x802c0e80, pnAmbMonoVolumeMaps -> 0x802c0efc) at the channel (+0x24c, the stream ID / mono
+ * channel); +0x228 stays 0x7fff for these. k_stereoVol / k_monoVol are those maps.
+ * PORT: EAXMixMgr::AdjustVolume's global envelopes (pause, race state, the channel types' ducks)
+ * aren't modelled: the levels are scaled by AMB_BED_SCALE / AMB_MONO_SCALE (by ear; a 0x5a81 bed
+ * plays at 0.55 as before), on the SFX bus.
  * PORT: the point source's roll-off is linear (full inside the pair's first distance, none past
  * its second; the horizontal distance from the camera), as ugengine.c's 3D mixer stand-in.
  */
@@ -83,8 +90,8 @@
 #include "drivecam.h"
 #include "trackinfo.h"
 
-#define AMB_BED_GAIN  0.55f
-#define AMB_MONO_GAIN 0.9f
+#define AMB_BED_SCALE  0.778f  // 0x5a81 (the usual zone bed) -> 0.55
+#define AMB_MONO_SCALE 0.9f
 #define BANK_MAX      400   // room for a bank's streams (320 in the stereo bank, 92 in the mono)
 #define STEREO_IDS    31
 #define MONO_CHANNELS 22
@@ -370,6 +377,18 @@ static const MonoSection k_monoSection[39] = {
 static const float k_minMax[8][2] = {  // gfAmbMCMinMaxDist 0x802c0ffc
 	{100, 600}, {100, 700}, {100, 800}, {100, 900}, {100, 500}, {100, 400}, {100, 350}, {100, 450},
 };
+// pnAmbStereoVolumeMaps 0x802c0e80 / pnAmbMonoVolumeMaps 0x802c0efc: each stream ID's / mono
+// channel's level (0x7fff full).
+static const u16 k_stereoVol[31] = {
+	0x6d60, 0x59d8, 0x59d8, 0x5208, 0x6d60, 0x5a81, 0x5a81, 0x5a81, 0x5a81, 0x5a81, 0x5a81, 0x5a81,
+	0x1cbc, 0x5a81, 0x5a81, 0x5a81, 0x2946, 0x5a81, 0x5a81, 0x5a81, 0x0fff, 0x0fff, 0x5a81, 0x43eb,
+	0x5a81, 0x6e3c, 0x5a81, 0x5a81, 0x5a81, 0x2a81, 0x5a81};
+static const u16 k_monoVol[22] = {
+	0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x0a73,
+	0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x0a73};
+static float bed_gain(int id) {
+	return AMB_BED_SCALE * (float)k_stereoVol[id] / 32767.0f;
+}
 static const u8 k_stereoCh[31] = {75, 4, 4, 6, 75, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6};  // gnStrmChannelMap_AmbStereo 0x802befc8
 // gbV3AmbientMonoPointPositions 0x803427e0 (x, y of each zone's four; filled by a static
 // initializer, 0x80158c6c, read here by emulating it): k_monoSection's order.
@@ -459,7 +478,7 @@ static const u16 k_introMs[25] = { 6733, 6500, 6400, 6733, 6067, 6400, 6400, 673
 // The point source.
 static int s_monoIdx = -1;  // the zone's k_monoSection entry, -1 none
 static bool s_monoOn;
-static float s_monoAt[2], s_monoMin, s_monoMax, s_monoFade;
+static float s_monoAt[2], s_monoMin, s_monoMax, s_monoFade, s_monoVol;
 static bool s_monoLeaving;
 static u32 s_monoNext;  // the playing record's second part, 0 none
 static int s_minMaxCnt;
@@ -641,7 +660,7 @@ static void bed_start(int id, float tIn, float tOut) {
 		return;
 	}
 	audioMusicSetGain(bed_slot(nx), 0.0f);
-	audioMusicFadeTo(bed_slot(nx), AMB_BED_GAIN, tIn);
+	audioMusicFadeTo(bed_slot(nx), bed_gain(id), tIn);
 	if (s_on[s_cur]) {
 		audioMusicFadeTo(bed_slot(s_cur), 0.0f, tOut);
 		s_stopIn[s_cur] = tOut + 0.1f;
@@ -650,7 +669,8 @@ static void bed_start(int id, float tIn, float tOut) {
 	s_stopIn[nx] = 0.0f;
 	s_cur = nx;
 	if (s_bed != id)
-		alog("bed: stream ID %d (stream %d, %d of %d), fading in over %.1f s", id, stream, k + 1, n, tIn);
+		alog("bed: stream ID %d (stream %d, %d of %d), fading in over %.1f s to %.2f", id, stream, k + 1, n, tIn,
+		     (double)bed_gain(id));
 	s_bed = id;
 	s_age = 0.0f;
 }
@@ -665,9 +685,9 @@ static bool bed_play_fixed(int id, int k, float tIn, float tOut) {
 		alog("fixed bed %d: stream %d did not start", id, stream);
 		return false;
 	}
-	audioMusicSetGain(bed_slot(nx), tIn > 0.0f ? 0.0f : AMB_BED_GAIN);
+	audioMusicSetGain(bed_slot(nx), tIn > 0.0f ? 0.0f : bed_gain(id));
 	if (tIn > 0.0f)
-		audioMusicFadeTo(bed_slot(nx), AMB_BED_GAIN, tIn);
+		audioMusicFadeTo(bed_slot(nx), bed_gain(id), tIn);
 	if (s_on[s_cur]) {
 		audioMusicFadeTo(bed_slot(s_cur), 0.0f, tOut);
 		s_stopIn[s_cur] = tOut + 0.1f;
@@ -878,6 +898,7 @@ static void mono_update(float dt, const float eye[3], const float car[3]) {
 		s_monoOn = true;
 		s_monoNext = s_mono.off2[stream];
 		s_monoFade = 0.0f;
+		s_monoVol = AMB_MONO_SCALE * (float)k_monoVol[ch] / 32767.0f;
 		alog("point source: channel %d stream %d at (%.0f, %.0f), %.0f..%.0f m", ch, stream, s_monoAt[0], s_monoAt[1],
 		     s_monoMin, s_monoMax);
 	}
@@ -890,7 +911,7 @@ mix:;
 	const float dx = s_monoAt[0] - eye[0], dy = s_monoAt[1] - eye[1];
 	const float d = sqrtf(dx * dx + dy * dy);
 	float g = d <= s_monoMin ? 1.0f : d >= s_monoMax ? 0.0f : 1.0f - (d - s_monoMin) / (s_monoMax - s_monoMin);
-	g *= AMB_MONO_GAIN * (s_monoFade < 0.0f ? 0.0f : s_monoFade);
+	g *= s_monoVol * (s_monoFade < 0.0f ? 0.0f : s_monoFade);
 	const u16 yaw = drivecam_batan(car[0] - eye[0], car[1] - eye[1]);
 	const u16 az = (u16)(yaw - drivecam_batan(dx, dy));  // 0 ahead, clockwise
 	const float s = sinf((float)az * (6.2831853f / 65536.0f));  // +1 right
