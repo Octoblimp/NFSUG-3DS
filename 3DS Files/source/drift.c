@@ -374,6 +374,10 @@ static void update_leader_board(const StyleInput* in, int playerId) {
 
 static int s_playerId;
 
+int drift_player_pos(void) {
+	return drift_leaderboard_pos(s_lbN > 0 ? s_lb[0].id : 0);
+}
+
 void drift_update(const StyleInput* in) {  // Update 0x800390c0
 	s_now = in->race->clock->timer;
 	s_playerId = s_lbN > 0 ? s_lb[0].id : 0;

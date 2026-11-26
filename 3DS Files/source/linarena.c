@@ -12,6 +12,15 @@ void* __real_linearAlloc(size_t size);
 void* __real_linearMemAlign(size_t size, size_t alignment);
 void  __real_linearFree(void* mem);
 void  __wrap_linearFree(void* mem);
+u32   __real_linearSpaceFree(void);
+
+// UG1 (TASKS.md #105): libctru's linear heap has no lock, and the track sections are now made
+// into models on trackworld.c's loader thread; every linear call goes through this one.
+#include <3ds/synchronization.h>
+static RecursiveLock s_linLock;
+__attribute__((constructor)) static void linLockInit(void) {
+	RecursiveLock_Init(&s_linLock);
+}
 
 // linearAlloc()'s own alignment, kept for every block so a texture or a pool
 // out of the arena is aligned exactly as one off the heap would be.
@@ -483,15 +492,25 @@ ArenaRun arena_make_run(u32 need, u32 maxBytes, const ArenaMover* mv, u32* moved
 // ---------------------------------------------------------------- the wrap
 
 void* __wrap_linearAlloc(size_t size) {
-	if (s_route != ARENA_OFF && s_base)
-		return arenaAlloc((u32)size, ARENA_ALIGN, s_route);
-	return __real_linearAlloc(size);
+	RecursiveLock_Lock(&s_linLock);
+	void* p = s_route != ARENA_OFF && s_base ? arenaAlloc((u32)size, ARENA_ALIGN, s_route) : __real_linearAlloc(size);
+	RecursiveLock_Unlock(&s_linLock);
+	return p;
 }
 
 void* __wrap_linearMemAlign(size_t size, size_t alignment) {
-	if (s_route != ARENA_OFF && s_base)
-		return arenaAlloc((u32)size, (u32)alignment, s_route);
-	return __real_linearMemAlign(size, alignment);
+	RecursiveLock_Lock(&s_linLock);
+	void* p = s_route != ARENA_OFF && s_base ? arenaAlloc((u32)size, (u32)alignment, s_route)
+	                                         : __real_linearMemAlign(size, alignment);
+	RecursiveLock_Unlock(&s_linLock);
+	return p;
+}
+
+u32 __wrap_linearSpaceFree(void) {
+	RecursiveLock_Lock(&s_linLock);
+	const u32 n = __real_linearSpaceFree();
+	RecursiveLock_Unlock(&s_linLock);
+	return n;
 }
 
 // #521 round 4: frees held back while the GPU is still drawing from the heap
@@ -507,21 +526,22 @@ void linarena_hold_frees(bool on) {
 }
 
 int linarena_release_held(void) {
+	RecursiveLock_Lock(&s_linLock);
 	const int n = s_holdN;
 	s_holdN = 0;
 	for (int i = 0; i < n; i++)
 		__wrap_linearFree(s_hold[i]);
+	RecursiveLock_Unlock(&s_linLock);
 	return n;
 }
 
 void __wrap_linearFree(void* mem) {
-	if (s_holdOn && mem && s_holdN < HOLD_MAX) {
+	RecursiveLock_Lock(&s_linLock);
+	if (s_holdOn && mem && s_holdN < HOLD_MAX)
 		s_hold[s_holdN++] = mem;
-		return;
-	}
-	if (owns(mem)) {
+	else if (owns(mem))
 		arenaFree(mem);
-		return;
-	}
-	__real_linearFree(mem);
+	else
+		__real_linearFree(mem);
+	RecursiveLock_Unlock(&s_linLock);
 }

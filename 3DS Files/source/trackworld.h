@@ -34,6 +34,9 @@ const u8* trackworld_trackb(u32* len);
 // Once a frame with the camera's position: finds its drivable section and pages the sections it
 // sees (the reads on a worker thread, at most one section made into a model per call).
 void trackworld_update(const float cam[3]);
+// PORT (#105): the sections made into models (on the loader thread) / unloaded since the last call,
+// and the loader's time making them.
+void trackworld_frame_stats(int* made, float* makeMs, int* evicted);
 // The player car's position and velocity (x, y) for the predicted zone (StreamingPositionEntry),
 // before trackworld_update each frame. Without it only the camera's sections are read.
 void trackworld_set_stream_position(const float pos[2], const float vel[2]);

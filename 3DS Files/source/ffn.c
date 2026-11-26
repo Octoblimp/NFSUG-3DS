@@ -148,12 +148,8 @@ static const u8* find_glyph(const FfnFont* f, u32 code) {
 // UG1: the glyph record is FONTCHAR (UG1 Speed.elf DWARF, src/MovieE.cpp, 0x10
 // bytes): index, width, height, u, v, advancey, xoffset, yoffset, numkern,
 // kernindex, advancex.
-bool ffn_glyph(const FfnFont* f, u32 code, FfnGlyph* out) {
-	if (!f)
-		return false;
-	const u8* g = find_glyph(f, code);
-	if (!g || f->stride != 16)
-		return false;
+static void fill_glyph(const FfnFont* f, const u8* g, FfnGlyph* out) {
+	out->index = (u16)((u32)(g - (f->hdr + f->glyphOfs)) / f->stride);
 	out->w = g[0x02];
 	out->h = g[0x03];
 	out->u = rd16(g + 0x04);
@@ -161,6 +157,24 @@ bool ffn_glyph(const FfnFont* f, u32 code, FfnGlyph* out) {
 	out->xoff = (s8)g[0x09];
 	out->yoff = (s8)g[0x0a];
 	out->advance = (s16)rd16(g + 0x0e);
+}
+
+bool ffn_glyph(const FfnFont* f, u32 code, FfnGlyph* out) {
+	if (!f)
+		return false;
+	const u8* g = find_glyph(f, code);
+	if (!g || f->stride != 16)
+		return false;
+	fill_glyph(f, g, out);
+	return true;
+}
+
+int ffn_glyph_count(const FfnFont* f) { return (f && f->stride == 16) ? f->count : 0; }
+
+bool ffn_glyph_at(const FfnFont* f, int index, FfnGlyph* out) {
+	if (!f || f->stride != 16 || index < 0 || index >= f->count)
+		return false;
+	fill_glyph(f, f->hdr + f->glyphOfs + (u32)index * f->stride, out);
 	return true;
 }
 

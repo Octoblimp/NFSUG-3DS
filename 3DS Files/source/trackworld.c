@@ -77,7 +77,10 @@ typedef struct {
 	s16 vis[MAX_VISIBLE];
 } Drivable;
 
-enum { SEC_IDLE, SEC_QUEUED, SEC_READ, SEC_LOADED, SEC_FAILED };
+// SEC_BUILD / SEC_BUILT (#105): the read bytes are being made into a model on the loader thread
+// (BUILD, the thread's) and it is done (BUILT, s->m set or NULL); the main thread takes BUILT to
+// LOADED or FAILED. The section's size is in s_loadedBytes from BUILD on.
+enum { SEC_IDLE, SEC_QUEUED, SEC_READ, SEC_LOADED, SEC_FAILED, SEC_BUILD, SEC_BUILT, SEC_NSTATES };
 // PORT: why a section is kept. Retail streams only the predicted zone's sections; the port keeps
 // the camera's drivable section's too (it draws those), and reads and keeps them first.
 enum { WANT_NONE, WANT_PREDICTED, WANT_CURRENT };
@@ -95,6 +98,7 @@ typedef struct {
 	volatile u8 want; // WANT_*: page()'s, read by the worker under s_lock
 	bool waitLogged;  // PORT: "waits for linear memory" logged
 	u32 retryAt;      // PORT: a model that failed for memory is read again from this frame (0 never)
+	u64 buildTicks;   // #105: the loader thread's make_model time
 	struct LodGroup* groups; // the file's LOD groups (track_pack.py), NULL in an older pack
 	int ngroups;
 	u16* list;        // the batches drawn this frame (lod_list), ascending
@@ -185,9 +189,17 @@ static u8* read_whole(const char* path, u32* len) {
 	const long n = ftell(f);
 	fseek(f, 0, SEEK_SET);
 	u8* d = n > 0 ? (u8*)malloc((size_t)n) : NULL;
-	if (d && fread(d, 1, (size_t)n, f) != (size_t)n) {
-		free(d);
-		d = NULL;
+	// #105: 64 KB reads, not one: a section is up to ~1.5 MB, and the music / ambience streams'
+	// block reads (audio.c's thread, same card) wait behind a whole one -- the user's hardware log
+	// had the music queue run dry while track 1003's L2 sections loaded.
+	for (long at = 0; d && at < n;) {
+		const size_t k = n - at < 0x10000 ? (size_t)(n - at) : 0x10000;
+		if (fread(d + at, 1, k, f) != k) {
+			free(d);
+			d = NULL;
+			break;
+		}
+		at += (long)k;
 	}
 	fclose(f);
 	if (d && len)
@@ -414,6 +426,8 @@ static bool load_index(const char* stream, int race) {
 	return true;
 }
 
+static void make_model(WSec* s);
+
 static void worker(void* arg) {
 	(void)arg;
 	while (!s_quit) {
@@ -421,6 +435,23 @@ static void worker(void* arg) {
 		for (;;) {
 			if (s_quit)
 				return;
+			// #105: a section to make into a model first (the main thread waits on it to draw).
+			int build = -1;
+			LightLock_Lock(&s_lock);
+			for (int i = 0; i < s_nsec && build < 0; i++)
+				if (s_sec[i].state == SEC_BUILD)
+					build = i;
+			LightLock_Unlock(&s_lock);
+			if (build >= 0) {
+				WSec* s = &s_sec[build];
+				const u64 t0 = svcGetSystemTick();
+				make_model(s);
+				s->buildTicks = svcGetSystemTick() - t0;
+				LightLock_Lock(&s_lock);
+				s->state = SEC_BUILT;
+				LightLock_Unlock(&s_lock);
+				continue;
+			}
 			int pick = -1;
 			LightLock_Lock(&s_lock);
 			for (int i = 0; i < s_nsec; i++)
@@ -609,6 +640,19 @@ static void read_groups(WSec* s) {
 	s->ngroups = (int)n;
 }
 
+// PORT (#105): this frame's main-thread section work, for the slow-frame log.
+static int s_fsMade, s_fsEvicted;
+static u64 s_fsMakeTicks;
+void trackworld_frame_stats(int* made, float* makeMs, int* evicted) {
+	*made = s_fsMade;
+	*makeMs = (float)s_fsMakeTicks * 1000.0f / (float)SYSCLOCK_ARM11;
+	*evicted = s_fsEvicted;
+	s_fsMade = s_fsEvicted = 0;
+	s_fsMakeTicks = 0;
+}
+
+// The read bytes into a model (s->m, NULL on failure) and the LOD groups; the bytes go. On the
+// loader thread while racing (#105), on the main thread at the start (trackworld_load).
 static void make_model(WSec* s) {
 	char name[40];
 	snprintf(name, sizeof(name), "%s.nfsc", s->stem);
@@ -616,17 +660,30 @@ static void make_model(WSec* s) {
 	s->m = model3d_load_mem(name, s->bytes, s->size);
 	free(s->bytes);
 	s->bytes = NULL;
-	s->state = s->m ? SEC_LOADED : SEC_FAILED;
-	if (s->m)
-		s_loadedBytes += s->size;
-	else
-		s->retryAt = s_frame + 30;  // as NFSU2-3DS's world.c: memory failures retry after 30 frames
 	if (!s->m)
 		wlog("%s: model3d_load_mem failed (%lu bytes; %lu KB loaded, linear free %lu KB)", name,
 		     (unsigned long)s->size, (unsigned long)(s_loadedBytes / 1024), (unsigned long)(linearSpaceFree() / 1024));
 }
 
+// The section's model is in (LOADED) or failed (FAILED, read again after 30 frames, as NFSU2-3DS's
+// world.c). Its size counts in s_loadedBytes while LOADED.
+static void model_done(WSec* s) {
+	if (s->m) {
+		s->state = SEC_LOADED;
+		s_loadedBytes += s->size;
+	} else {
+		free(s->groups);
+		free(s->list);
+		s->groups = NULL;
+		s->list = NULL;
+		s->ngroups = s->nlist = 0;
+		s->state = SEC_FAILED;
+		s->retryAt = s_frame + 30;
+	}
+}
+
 static void unload(WSec* s) {
+	s_fsEvicted++;
 	model3d_free(s->m);
 	s->m = NULL;
 	free(s->groups);
@@ -805,6 +862,7 @@ bool trackworld_load(const char* gameDir, int race, const char* stream, bool rev
 			continue;
 		}
 		make_model(s);
+		model_done(s);
 		s->lastSeen = s_frame;
 		s->want = WANT_CURRENT;  // drawn before the first page()
 		n++;
@@ -863,6 +921,8 @@ void trackworld_free(void) {
 	for (int i = 0; i < s_nsec; i++) {
 		model3d_free(s_sec[i].m);
 		free(s_sec[i].bytes);
+		free(s_sec[i].groups);
+		free(s_sec[i].list);
 	}
 	free(s_sec);
 	s_sec = NULL;
@@ -921,15 +981,15 @@ void trackworld_update(const float cam[3]) {
 	if (s_cur != was)
 	{
 		// PORT (diagnostics): the wanted sections by state.
-		int n[6] = { 0 };
+		int n[SEC_NSTATES] = { 0 };
 		for (int i = 0; i < s_nsec; i++)
-			if (wanted_num(s_sec[i].num) && s_sec[i].state >= 0 && s_sec[i].state < 6)
+			if (wanted_num(s_sec[i].num) && s_sec[i].state >= 0 && s_sec[i].state < SEC_NSTATES)
 				n[s_sec[i].state]++;
 		wlog("drivable section %d -> %d (wanted: %d loaded, %d read, %d queued, %d idle, %d failed; %lu KB, linear free %lu KB; predicted %d)",
 		     was >= 0 ? s_drv[was].num : -1, trackworld_drivable_section(), n[SEC_LOADED], n[SEC_READ], n[SEC_QUEUED],
 		     n[SEC_IDLE], n[SEC_FAILED], (unsigned long)(s_loadedBytes / 1024), (unsigned long)(linearSpaceFree() / 1024),
 		     s_spZone);
-		s_late += (u32)(n[SEC_READ] + n[SEC_QUEUED] + n[SEC_IDLE]);
+		s_late += (u32)(n[SEC_READ] + n[SEC_QUEUED] + n[SEC_IDLE] + n[SEC_BUILD] + n[SEC_BUILT]);
 		s_changes++;
 	}
 	if (s_spZone != wasPred && s_spZone >= 0)
@@ -942,8 +1002,25 @@ void trackworld_update(const float cam[3]) {
 		s_changes = s_late = s_predChanges = 0;
 	}
 	page();
-	// One read section a frame becomes a model (the copy into linear memory is the cost): the
-	// camera's first, then the predicted zone's.
+	// #105: a model the loader thread finished is drawn from now on.
+	bool building = false;
+	for (int i = 0; i < s_nsec; i++) {
+		WSec* s = &s_sec[i];
+		LightLock_Lock(&s_lock);
+		const int st = s->state;
+		LightLock_Unlock(&s_lock);
+		if (st == SEC_BUILT) {
+			s_loadedBytes -= s->size;  // reserved at BUILD
+			model_done(s);
+			s_fsMade++;
+			s_fsMakeTicks += s->buildTicks;
+		} else if (st == SEC_BUILD)
+			building = true;
+	}
+	if (building)
+		return;
+	// One read section at a time becomes a model (the copy into linear memory is the cost; on the
+	// loader thread, #105): the camera's first, then the predicted zone's.
 	for (int level = WANT_CURRENT; level >= WANT_NONE; level--) {
 		for (int i = 0; i < s_nsec; i++) {
 			WSec* s = &s_sec[i];
@@ -968,7 +1045,11 @@ void trackworld_update(const float cam[3]) {
 				continue;
 			}
 			s->waitLogged = false;
-			make_model(s);
+			s_loadedBytes += s->size;  // reserved while it builds
+			LightLock_Lock(&s_lock);
+			s->state = SEC_BUILD;
+			LightLock_Unlock(&s_lock);
+			LightEvent_Signal(&s_go);
 			return;
 		}
 	}

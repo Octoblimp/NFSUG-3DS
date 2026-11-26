@@ -87,6 +87,7 @@ uint32_t drift_take_nifty(void);
 // (out NULL: just how many are on it.)
 int drift_leaderboard(DriftLbEntry* out, int max);
 int drift_leaderboard_pos(int id);   // GetLeaderBoardPos: 1.., 0 not on it
+int drift_player_pos(void);          // the player's GetLeaderBoardPos (RacePosition's drift branch)
 // +0x38[lap - 1]: the player's place at the end of each lap (1..9), 0 none.
 int drift_lap_pos(int lap);
 // Race::Update 0x80036e24's store into Player +0xa3c (DriftManager +0x38) for a forced finish.

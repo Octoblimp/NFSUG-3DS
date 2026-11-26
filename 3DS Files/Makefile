@@ -46,7 +46,7 @@ APP_AUTHOR		:= Octoblimp
 # MINOR has 6 bits (0..63), MICRO 4 (0..15).
 APP_VERSION_MAJOR	:= 0
 APP_VERSION_MINOR	:= 3
-APP_VERSION_MICRO	:= 2
+APP_VERSION_MICRO	:= 3
 
 # The HOME Menu banner (a spinning 3D logo, CGFX), its stereo sound and the
 # icon, made from the PC data by tools/make_banner.py (build_cia.ps1 runs it
@@ -90,8 +90,8 @@ ASFLAGS	:=	-g $(ARCH)
 # TASKS.md #349). The fopen / stat wraps lay the data mods in GameDir/mods
 # over the stock files (source/modfs.h, TASKS.md #320).
 LDFLAGS	=	-specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) \
-		-Wl,--wrap=linearAlloc,--wrap=linearMemAlign,--wrap=linearFree,--wrap=fread \
-		-Wl,--wrap=C3D_FrameBegin,--wrap=C3D_FrameEnd
+		-Wl,--wrap=linearAlloc,--wrap=linearMemAlign,--wrap=linearFree,--wrap=linearSpaceFree,--wrap=fread \
+		-Wl,--wrap=C3D_FrameBegin,--wrap=C3D_FrameEnd,--wrap=C2D_SceneSize
 # UG1: the fopen/stat (modfs) wraps come back with that module, which is not copied yet
 # (TASKS.md #30-#36). The fread wrap came with loadpump (#95, the loading screen).
 

@@ -39,8 +39,10 @@
 #include "fescript.h"
 #include "femusic.h"
 #include "fespeech.h"
+#include "ambstream.h"
 #include "fesound.h"
 #include "ffn.h"
+#include "fontatlas.h"
 #include "heapcfg.h"
 #include "fng.h"
 #include "jdlz.h"
@@ -51,8 +53,11 @@
 #include "miniworld.h"
 #include "model3d.h"
 #include "pcprofile.h"
+#include "display.h"
+#include "topres.h"
 #include "quickrace.h"
 #include "racescene.h"
+#include "trackworld.h"
 #include "brandom.h"
 #include "trackinfo.h"
 #include "trackmap.h"
@@ -1160,7 +1165,6 @@ static void draw_line(const FfnFont* f, const char* s, float x, float y, float s
 	C2D_Image page = find_image(ffn_hash(f));
 	if (!page.tex || !s)
 		return;
-	const float tw = (float)page.tex->width, th = (float)page.tex->height;
 	const float w = str_width(f, s) * scale;
 	const float h = (float)ffn_line_height(f) * scale;
 	if (justify & 0x1)
@@ -1207,13 +1211,19 @@ static void draw_line(const FfnFont* f, const char* s, float x, float y, float s
 				// half a texel of the atlas's border on every side (every shipped font keeps glyphs
 				// at least 1 texel apart and 1 in from the edge), so it always covers a pixel and the
 				// filter still reads the stroke; the outermost sample is the gap texel's centre.
+				// PORT: from fontatlas.c's repack, where the mip levels hold no other glyph's
+				// edges (fontatlas.h); the page itself if it could not be made.
+				C3D_Tex* gt = page.tex;
+				u16 gu = g.u, gv = g.v;
+				fontatlas_glyph(f, page.tex, &g, &gt, &gu, &gv);
+				const float tw = (float)gt->width, th = (float)gt->height;
 				const float pad = scale < 1.0f ? 0.5f : 0.0f;
 				Tex3DS_SubTexture st = {
 					(u16)(g.w + 2.0f * pad), (u16)(g.h + 2.0f * pad),
-					(g.u - pad) / tw, 1.0f - (g.v - pad) / th,
-					(g.u + g.w + pad) / tw, 1.0f - (g.v + g.h + pad) / th,
+					(gu - pad) / tw, 1.0f - (gv - pad) / th,
+					(gu + g.w + pad) / tw, 1.0f - (gv + g.h + pad) / th,
 				};
-				C2D_Image gi = { page.tex, &st };
+				C2D_Image gi = { gt, &st };
 				const float gx = x + (g.xoff - pad) * scale, gy = y + (g.yoff - pad) * scale;
 				if (g_textAngle != 0.0f) {
 					const C2D_DrawParams dp = {
@@ -2182,7 +2192,7 @@ static void stereo_set(bool on) {
 		GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
 	else
 		C3D_RenderTargetDetachOutput(s_topRight);
-	gfxSet3D(on);
+	topres_set_stereo(on);  // gfxSet3D, after leaving the 800 x 240 mode (topres.h)
 	ulog("Stereo3D: %s", on ? "on" : "off");
 }
 static C3D_RenderTarget* s_botTarget;  // the bottom screen's (citro2d's)
@@ -11680,7 +11690,8 @@ static bool opt_row_has_value(int row) {
 static const bool k_optForceFeedbackDevice = false;
 
 // What a page's select asked for once the page closes (the PC switches packages, 0x4f0800).
-enum { OPT_SWITCH_NONE, OPT_SWITCH_TRAILER, OPT_SWITCH_HUD, OPT_SWITCH_SAVE, OPT_SWITCH_LOAD };
+enum { OPT_SWITCH_NONE, OPT_SWITCH_TRAILER, OPT_SWITCH_HUD, OPT_SWITCH_SAVE, OPT_SWITCH_LOAD,
+	OPT_SWITCH_GRAPHICS };
 static int s_optSwitch;
 static int s_optReturnRow = -1;
 
@@ -11921,9 +11932,9 @@ static void opt_scroll_row(int row, int n, int d) {
 		s_optSwitch = OPT_SWITCH_HUD;
 		return;
 	case OPR_GRAPHICS:
-		// 0x4d08b0 on select: the PC's graphics card setup. PORT: no 3DS counterpart.
+		// 0x4d08b0 on select: 0x777cc4 = the row, then PC_graphics.fng (run_gfx_options, #100).
 		if (!d)
-			ulog("OptionsMenu: Configure Graphics Card -- the PC's video setup, no 3DS counterpart");
+			s_optSwitch = OPT_SWITCH_GRAPHICS;
 		return;
 	case OPR_CONFIGPAD:
 		// 0x4d0350 on select: 0x735e2c = the input device (from 0x735e28's bits), 0x777cc4 = the
@@ -12178,7 +12189,7 @@ static bool run_options_page(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 				opt_scroll_row(k_optPages[page].row[cur], cur + 1, 0);
 			if (s_optSwitch != OPT_SWITCH_NONE) {  // 0x4f0800: the page goes, the package after it comes
 				if (s_optSwitch == OPT_SWITCH_HUD || s_optSwitch == OPT_SWITCH_SAVE
-					|| s_optSwitch == OPT_SWITCH_LOAD)
+					|| s_optSwitch == OPT_SWITCH_LOAD || s_optSwitch == OPT_SWITCH_GRAPHICS)
 					s_optReturnRow = cur;
 				done = true;
 			}
@@ -12983,6 +12994,316 @@ static bool run_hud_options(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 	return alive;
 }
 
+// ---- Options > Display > Configure Graphics Card (TASKS.md #100) ------------------------------
+// The PC's two graphics screens (Speed.exe only; the GC has none). The settings are display.h's.
+//
+// PC_graphics.fng (FRONTB): ctor 0x414c40 (vtable 0x6cbe64), NotificationMessage 0x414f60,
+// Refresh 0x414f00, ScrollResolution 0x415120, DrawResolution 0x4151c0. Left / right / select
+// on the current button (its hash):
+//   DefaultSetting 0xCBBD95E2: any of the three opens GenericDialog.fng {0xF581CB6D, 0x639 ->
+//     0xE5707304, 0x541389E5 -> 0x33120188}; 0xE5707304 runs the auto-detect (FUN_00410a00: a
+//     benchmark picks the level, then the preset) and Refresh.
+//   Customize 0xA936C3A2: select switches to PC_customize_graphics.fng.
+//   CardetailOption 0xF81C7981: the slider (CardetailSliderBase_1, bars CardetailSlider_1_1..3,
+//     min 1, max 3, step 1; the ctor's value PERFORMANCE + 1, clamped) steps (0x415ba0), then the
+//     preset FUN_00410ed0(value - 1) -- on select too. So the slider sets levels 0..2; only the
+//     auto-detect gives 3.
+//   ResolutionOption 0x823CE9AC: the mode index (from RES) steps through 0..4, wrapping, past the
+//     modes the card can't do (0x71b7b0[]); DrawResolution shows Res_0<n + 1>, hides the others.
+//     PORT (the user, 2026-11-26): the row picks the top screen's resolution instead -- Auto
+//     (800 x 240 with the 3D slider off, 400 x 240 with it on) or 400 x 240 (topres.h); Res_01
+//     shows it, the PC's other mode strings stay hidden.
+// Back (0x911AB364): RES = the index, then MU_Options_PC.fng.
+#define GFX_BTN_DEFAULT    0xCBBD95E2u
+#define GFX_BTN_CUSTOMIZE  0xA936C3A2u
+#define GFX_BTN_DETAIL     0xF81C7981u
+#define GFX_BTN_RES        0x823CE9ACu
+#define GFX_MSG_AUTODETECT 0xE5707304u
+#define GFX_MSG_NO         0x33120188u
+
+// The PC's slider (cVolSlider, as the Options page's): a base image and bars; Draw shows the
+// first (int)(cur / max * (count + 0.05)) bars.
+#define GFXS_BARS 4
+typedef struct {
+	int base, bar[GFXS_BARS], count;
+	float min, max, cur, step;
+} GfxSlider;
+
+static void gfxs_init(GfxSlider* s, const char* base, const char* prefix, int count, float min,
+		float max, float cur) {
+	s->base = fe_find_object(fe_hash_upper(base));
+	s->count = count < GFXS_BARS ? count : GFXS_BARS;
+	for (int k = 0; k < GFXS_BARS; k++) {
+		char b[48];
+		snprintf(b, sizeof b, "%s%d", prefix, k + 1);
+		s->bar[k] = k < s->count ? fe_find_object(fe_hash_upper(b)) : -1;
+	}
+	s->min = min;
+	s->max = max;
+	s->step = 1.0f;
+	s->cur = cur > max ? max : cur < min ? min : cur;
+}
+
+static void gfxs_draw(const GfxSlider* s) {
+	const int n = s->max > 0.0f ? (int)(s->cur / s->max * ((float)s->count + 0.05f)) : 0;
+	for (int k = 0; k < s->count; k++)
+		if (s->bar[k] >= 0)
+			g_objInvisible[s->bar[k]] = k >= n;
+}
+
+// 0x415ba0 and its siblings: left -step, right +step, clamped to max then min; then Draw.
+static void gfxs_scroll(GfxSlider* s, int d) {
+	s->cur += (float)d * s->step;
+	if (s->cur > s->max)
+		s->cur = s->max;
+	if (s->cur < s->min)
+		s->cur = s->min;
+	gfxs_draw(s);
+}
+
+// PORT: Res_01 shows the port's choice (display.h's DISPLAY_RES_*); Res_02..05 stay hidden.
+static void gfx_res_draw(int res) {
+	for (int k = 0; k < 5; k++) {
+		char b[16];
+		snprintf(b, sizeof b, "Res_%02d", k + 1);
+		fe_set_visible(fe_hash_upper(b), k == 0);
+	}
+	const int o = fe_find_object(fe_hash_upper("Res_01"));
+	if (o >= 0)
+		fe_printf_at(o, "%s", res == DISPLAY_RES_400 ? "400x240"
+			: topres_wide_supported() ? "Auto" : "Auto (400x240)");
+}
+
+static bool run_gfx_customize(C3D_RenderTarget* top, C3D_RenderTarget* bot);
+
+// Returns false when the app is closing.
+static bool run_gfx_options(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
+	// PORT: up / down walk the buttons top to bottom as the package places them.
+	static const u32 k_order[] = { GFX_BTN_RES, GFX_BTN_DETAIL, GFX_BTN_CUSTOMIZE, GFX_BTN_DEFAULT };
+	const int n = (int)(sizeof k_order / sizeof k_order[0]);
+	int cur = 0;
+	int res = GFX(RES);
+	bool alive = true, done = false, reload = true;
+	GfxSlider detail;
+	while (alive && !done) {
+		if (reload) {  // the ctor, or the package again after Customize's back
+			reload = false;
+			if (!load_screen("PC_graphics.fng"))
+				return true;
+			gfxs_init(&detail, "CardetailSliderBase_1", "CardetailSlider_1_", 3, 1.0f, 3.0f,
+				(float)(GFX(PERFORMANCE) + 1));
+			gfxs_draw(&detail);
+			gfx_res_draw(res);
+			fes_set_current_button(&g_fes, fe_find_object(k_order[cur]));
+			layout_screen();
+			char dsc[400];
+			display_describe(&g_display, dsc, sizeof dsc);
+			ulog("PCGraphicsScreen: PC_graphics.fng, detail %d, mode %d; %s", (int)detail.cur, res, dsc);
+		}
+		alive = aptMainLoop();
+		if (!alive)
+			break;
+		hidScanInput();
+		const u32 raw = fe_keys_down();
+		fe_tick();
+		u32 m;
+		int from;
+		while (fes_pop_game_message(&g_fes, &m, &from)) {
+		}
+		const u32 down = g_dlg.open ? 0 : raw;
+		if (g_dlg.open && dialog_frame(raw) == GFX_MSG_AUTODETECT) {
+			// FUN_00410a00, then Refresh (0x414f00). PORT: no benchmark; the first-run level.
+			display_apply_level(&g_display, DISPLAY_FIRST_RUN_LEVEL);  // RES is left alone
+			detail.cur = (float)(GFX(PERFORMANCE) + 1);
+			gfxs_scroll(&detail, 0);
+			layout_screen();
+			ulog("PCGraphicsScreen: default settings -- level %d (PORT: the first-run pick)",
+			     DISPLAY_FIRST_RUN_LEVEL);
+		}
+		if (down & (KEY_UP | KEY_DOWN)) {
+			cur = (cur + ((down & KEY_DOWN) ? 1 : n - 1)) % n;
+			fes_set_current_button(&g_fes, fe_find_object(k_order[cur]));
+			fesound_event((down & KEY_DOWN) ? FE_SOUND_MENU_DOWN : FE_SOUND_MENU_UP);
+		}
+		const int d = (down & KEY_LEFT) ? -1 : (down & KEY_RIGHT) ? 1 : 0;
+		const bool sel = (down & KEY_A) != 0;
+		if (d || sel) {
+			switch (k_order[cur]) {
+			case GFX_BTN_DEFAULT: {
+				// PORT: the dialog's back is No (0x33120188).
+				const DialogConfig cfg = { 0xF581CB6Du, 0x639u, GFX_MSG_AUTODETECT, 0x541389E5u,
+					GFX_MSG_NO, GFX_MSG_NO, DLG_BUTTON1 };
+				fesound_event(FE_SOUND_SUMMON_DIALOG);
+				dialog_open("GenericDialog.fng", &cfg, NULL);
+				break;
+			}
+			case GFX_BTN_CUSTOMIZE:
+				if (sel) {
+					fesound_event(FE_SOUND_MENU_SELECT);
+					if (!run_gfx_customize(top, bot))
+						return false;
+					reload = true;
+				}
+				break;
+			case GFX_BTN_DETAIL:
+				gfxs_scroll(&detail, d);
+				display_apply_level(&g_display, (int)(detail.cur - 1.0f));
+				layout_screen();
+				if (d)
+					fesound_event(d < 0 ? FE_SOUND_SLIDER_LEFT : FE_SOUND_SLIDER_RIGHT);
+				ulog("PCGraphicsScreen: detail %d -- preset %ld", (int)detail.cur, (long)GFX(PERFORMANCE));
+				break;
+			case GFX_BTN_RES:
+				// ScrollResolution, PORT: Auto <-> 400 x 240, applied at once (the next frame
+				// switches the top screen; topres.h) so the change shows on the backdrop.
+				if (d) {
+					res = res == DISPLAY_RES_400 ? DISPLAY_RES_AUTO : DISPLAY_RES_400;
+					g_display.v[GFX_RES] = res;
+					gfx_res_draw(res);
+					layout_screen();
+					fesound_event(d < 0 ? FE_SOUND_MENU_LEFT : FE_SOUND_MENU_RIGHT);
+					ulog("PCGraphicsScreen: resolution %s", res == DISPLAY_RES_400 ? "400 x 240" : "Auto");
+				}
+				break;
+			}
+		}
+		if (down & KEY_B) {  // 0x911AB364: RES, then MU_Options_PC.fng
+			g_display.v[GFX_RES] = res;
+			fesound_event(FE_SOUND_MENU_BACK);
+			ulog("PCGraphicsScreen: back -- MU_Options_PC.fng (Display)");
+			done = true;
+		}
+		frame_begin(top, bot);
+		draw_backdrop();
+		C2D_SceneBegin(bot);
+		draw_menu_bg();
+		draw_screen();
+		dialog_draw();
+		frame_end();
+	}
+	if (g_dlg.open)
+		dialog_pop();
+	return alive;
+}
+
+// PC_customize_graphics.fng (GLOBALB): ctor 0x4155b0 (vtable 0x6cbcfc), dtor 0x415930 (the caps'
+// clamp FUN_00410ce0), NotificationMessage 0x415970, Fill 0x4160b0 (on 0x361759DE), Apply
+// 0x416a40 (on back), Toggle 0x416a10, DrawOnOff 0x4169b0.
+// DrawOnOff: option i's on_option_<i + 1> visible and off_option_<i + 1> hidden when its value is
+// non-zero, the other way round at 0. Left / right on a toggle row flip its value (select does
+// nothing); on a slider row they step the slider. Back: Apply -- each toggle's value, each
+// slider's (int) value -- then back to PC_graphics.fng.
+// The sliders (cVolSlider, min 0, step 1, max the card's cap): car env map (Carenvmap*, 3 bars),
+// road reflection (reflect_freq_*, 2), world detail (WorldGeometry*, 3), car shadow
+// (car_shadow_*, 3). PORT: the 3DS has no caps; each max is the option's top value (3, 2, 3, 2)
+// and no row is greyed (a cap of 0 greys it on the PC, 0x317ECC0E).
+enum { GC_SLIDER_NONE = -1, GC_SLIDER_ENV, GC_SLIDER_REFL, GC_SLIDER_WORLD, GC_SLIDER_SHADOW, GC_SLIDERS };
+static const struct {
+	u32 button;  // the option's button (its name's hash)
+	int key;     // display.h's
+	int slider;
+} k_gfxCustom[] = {
+	{ 0x72E05B95u, GFX_ENVMAP, GC_SLIDER_ENV },           // car_env_option
+	{ 0x40F25307u, GFX_WORLDENVMAP, GC_SLIDER_NONE },     // world_env_option
+	{ 0xDF815D72u, GFX_SHADOW, GC_SLIDER_SHADOW },        // car_shadow_option
+	{ 0x9E8CA9D6u, GFX_HEADLIGHTS, GC_SLIDER_NONE },      // car_headlight_option
+	{ 0x99278529u, GFX_CROWD, GC_SLIDER_NONE },           // crowds_option
+	{ 0xFF2E6B0Du, GFX_ROADREFLECTION, GC_SLIDER_REFL },  // reflect_frequency_option
+	{ 0x8C99B2FDu, GFX_LIGHTSTREAKS, GC_SLIDER_NONE },    // light_trails_option
+	{ 0x09B9CF87u, GFX_LIGHTGLOW, GC_SLIDER_NONE },       // light_glow_option
+	{ 0x5D2AF1F3u, GFX_FOG, GC_SLIDER_NONE },             // fog_option
+	{ 0xD9869C6Cu, GFX_ANIMATEDTEXTURE, GC_SLIDER_NONE }, // anim_texture_option
+	{ 0x8DF2A852u, GFX_PARTICLESYSTEMS, GC_SLIDER_NONE }, // part_system_option
+	{ 0xAE5C3F41u, GFX_MOTIONBLUR, GC_SLIDER_NONE },      // motion_blur_option
+	{ 0x01F86C18u, GFX_CARLOD, GC_SLIDER_NONE },          // car_geometry_option
+	{ 0x76C8DACAu, GFX_WORLDLOD, GC_SLIDER_WORLD },       // world_geometry_option
+};
+#define GC_OPTIONS ((int)(sizeof k_gfxCustom / sizeof k_gfxCustom[0]))
+
+static void gfx_custom_onoff(const s32* val) {
+	for (int i = 0; i < GC_OPTIONS; i++) {
+		char b[24];
+		snprintf(b, sizeof b, "on_option_%02d", i + 1);
+		fe_set_visible(fe_hash_upper(b), val[i] != 0);
+		snprintf(b, sizeof b, "off_option_%02d", i + 1);
+		fe_set_visible(fe_hash_upper(b), val[i] == 0);
+	}
+}
+
+static bool run_gfx_customize(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
+	if (!load_screen("PC_customize_graphics.fng"))
+		return true;
+	// PORT: up / down walk the rows top to bottom as the package places them. Fog's row is at
+	// y 380, below the screen (fog does nothing on the PC: display.h), so it is left out.
+	static const int k_order[] = { 0, 1, 2, 3, 12, 4, 13, 5, 6, 7, 9, 10, 11 };
+	const int n = (int)(sizeof k_order / sizeof k_order[0]);
+	s32 val[GC_OPTIONS];
+	for (int i = 0; i < GC_OPTIONS; i++)
+		val[i] = g_display.v[k_gfxCustom[i].key];
+	GfxSlider sl[GC_SLIDERS];
+	gfxs_init(&sl[GC_SLIDER_ENV], "CarenvmapSliderBase_1", "CarenvmapSlider_1_", 3, 0.0f, 3.0f,
+		(float)GFX(ENVMAP));
+	gfxs_init(&sl[GC_SLIDER_REFL], "reflect_freq_SliderBase_1", "reflect_freq_Slider_1_", 2, 0.0f,
+		2.0f, (float)GFX(ROADREFLECTION));
+	gfxs_init(&sl[GC_SLIDER_WORLD], "WorldGeometrySliderBase_1", "WorldGeometrySlider_1_", 3, 0.0f,
+		3.0f, (float)GFX(WORLDLOD));
+	gfxs_init(&sl[GC_SLIDER_SHADOW], "car_shadow_SliderBase_1", "car_shadow_Slider_1_", 3, 0.0f,
+		2.0f, (float)GFX(SHADOW));
+	for (int s = 0; s < GC_SLIDERS; s++)
+		gfxs_draw(&sl[s]);
+	gfx_custom_onoff(val);
+	int cur = 0;
+	fes_set_current_button(&g_fes, fe_find_object(k_gfxCustom[k_order[cur]].button));
+	layout_screen();
+	ulog("PCCustomizeGraphicsScreen: PC_customize_graphics.fng");
+	bool alive = false, done = false;
+	while ((alive = aptMainLoop()) && !done) {
+		hidScanInput();
+		const u32 down = fe_keys_down();
+		fe_tick();
+		u32 m;
+		int from;
+		while (fes_pop_game_message(&g_fes, &m, &from)) {
+		}
+		if (down & (KEY_UP | KEY_DOWN)) {
+			cur = (cur + ((down & KEY_DOWN) ? 1 : n - 1)) % n;
+			fes_set_current_button(&g_fes, fe_find_object(k_gfxCustom[k_order[cur]].button));
+			fesound_event((down & KEY_DOWN) ? FE_SOUND_MENU_DOWN : FE_SOUND_MENU_UP);
+		}
+		const int d = (down & KEY_LEFT) ? -1 : (down & KEY_RIGHT) ? 1 : 0;
+		if (d) {
+			const int i = k_order[cur], s = k_gfxCustom[i].slider;
+			if (s != GC_SLIDER_NONE) {
+				gfxs_scroll(&sl[s], d);
+				fesound_event(d < 0 ? FE_SOUND_SLIDER_LEFT : FE_SOUND_SLIDER_RIGHT);
+			} else {
+				val[i] ^= 1;  // 0x416a10
+				gfx_custom_onoff(val);
+				fesound_event(d < 0 ? FE_SOUND_MENU_LEFT : FE_SOUND_MENU_RIGHT);
+			}
+			layout_screen();
+		}
+		if (down & KEY_B) {  // 0x911AB364: Apply, then back to PC_graphics.fng
+			for (int i = 0; i < GC_OPTIONS; i++) {
+				const int s = k_gfxCustom[i].slider;
+				g_display.v[k_gfxCustom[i].key] = s != GC_SLIDER_NONE ? (s32)sl[s].cur : val[i];
+			}
+			char dsc[400];
+			display_describe(&g_display, dsc, sizeof dsc);
+			ulog("PCCustomizeGraphicsScreen: back -- applied; %s", dsc);
+			fesound_event(FE_SOUND_MENU_BACK);
+			done = true;
+		}
+		frame_begin(top, bot);
+		draw_backdrop();
+		C2D_SceneBegin(bot);
+		draw_menu_bg();
+		draw_screen();
+		frame_end();
+	}
+	return alive;
+}
+
 // MU_Main's Options: the selector and its pages until the selector's back. False when the app is
 // closing.
 static bool run_options(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
@@ -13013,6 +13334,9 @@ static bool run_options(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 			// HUDMenu's back (0x911AB364) switches to MU_Options.fng again (its ctor set the
 			// category, 0x8034c500, to 4: Display).
 			if (s_optSwitch == OPT_SWITCH_HUD && !run_hud_options(top, bot))
+				return false;
+			// PC_graphics.fng's back (0x911AB364) switches to MU_Options_PC.fng again (Display).
+			if (s_optSwitch == OPT_SWITCH_GRAPHICS && !run_gfx_options(top, bot))
 				return false;
 			// PC_LoadSave.fng's back (0x911AB364, major mode 0x10): FEngSwitchPackages back to the
 			// Options page (Saving, the category unchanged).
@@ -13095,7 +13419,7 @@ static void qr_reset_options(void) {
 
 // ---- The options file (TASKS.md #52) ----------------------------------------------------------
 // Speed.exe 0x41c7a0 writes the config file "<name>.cfg" (0x41c420: the graphics settings and the
-// controller maps; no 3DS counterpart, not written) and then the options file "<name>.opt"
+// controller maps; display.c, #100, keeps the lines it does not know) and then the options file "<name>.opt"
 // (0x41e200, userprofile.c); 0x41c680 reads them back (0x41e330, then 0x4aac70 with 1). The PC
 // runs 0x41c7a0 when a profile is created or loaded (the one held before first), on GarageScreen's
 // autosave (0x4c96f0), on the post-race autosave (0x4c41e6) and at exit (0x41c3d0). The .opt
@@ -13254,14 +13578,15 @@ static void opt_write(const char* why) {
 		ulog("Options: not written (%s) -- no profile named", why);
 		return;
 	}
+	display_save(g_userProfile.name);  // the config file first, as 0x41c7a0
 	opt_to_image();
 	const bool ok = up_write_options(g_userProfile.name, s_optImage);
-	ulog("Options: \"%s.opt\" %s (%s); the config file \"%s.cfg\" (graphics, controller maps) has no "
-	     "3DS counterpart", g_userProfile.name, ok ? "written" : "NOT WRITTEN", why, g_userProfile.name);
+	ulog("Options: \"%s.opt\" %s (%s)", g_userProfile.name, ok ? "written" : "NOT WRITTEN", why);
 }
 
 // 0x41c680's options half (0x41e330, 0x4aac70 with 1).
 static void opt_read(void) {
+	display_load(g_userProfile.name);  // 0x41c680 reads the config file first (TASKS.md #100)
 	if (up_read_options(g_userProfile.name, s_optImage)) {
 		opt_from_image();
 		ulog("Options: read -- track map %d, %s, leader board %s, volume %.2f, drive camera %d, "
@@ -15866,7 +16191,7 @@ static void post_draw(void) {
 	// maps to framebuffer y = 400 - x.
 	C2D_Flush();
 	const int clipLeft = (int)g_canvasLeft;
-	C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 0, 240, 400 - clipLeft);
+	C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 0, 240, (400 - clipLeft) * topres_scale());  // fb pixels
 	g_layer = IG_LAYER;
 	draw_screen();
 	g_layer = 0;
@@ -16178,7 +16503,7 @@ static void hud_features(u32* hiOut, u32* loOut) {
 		lo |= 0x4000;
 	}
 	// PC Speed.exe's DetermineHudFeatures (0x42e620) ends with hi bit 0x20000, the countdown
-	// element's, when its CROWD display option (0x700e8c; g_display.crowd here) is 0: with the
+	// element's, when its CROWD display option (0x700e8c; GFX(CROWD) here) is 0: with the
 	// crowd on, the race starter at the line does the counting. The GameCube build has neither.
 	// PORT: the crowd and the starter are not drawn yet, so the HUD counts down as a PC with the
 	// crowd off does.
@@ -16602,10 +16927,19 @@ static void hud_turbo_update(void) {
 	}
 }
 
-// RacePosition::Update 0x800adef8 (not drift).
+// RacePosition::Update 0x800adef8.
 static void hud_pos_update(const Race* r, const RacingCar* rc) {
 	if (!hud_on(&s_hud.pos) || !rc)
 		return;
+	if (s_hud.driftRace) {
+		// A drift race (DAT_802f5734 or r13-0x7a58): NumberRacers "/%d" 4, the place
+		// DriftManager::GetLeaderBoardPos of the HUD car; the lap time isn't touched.
+		const int pos = drift_player_pos();
+		fe_printf_at(s_hud.posRacers, "/%d", 4);
+		fe_printf_at(s_hud.posNth, "%s", hud_ordinal(pos));
+		fe_printf_at(s_hud.posNumber, "%d", pos);
+		return;
+	}
 	int racers = r->numCars;
 	for (int k = 0; k < r->numCars; k++)
 		if (r->order[k] && r->order[k]->finishReason == RACE_FINISH_KNOCKED_OUT)
@@ -17243,6 +17577,32 @@ static void hud_dg_set_mult(int m) {
 }
 
 // FEngHud::FEngHud 0x800b5dd8 for player 0.
+// PORT (#105): a font's repacked atlas (fontatlas.c) built now rather than on its first draw: the
+// HUD's fonts and the chyron's (Chyron.fng's lines, ConduitMdITC TT21i) cost a 250 ms frame
+// (Azahar) as the race's first frames drew them. Called while the loading screen is up.
+static void font_prewarm(const FfnFont* f) {
+	if (!f || ffn_glyph_count(f) <= 0)
+		return;
+	C2D_Image page = find_image(ffn_hash(f));
+	FfnGlyph g;
+	C3D_Tex* t;
+	u16 u, v;
+	if (page.tex && ffn_glyph_at(f, 0, &g))
+		fontatlas_glyph(f, page.tex, &g, &t, &u, &v);
+}
+
+static void race_fonts_prewarm(void) {
+	const u64 t0 = osGetTime();
+	const int was = g_layer;
+	g_layer = HUD_LAYER;
+	if (g_screen)
+		for (int i = 0; i < g_screen->widgetCount; i++)
+			font_prewarm(widget_font(&g_screen->widgets[i]));
+	g_layer = was;
+	font_prewarm(ffn_find(ffn_name_hash("conduitmditc_tt21i")));
+	ulog("HUD: fonts ready in %llu ms", (unsigned long long)(osGetTime() - t0));
+}
+
 static bool hud_open(void) {
 	memset(&s_hud, 0, sizeof s_hud);
 	s_hudTextW = 0.0f;
@@ -18384,6 +18744,7 @@ static void fe_release_for_race(void) {
 	s_linLast = 0;
 	lin_step("race load: start");
 	texcache_free(&g_tex);
+	fontatlas_free_all();
 	texcache_pool_enable(false);
 	lin_step("race load: menu textures freed");
 	miniworld_free();
@@ -18398,6 +18759,7 @@ static void fe_restore_after_race(void) {
 	if (!s_feReleased)
 		return;
 	texcache_free(&g_tex);
+	fontatlas_free_all();
 	if (g_packs[PK_TRACKTEX].ok)
 		texpack_free(&g_packs[PK_TRACKTEX].pack);
 	g_packs[PK_TRACKTEX].ok = false;
@@ -18604,6 +18966,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	racescene_set_difficulty(qr_difficulty_info(g_globalB, g_globalBLen));
 	racescene_debug_auto_drive(g_dbgAutoDrive != 0);  // before the car is built (its test turbo / nitrous)
 	ld_frame();
+	racescene_set_intro_nis(!restart);  // InitForRace: the PreRace state on a fresh race
 	const bool loaded = start_quick_race(g_gameDir, ev, cars);
 	carbuild_free(&car);
 	for (int i = 0; i < ev->numOpponents && i < OPP_MAX; i++)
@@ -18626,11 +18989,16 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	racescene_debug_countdown_step(g_dbgCountdownStep);
 	if (!hud_open())
 		ulog("HUD: no HUD_SingleRace.fng -- the race runs without it");
+	race_fonts_prewarm();
 	u64 last = osGetTime();
 	apt_take_pause_request();  // a HOME press in the menus is not this race's
 	int frames = 0, lastCount = -1, result = QR_RACE_LEFT;
 	bool paused = false, post = false;
+	int slowLogged = 0;  // PORT (#105): the slow-frame lines this race
+	u64 tPrevEnd = 0;
+	float frameAvg = 0.0f;  // the frame's running mean (ms)
 	while (aptMainLoop()) {
+		const u64 tA = svcGetSystemTick();
 		hidScanInput();
 		const u32 down = hidKeysDown(), held = hidKeysHeld();
 		const u64 now = osGetTime();
@@ -18662,6 +19030,8 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 				pause_close();
 				paused = false;
 				ugengine_mute(false);
+				ambstream_pause(false);
+				audioSfxHold(false);
 				model3d_pause_anims(false);
 				femusic_pause(false);
 			}
@@ -18683,6 +19053,8 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 				pause_close();
 				paused = false;
 				ugengine_mute(false);
+				ambstream_pause(false);
+				audioSfxHold(false);
 				model3d_pause_anims(false);
 				femusic_pause(false);
 				if (act == PAUSE_RESTART) {
@@ -18699,8 +19071,12 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		} else if (((down & KEY_START) || apt_take_pause_request()) && !racescene_loading()) {
 			if (!(down & KEY_START))
 				ulog("RaceStarter: back from HOME / sleep -- paused");
+			audioSfxHold(true);  // before the pause menu's own sounds
 			paused = pause_open();
+			if (!paused)
+				audioSfxHold(false);
 			ugengine_mute(paused);
+			ambstream_pause(paused);
 			model3d_pause_anims(paused);
 			femusic_pause(paused);  // EAXSound::EnterPauseMenu: the EA Trax song holds
 			if (!paused) {  // PORT: no pause package (INGAMEB missing): START leaves, as before
@@ -18710,17 +19086,21 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		}
 		// PORT: after the finish the player's pad no longer drives (FinishCar's SetInputMode(0));
 		// the AI driving the car home is not yet, so it coasts.
+		const u64 tB = svcGetSystemTick();
 		if (!paused)
 			racescene_update(dt, post ? 0 : held);
+		const u64 tC = svcGetSystemTick();
 		// PORT: the HUD stops with the post-race screens (retail's HUD there: not yet checked).
 		if (!paused && !post)
 			hud_update();
+		const u64 tD = svcGetSystemTick();
 		// RCStateLoadingCallback's message 2 (leaving the loading state): FEngStopInteraction
 		// (PC_Loading.fng).
 		if (s_ld.up && !racescene_loading())
 			ld_close();
 		ld_tick();
 		sound_tick();
+		const u64 tE = svcGetSystemTick();
 		// PORT (#81): the 3D slider; the loading screen (also drawn from inside the load) stays 2-D.
 		const float slider = g_dbgStereo > 0.0f ? g_dbgStereo : osGet3DSliderState();
 		stereo_set(slider > 0.0f && !s_ld.up);
@@ -18768,7 +19148,34 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 			draw_text(f, "Pad steer, A gas, B brake, Y e-brake, R/L shift", 8, 200, 0.6f, 0, grey, 0.5f);
 			draw_text(f, "X look back, Down reset, SELECT camera, START pause", 8, 216, 0.6f, 0, grey, 0.5f);
 		}
+		const u64 tF = svcGetSystemTick();
 		frame_end();
+		const u64 tG = svcGetSystemTick();
+		// PORT (#105): a frame over 40 ms and 1.5 x the running mean (end to end) and its parts, to
+		// find the stutters the 5 s means hide. Not while loading or paused. "pre": the input and
+		// the pause / post-race checks before the race's update.
+		{
+			const float k = 1000.0f / (float)SYSCLOCK_ARM11;
+			const float total = tPrevEnd ? (float)(tG - tPrevEnd) * k : 0.0f;
+			float rs[5];
+			racescene_frame_ms(rs);
+			int made = 0, evicted = 0;
+			float makeMs = 0.0f;
+			trackworld_frame_stats(&made, &makeMs, &evicted);
+			const bool slow = total > 40.0f && total > frameAvg * 1.5f;
+			if (total > 0.0f && !s_ld.up && !paused)
+				frameAvg = frameAvg > 0.0f ? frameAvg + (total - frameAvg) * 0.05f : total;
+			if (slow && !s_ld.up && !paused && !post && frames > 30 && slowLogged < 400) {
+				slowLogged++;
+				ulog("slow frame %d: %.1f ms (mean %.1f) -- gap %.1f, pre %.1f, update %.1f (step %.1f, paging %.1f: %d built (loader %.1f ms), sounds %.1f, "
+				     "%d freed), hud %.1f, sound %.1f, draw %.1f (world %.1f, cars %.1f), end %.1f (GPU %.1f)",
+				     frames, (double)total, (double)frameAvg, (double)((float)(tA - tPrevEnd) * k), (double)((float)(tB - tA) * k),
+				     (double)((float)(tC - tB) * k), (double)rs[0], (double)rs[1], made, (double)makeMs, (double)rs[4], evicted,
+				     (double)((float)(tD - tC) * k), (double)((float)(tE - tD) * k), (double)((float)(tF - tE) * k),
+				     (double)rs[2], (double)rs[3], (double)((float)(tG - tF) * k), (double)C3D_GetDrawingTime());
+			}
+		}
+		tPrevEnd = tG;
 		if (++frames == 60)
 			ulog("RaceStarter: 60 frames -- %s", racescene_status());
 		// PORT: the frame's cost (citro3d's CPU processing and GPU drawing times), every 5 s.
@@ -20681,6 +21088,7 @@ static const char* ms_leave(void) {
 	g_layer = 0;
 	// PORT (free memory on every load): the cover's textures go with it.
 	texcache_free(&g_tex);
+	fontatlas_free_all();
 	texcache_pool_flush();
 	if (g_packs[PK_MAGTEX].ok)
 		texpack_free(&g_packs[PK_MAGTEX].pack);
@@ -20956,6 +21364,7 @@ static void mz_leave(void) {
 	if (s_qr.next && strcmp(s_qr.next, "DummyMagazine.fng") == 0)
 		return;
 	texcache_free(&g_tex);
+	fontatlas_free_all();
 	texcache_pool_flush();
 	if (g_packs[PK_MAGTEX].ok)
 		texpack_free(&g_packs[PK_MAGTEX].pack);
@@ -22361,6 +22770,7 @@ int main(int argc, char** argv) {
 		GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
 		GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
 		GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+	topres_init(top);  // PORT (#100): Auto's 800 x 240 swaps this target's buffers
 	s_topRight = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
 	if (!s_topRight)
 		ulog("Stereo3D: no VRAM for the right eye -- races stay 2-D");
@@ -22382,6 +22792,8 @@ int main(int argc, char** argv) {
 		char abk[300];
 		game_path(abk, sizeof(abk), "SOUND/GLOBAL/FE_COMMON_MB.ABK");
 		fesound_load(abk);
+		// The graphics settings until a profile's "<name>.cfg" is read (display.h, #100).
+		display_first_run(&g_display);
 		// The front-end music (EA Trax; femusic.h).
 		char ast[300];
 		game_path(abk, sizeof(abk), "SOUND/STRMBANK/STRM_MUSIC_UG0_MB.ABK");
@@ -22391,6 +22803,17 @@ int main(int argc, char** argv) {
 		game_path(abk, sizeof(abk), "SOUND/STRMBANK/STRM_ENGLISH_SPEECH_MB.ABK");
 		game_path(ast, sizeof(ast), "SPEECHSTREAMS/STRM_ENGLISH_SPEECH_MB.AST");
 		fespeech_init(abk, ast);
+		// The race ambience (ambstream.h, #97).
+		char abk2[300], ast2[300];
+		game_path(abk, sizeof(abk), "SOUND/STRMBANK/STRM_AMB_STEREO_MB.ABK");
+		game_path(ast, sizeof(ast), "SNDSTREAMS/STRM_AMB_STEREO_MB.AST");
+		game_path(abk2, sizeof(abk2), "SOUND/STRMBANK/STRM_AMB_MONOPOINT_MB.ABK");
+		game_path(ast2, sizeof(ast2), "SNDSTREAMS/STRM_AMB_MONOPOINT_MB.AST");
+		ambstream_init(abk, ast, abk2, ast2);
+		// A drag race's special streams (#98).
+		game_path(abk, sizeof(abk), "SOUND/STRMBANK/STRM_SPECIALSTREAM_MB.ABK");
+		game_path(ast, sizeof(ast), "SNDSTREAMS/STRM_SPECIALSTREAM_MB.AST");
+		ambstream_special_init(abk, ast);
 	}
 	{
 		// The PC save dir is "%APPDATA%\NFS Underground\"; here it is under the GameDir
@@ -22574,6 +22997,7 @@ quit:
 	audioExit();
 	dbglog_exit();
 	texcache_free(&g_tex);
+	fontatlas_free_all();
 	C2D_Fini();
 	C3D_Fini();
 	gfxExit();

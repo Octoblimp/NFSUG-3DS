@@ -82,9 +82,12 @@
 #include "trackworld.h"
 #include "worldflares.h"
 #include "ugengine.h"
+#include "ambstream.h"
 #include "traffic.h"
 #include "trafficinter.h"
 #include "drift.h"
+#include "nis.h"
+#include "display.h"
 #include "testinput.h" // last: routes the hid calls through the test hook
 
 #define CAM_ASPECT (400.0f / 240.0f)
@@ -119,8 +122,16 @@ static char s_status[96];
 
 // RaceCoordinator's state (+0x00; RCState: 1 loading, 4 race in progress, 8 post race) and the
 // race (r13 - 0x7a50), its clocks and what it reads from each car.
-enum { RC_LOADING = 1, RC_RACE_IN_PROGRESS = 4, RC_POST_RACE = 8 };
+enum { RC_LOADING = 1, RC_PRE_RACE = 2, RC_RACE_IN_PROGRESS = 4, RC_POST_RACE = 8 };
 static int s_rcState, s_rcNext;
+// The intro NIS (#104, nis.c): InitForRace's PreRace state (2, stage 1) and the
+// IntroNisCameraCoordinator. s_introWanted: main.c's (not on a restart).
+static bool s_introWanted = true, s_nisOn, s_nisSkip, s_nisCamOn;
+static float s_nisEye[3], s_nisLook[3], s_nisUp[3];
+static u16 s_nisFov;
+static int s_carStart[8];      // each car's grid position (1..4): its ZPM_Car<n>
+static float s_gridPos[8][3];  // each car's grid slot, z on the road
+static u16 s_gridAng[8];
 static float s_rcLoadingSecs;  // RealTimer since RCStateLoadingCallback's entry
 static Race s_race;
 static RaceClock s_clock;
@@ -211,6 +222,7 @@ typedef struct {
 	TrafficCar tcar[TRAFFIC_MAX];
 	CarSim tsim[TRAFFIC_MAX];
 	TopoCoord tProbe[TRAFFIC_MAX];
+	TopoCoord nisCoord;  // the intro NIS's cars' road
 } RaceBig;
 _Static_assert(RACE_MAX_CARS + TRAFFIC_MAX <= CW_MAX_CARS, "collworld needs a car slot per racer and traffic car");
 _Static_assert(TRAFFIC_MAX <= TRAFFIC_CARS, "traffic.c's list holds every traffic car");
@@ -234,6 +246,7 @@ static struct {
 	u64 step, sim, page, world, cars;
 	u32 n;
 } s_prof;
+static u64 s_fStep, s_fPage, s_fWorld, s_fCars, s_fSound;  // PORT (#105): the last frame's parts
 static inline float ticks_ms(u64 t) {
 	return (float)t * 1000.0f / (float)SYSCLOCK_ARM11;
 }
@@ -1064,6 +1077,7 @@ static bool opponents_pre(float dt) {
 		CarSim* c = &s_oppSim[i];
 		carsim_set_race_state(c, stage);
 		carsim_set_hold(c, stage < RACE_STAGE_RACING);
+		carsim_set_idle(c, stage < RACE_STAGE_COUNTDOWN);
 		carsim_set_blinking(c, car_is_blinking(i));
 		const u64 t0 = svcGetSystemTick();
 		if (s_aiOn[i]) {
@@ -1257,6 +1271,9 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		if (!s_car[i])
 			rlog("no car for driver %d (carbuild.c built none; its lines above say why)", k);
 		s_ground[i] = pos[2];
+		s_carStart[i] = start;
+		memcpy(s_gridPos[i], pos, sizeof(pos));
+		s_gridAng[i] = ang;
 		s_carOrigin[i][0] = pos[0];
 		s_carOrigin[i][1] = pos[1];
 		s_carOrigin[i][2] = pos[2] + carrender_ride_height(s_car[i]);
@@ -1268,8 +1285,10 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	if (s_simOn)
 		if (ugengine_start(gameDir, ev->carTypeInfo, ev->carConfig + 0x2e0, 1.0f))
 			ugengine_fx_start(gameDir, ev->carTypeInfo, ev->carConfig + 0x2e0, ev->raceType == QR_DRIFT);
-	if (s_simOn)
+	if (s_simOn) {
 		ugengine_world_start(gameDir, ev->track, ev->direction != 0);
+		ambstream_race_start(ev->track, ev->raceType);  // EAXSound::StartingRace's game mode (#97)
+	}
 	for (int i = 1; i < s_numCars; i++) {
 		opponent_car_init(i, &ev->opponents[driver[i] - 1], cars ? cars[driver[i]] : NULL);
 		// EAXAITunerCar::Initialize 0x80137f1c for the AI racer.
@@ -1359,11 +1378,81 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	}
 	opponents_ai_init();
 	traffic_load(ev);  // after the racers' Avoidables (the traffic's go after them)
+	// InitForRace 0x80020740: PreRace (2) when the intro NIS plays, else RaceInProgress (4) at
+	// stage 3. RCStateLoading's LoadIntroNis 0x80086890 picks the scene; the coordinator's ctor
+	// 0x8008b1a0 sets the countdown's step from its frames: ((GO - cars done) / 30) / 3.
+	// PORT: not on a restart (main.c), nor in a drag race (its two lanes).
+	s_nisOn = s_nisSkip = s_nisCamOn = false;
+	if (s_introWanted && s_simOn && !s_drag && nis_load(gameDir)) {
+		topo_coord_init(&s_big->nisCoord);
+		const int sec = nis_pick_intro(s_numCars, ev->playerStart, rand());
+		if (sec && nis_begin(sec, ev->direction != 0, ev->dragLength)) {
+			s_nisOn = true;
+			const float step = (float)(nis_go_frame() - nis_cars_done_frame()) / 30.0f / 3.0f;
+			if (step > 0.1f)
+				s_race.countdownStep = step;
+			rlog("intro NIS %d: the countdown's step %.2f s", sec, (double)s_race.countdownStep);
+			ambstream_set_intro(sec, s_numCars - 1);  // ProcessRace state 2's stream index: the opponents
+		}
+	}
+	if (!s_nisOn)
+		nis_free();
 	s_rcState = RC_LOADING;
-	s_rcNext = RC_RACE_IN_PROGRESS;  // InitForRace's +0x14 (4) and +0x18 (stage 3)
+	s_rcNext = s_nisOn ? RC_PRE_RACE : RC_RACE_IN_PROGRESS;  // InitForRace's +0x14 and +0x18
 	s_rcLoadingSecs = 0.0f;
 	s_ready = true;
 	return true;
+}
+
+static void reset_to_position(const float pos[3], u16 angle, float speed, bool blink);
+
+// UpdateAnimatedCars 0x800874e8 (grid false): each car at its ZPM_Car<start position>'s pose,
+// ResetToPosition with the physics off; FinishCarMovements (grid true): back on the grid slots.
+// PORT: the cars stand on the road under the anim's x, y (the anims' heights are the grid's).
+static void nis_pose_cars(bool grid) {
+	for (int i = 0; i < s_numCars && i < 8; i++) {
+		float p[3];
+		u16 a;
+		if (grid) {
+			float ap[2];
+			u16 aa;
+			if (nis_car(s_carStart[i], ap, &aa))
+				rlog("intro NIS: car %d (ZPM_Car%d) ends at %.1f %.1f bAngle %u, its grid slot %.1f %.1f bAngle %u", i,
+					s_carStart[i], (double)ap[0], (double)ap[1], aa, (double)s_gridPos[i][0], (double)s_gridPos[i][1],
+					s_gridAng[i]);
+			memcpy(p, s_gridPos[i], sizeof(p));
+			a = s_gridAng[i];
+		} else {
+			if (!nis_car(s_carStart[i], p, &a))
+				continue;
+			p[2] = s_gridPos[i][2] + 1.0f;
+			bool hit = false;
+			const float gz = trackworld_elevation(&s_big->nisCoord, p, NULL, NULL, &hit);
+			p[2] = hit ? gz : s_gridPos[i][2];
+		}
+		CarSim* c = i == 0 ? (s_simOn ? &s_sim : NULL) : (s_oppOn[i] ? &s_oppSim[i] : NULL);
+		s_ground[i] = p[2];
+		if (c) {
+			const float at[3] = { p[0], p[1], p[2] + carsim_rest_height(c) };
+			if (grid && i == 0) {
+				reset_to_position(at, a, 0.0f, false);
+				continue;
+			}
+			carsim_place(c, at, a);
+			carsim_target(c, s_carOrigin[i]);
+			carsim_rotation(c, s_carRot[i]);
+			memcpy(s_in[i].pos, at, sizeof(at));
+			if (s_collOn)
+				coll_world_reset_car(&s_big->coll, i);
+		} else {
+			const float cs = cosf((float)a * BANGLE_TO_RAD), sn = sinf((float)a * BANGLE_TO_RAD);
+			const float rot[3][3] = { { cs, sn, 0.0f }, { -sn, cs, 0.0f }, { 0.0f, 0.0f, 1.0f } };
+			memcpy(s_carRot[i], rot, sizeof(rot));
+			s_carOrigin[i][0] = p[0];
+			s_carOrigin[i][1] = p[1];
+			s_carOrigin[i][2] = p[2] + carrender_ride_height(s_car[i]);
+		}
+	}
 }
 
 // One world step of the race (World::DoTimestep's part): the cars' track positions, the
@@ -1386,13 +1475,47 @@ static void race_step(float dt) {
 			if (s_rcNext == RC_RACE_IN_PROGRESS) {
 				race_set_stage(&s_race, RACE_STAGE_COUNTDOWN);
 				rlog("RaceCoordinator: loading done -- race in progress, countdown");
+			} else if (s_rcNext == RC_PRE_RACE) {
+				race_set_stage(&s_race, RACE_STAGE_PRERACE);
+				rlog("RaceCoordinator: loading done -- pre-race, the intro NIS");
+				ambstream_pre_race();  // EnterPreRace
 			}
 			s_rcState = s_rcNext;
 		}
 	}
+	if (s_rcState == RC_PRE_RACE) {
+		// RCStatePreRaceCallback: the IntroNisCameraCoordinator's clock; at the cars-done frame
+		// (or its skip, message 4) FinishCarMovements, stage 3 and RaceInProgress.
+		nis_update(dt);
+		if (s_nisSkip || nis_time() >= (float)nis_cars_done_frame() / 30.0f) {
+			rlog("intro NIS: %s at %.2f s -- the cars on the grid, countdown", s_nisSkip ? "skipped" : "cars done",
+				(double)nis_time());
+			nis_jump_to_countdown();
+			nis_pose_cars(true);
+			race_set_stage(&s_race, RACE_STAGE_COUNTDOWN);
+			ambstream_countdown();  // EnterRaceCountDown
+			s_rcState = RC_RACE_IN_PROGRESS;
+		} else
+			nis_pose_cars(false);
+	} else if (s_nisOn && s_rcState == RC_RACE_IN_PROGRESS) {
+		// The cuts play on through the countdown; RaceInProgress's JumpToCountDown each tick.
+		// PORT: the drive camera at the GO at the latest.
+		nis_update(dt);
+		nis_jump_to_countdown();
+		if (s_race.stage >= RACE_STAGE_RACING || nis_time() >= (float)nis_end_frame() / 30.0f || !s_nisCamOn) {
+			rlog("intro NIS: done at %.2f s (%s) -- the drive camera", (double)nis_time(),
+				s_race.stage >= RACE_STAGE_RACING ? "GO" : s_nisCamOn ? "its end" : "its cuts are over");
+			nis_end();
+			s_nisOn = s_nisCamOn = false;
+		}
+	}
+	s_nisSkip = false;
 	if (s_race.params.drift)
 		s_in[0].driftScore = drift_player_score();  // UpdateDriftScore reads the DRIFT total
+	const int stageWas = s_race.stage;
 	race_update(&s_race);
+	if (stageWas < RACE_STAGE_RACING && s_race.stage >= RACE_STAGE_RACING)
+		ambstream_go();  // ProcessRace state 4: the zone beds
 	if (s_dbgFinishSecs > 0.0f && s_rcState == RC_RACE_IN_PROGRESS && s_race.stage == RACE_STAGE_RACING &&
 	    race_ticks_to_seconds(s_clock.timer - s_race.goTime) >= s_dbgFinishSecs) {
 		rlog("PORT test hook: DebugFinishRace -- the race ends now (SimulateRaceFinish)");
@@ -1465,6 +1588,10 @@ void racescene_debug_finish_after(float secs) {
 	s_dbgFinishSecs = secs;
 }
 
+void racescene_set_intro_nis(bool on) {
+	s_introWanted = on;
+}
+
 void racescene_debug_countdown_step(float secs) {  // PORT test hook
 	if (secs > 0.0f) {
 		s_race.countdownStep = secs;
@@ -1482,12 +1609,23 @@ const RaceStats* racescene_stats(void) {
 	return s_ready && (s_rcState == RC_POST_RACE || s_rcNext == RC_POST_RACE) ? &s_stats : NULL;
 }
 
+void racescene_frame_ms(float out[5]) {
+	out[4] = ticks_ms(s_fSound);
+	out[0] = ticks_ms(s_fStep);
+	out[1] = ticks_ms(s_fPage);
+	out[2] = ticks_ms(s_fWorld);
+	out[3] = ticks_ms(s_fCars);
+}
+
 bool racescene_loading(void) {
-	return s_ready && s_rcState == RC_LOADING && s_rcNext == RC_RACE_IN_PROGRESS;
+	return s_ready && s_rcState == RC_LOADING && s_rcNext != RC_POST_RACE;
 }
 
 void racescene_free(void) {
+	nis_free();
+	s_nisOn = s_nisCamOn = false;
 	ugengine_stop();
+	ambstream_stop();
 	flares_free();  // before carshadow_free: it borrows carshadow's pack
 	worldflares_free();
 	skids_free();
@@ -1803,6 +1941,7 @@ static bool player_pre(u32 held, u32 down, CarSimInput* in, float dt) {
 	const int stage = s_race.stage;
 	carsim_set_race_state(&s_sim, stage);
 	carsim_set_hold(&s_sim, stage < RACE_STAGE_RACING);
+	carsim_set_idle(&s_sim, stage < RACE_STAGE_COUNTDOWN);  // PORT: the NIS first, no revving (#104)
 	carsim_set_blinking(&s_sim, car_is_blinking(0));
 	if (s_debugCam)
 		memset(in, 0, sizeof(*in));
@@ -1823,6 +1962,10 @@ static bool player_pre(u32 held, u32 down, CarSimInput* in, float dt) {
 			}
 		a->wallContact = s_bodyOn && coll_world_car_touches_wall(&s_big->coll, 0);
 		ai_step(a, dt);
+		// No nitrous in a drift race (drive_input never sets it there; retail has no AI racer in
+		// one): the test hook's AI starts its own burns, so they stop here.
+		if (s_race.params.drift && carsim_nitrous_on(&s_sim))
+			carsim_stop_nitrous(&s_sim);
 		s_playerAiDriving = true;
 		if (s_sim.resetRequest && stage >= RACE_STAGE_RACING) {  // the AI's PleaseResetMeLater
 			rlog("DebugAutoDrive: the AI asked for a reset");
@@ -2066,6 +2209,15 @@ static void player_post(float dt, u32 held) {
 	s_in[0].wheelsOnGround = carsim_wheels_on_ground(&s_sim);
 	s_in[0].shiftBonus = carsim_shift_bonus(&s_sim);
 	drag_flags(0, &s_sim);
+	// ProcessSpecialStreams' drag branch (#98): the player's totalled car, else its blown engine,
+	// and track 1201's train, while racing.
+	if (s_drag && s_race.stage == RACE_STAGE_RACING) {
+		if (s_in[0].dragOut)
+			ambstream_special(1);
+		else if (s_in[0].engineBlown)
+			ambstream_special(0);
+		ambstream_special(3);
+	}
 	// MovementDousingAndRoofReset's PleaseResetMeLater (PleaseResetMeLater 0x80026864 sets
 	// Car +0x864 for every driver but a drag race's AI).
 	if (carsim_reset_requested(&s_sim))
@@ -2394,6 +2546,8 @@ void racescene_update(float dt, u32 held) {
 	}
 	s_seconds += dt;
 	u64 t0 = svcGetSystemTick();
+	if (s_rcState == RC_PRE_RACE && (down & KEY_A))
+		s_nisSkip = true;  // PORT: A skips the intro NIS (RaceCoordinator message 4)
 	player_reset_button(down);  // the joy handler runs before the car moves
 	CarSimInput pin;
 	const bool pOn = player_pre(held, down, &pin, dt);
@@ -2413,7 +2567,8 @@ void racescene_update(float dt, u32 held) {
 	}
 	player_resets(s_direction);
 	player_style(dt);
-	s_prof.step += svcGetSystemTick() - t0;
+	s_fStep = svcGetSystemTick() - t0;
+	s_prof.step += s_fStep;
 	float eye[3];
 	const bool dbg = s_debugCam || !s_simOn;
 	if (dbg) {
@@ -2422,6 +2577,19 @@ void racescene_update(float dt, u32 held) {
 		memcpy(eye, s_cam.eye, sizeof(eye));
 	} else
 		drivecam_eye(&s_dcam, eye);
+	// AnimationControllerCameraMover::Update: the intro NIS's cut, while one plays.
+	s_nisCamOn = s_nisOn && nis_camera(s_nisEye, s_nisLook, s_nisUp, &s_nisFov);
+	if (s_nisCamOn && (int)(nis_time() * 2.0f) != (int)((nis_time() - dt) * 2.0f)) {
+		float cp[3];
+		carsim_position(&s_sim, cp);
+		rlog("intro NIS %.1f s: eye %.1f %.1f %.1f look %.2f %.2f %.2f up z %.2f fov %u; the player's car %.1f %.1f %.1f",
+			(double)nis_time(), (double)s_nisEye[0], (double)s_nisEye[1], (double)s_nisEye[2],
+			(double)(s_nisLook[0] - s_nisEye[0]), (double)(s_nisLook[1] - s_nisEye[1]),
+			(double)(s_nisLook[2] - s_nisEye[2]), (double)s_nisUp[2], s_nisFov, (double)cp[0], (double)cp[1],
+			(double)cp[2]);
+	}
+	if (s_nisCamOn && !dbg)
+		memcpy(eye, s_nisEye, sizeof(eye));
 	t0 = svcGetSystemTick();
 	if (s_simOn) {
 		float sp[3], sv[3];
@@ -2430,7 +2598,9 @@ void racescene_update(float dt, u32 held) {
 		trackworld_set_stream_position(sp, sv);
 	}
 	trackworld_update(eye);
-	s_prof.page += svcGetSystemTick() - t0;
+	s_fPage = svcGetSystemTick() - t0;
+	s_prof.page += s_fPage;
+	const u64 tSound = svcGetSystemTick();
 	// EAXTunerCar::Update 0x80142ca8 (#75): the engine's RPM, load and its angle to the listener
 	// (the camera's eye; 0 = the eye right behind the car).
 	if (s_simOn) {
@@ -2470,6 +2640,8 @@ void racescene_update(float dt, u32 held) {
 				carsim_position(&s_oppSim[i], op);
 				ugengine_ai_set(i - 1, carsim_rpm(&s_oppSim[i]), s_oppSim[i].info.max, s_oppSim[i].drvThr, op);
 			}
+		// EAXS_AmbStereoStream / EAXS_AmbMonoStream: the zone's ambience (#97).
+		ambstream_update(dt, trackworld_drivable_section(), eye, sp, carsim_speed(&s_sim));
 		// EAXCollision: the player's live Collisions (stSoundCollision ends one whose last impulse is
 		// r13-0x7814 old: PORT 0.25 s).
 		const CollWorld* cw = &s_big->coll;
@@ -2486,6 +2658,7 @@ void racescene_update(float dt, u32 held) {
 		}
 	}
 	ugengine_update(dt);
+	s_fSound = svcGetSystemTick() - tSound;
 	const int sec = trackworld_drivable_section();
 	const char* cam = dbg ? "debug camera" : "chase camera";
 	if (sec >= 0)
@@ -2596,6 +2769,11 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	if (s_debugCam || !s_simOn) {
 		memcpy(eye, s_cam.eye, sizeof(eye));
 		memcpy(look, s_cam.look, sizeof(look));
+	} else if (s_nisCamOn) {
+		memcpy(eye, s_nisEye, sizeof(eye));
+		memcpy(look, s_nisLook, sizeof(look));
+		memcpy(up, s_nisUp, sizeof(up));
+		fov = s_nisFov ? s_nisFov : drivecam_fov(&s_dcam);
 	} else {
 		drivecam_look(&s_dcam, eye, look, up);
 		fov = drivecam_fov(&s_dcam);
@@ -2615,10 +2793,14 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 
 	// TheOnlyEnvMap from the player's car + EnvMapEyeOffset (0, 0, 0.95) (0x80283654), turned to
 	// this view's camera, as miniworld_draw; the cars read it at their normal in view space.
-	if (s_env && s_car[0]) {
+	// The PC's ENVMAP setting (#100, 0x409580 / 0x40ad60): 0 none, 1..3 its face schedule.
+	// PORT: the faces hold the sky only, as WORLDENVMAP 0 (the PC draws the world in at 1).
+	if (s_env && s_car[0] && GFX(ENVMAP) > 0) {
 		const float envEye[3] = { s_carOrigin[0][0], s_carOrigin[0][1], s_carOrigin[0][2] + 0.95f };
-		if (!second)
+		if (!second) {
+			envmap_set_level(GFX(ENVMAP));
 			envmap_render_with(s_env, draw_env_face, NULL, eye, envEye);
+		}
 		float viewRot[3][3];
 		float b[3] = { eye[0] - look[0], eye[1] - look[1], eye[2] - look[2] };
 		norm3(b);
@@ -2650,27 +2832,36 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	// flareType 2, mirrored in its ground (flares.c). eRenderWorldLightFlares(view, 2) first: the
 	// streetlights' glow mirrored in the road under them (worldflares.c).
 	// One picture for both eyes, from the middle (monoVp).
-	if (s_wetTarget && !second) {
+	// The PC's settings (#100, 0x409580): ROADREFLECTION 0 no reflection view; 1 the view with the
+	// flares only; 2 the scenery and the cars too (0x446730, 0x570950). LIGHTGLOW the flares, in
+	// this view and the main one (0x544f30, 0x570c70).
+	const int refl = GFX(ROADREFLECTION);
+	const bool glow = GFX(LIGHTGLOW) != 0;
+	if (s_wetTarget && refl > 0 && !second) {
 		C3D_Mtx vp = monoVp;
 		C3D_FrameDrawOn(s_wetTarget);
 		model3d_begin();
 		model3d_clear(0xFF000000u);
-		trackworld_draw_reflection(&vp);
-		if (s_car[0] && !car_blinked_out(0))
-			carrender_draw_reflection(s_car[0], &vp, (const float (*)[3])s_carRot[0], s_carOrigin[0], eye, &light);
+		if (refl > 1) {
+			trackworld_draw_reflection(&vp);
+			if (s_car[0] && !car_blinked_out(0))
+				carrender_draw_reflection(s_car[0], &vp, (const float (*)[3])s_carRot[0], s_carOrigin[0], eye,
+					&light);
+		}
 		FlareView rfv = { .vp = &vp, .h = carrender_calc_h((float)fov * BANGLE_TO_RAD), .type = FLARE_VIEW_REFLECT };
 		memcpy(rfv.eye, eye, sizeof(rfv.eye));
 		memcpy(rfv.right, r, sizeof(rfv.right));
 		memcpy(rfv.down, dn, sizeof(rfv.down));
 		memcpy(rfv.fwd, f, sizeof(rfv.fwd));
-		worldflares_draw(&rfv);
-		for (int i = 0; i < s_numCars; i++)
+		if (glow)
+			worldflares_draw(&rfv);
+		for (int i = 0; i < s_numCars && glow; i++)
 			if (s_car[i] && !car_blinked_out(i)) {
 				rfv.plane = s_ground[i];
 				carrender_draw_flares(s_car[i], &rfv, (const float (*)[3])s_carRot[i], s_carOrigin[i], false,
 					i == 0 ? s_playerBrake : s_ai[i].pd.brake);
 			}
-		for (int i = 0; i < s_numTraffic; i++) {
+		for (int i = 0; i < s_numTraffic && glow; i++) {
 			const TrafficCar* tc = &s_big->tcar[i];
 			if (s_tCar[i] && tc->placed && traffic_movement(tc) != TRAFFIC_MOVE_NONE) {
 				rfv.plane = s_tGround[i];
@@ -2684,10 +2875,11 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	model3d_begin();
 	// eDisplayFrame 0x80004fc0: StuffSky before StuffScenery.
 	skyrender_draw(&vp);
-	model3d_set_wet(s_wetTarget ? &s_wetTex : NULL, s_wetST);
+	model3d_set_wet(s_wetTarget && refl > 0 ? &s_wetTex : NULL, s_wetST);
 	trackworld_draw(&vp);
 	model3d_set_wet(NULL, NULL);
-	s_prof.world += svcGetSystemTick() - t0;
+	s_fWorld = svcGetSystemTick() - t0;
+	s_prof.world += s_fWorld;
 	t0 = svcGetSystemTick();
 	// Render's LOD choice (carrender_pick_lod): H from the view's FOV (CreateViewMatricies,
 	// CalculateH), the camera's position and forward.
@@ -2716,7 +2908,7 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 		if (!s_car[i] || car_blinked_out(i) || (i == 0 && hidePlayer))
 			continue;
 		const CollCarBody* b = i == 0 ? (s_bodyOn ? &s_body : NULL) : (s_oppCollOn[i] ? &s_oppBody[i] : NULL);
-		if (!b || (i > 0 && !s_oppOn[i]))
+		if (!b || (i > 0 && !s_oppOn[i]) || GFX(SHADOW) <= 0)  // SHADOW 0: none (0x56dc30)
 			continue;
 		float p[3];
 		carsim_position(i == 0 ? &s_sim : &s_oppSim[i], p);
@@ -2739,17 +2931,19 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	memcpy(fv.down, dn, sizeof(fv.down));
 	memcpy(fv.fwd, f, sizeof(fv.fwd));
 	// eDisplayFrame 0x80005078: eRenderWorldLightFlares(view, 0) in the player's view.
-	worldflares_draw(&fv);
-	for (int i = 0; i < s_numCars; i++)
+	if (glow)
+		worldflares_draw(&fv);
+	for (int i = 0; i < s_numCars && glow; i++)
 		if (s_car[i] && !car_blinked_out(i) && !(i == 0 && hidePlayer))
 			carrender_draw_flares(s_car[i], &fv, (const float (*)[3])s_carRot[i], s_carOrigin[i], false,
 				i == 0 ? s_playerBrake : s_ai[i].pd.brake);
-	for (int i = 0; i < s_numTraffic; i++) {
+	for (int i = 0; i < s_numTraffic && glow; i++) {
 		const TrafficCar* tc = &s_big->tcar[i];
 		if (s_tCar[i] && tc->placed && traffic_movement(tc) != TRAFFIC_MOVE_NONE)
 			carrender_draw_flares(s_tCar[i], &fv, (const float (*)[3])s_tRot[i], s_tOrigin[i], true, tc->ai.pd.brake);
 	}
-	s_prof.cars += svcGetSystemTick() - t0;
+	s_fCars = svcGetSystemTick() - t0;
+	s_prof.cars += s_fCars;
 	if (!second)
 		s_prof.n++;
 	model3d_end();

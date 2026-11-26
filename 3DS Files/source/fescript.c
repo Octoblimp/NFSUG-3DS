@@ -26,8 +26,14 @@ static int find_guid(const FngScreen* s, u32 guid) {
 }
 
 static void queue_object(FeScripts* f, u32 msg, int target) {
-	if (target < 0 || f->queueCount >= FES_QUEUE)
+	if (target < 0)
 		return;
+	if (f->queueCount >= FES_QUEUE) {
+		static int s_full;
+		if (!s_full++)
+			dbglog_line("fescript: ", "the message queue is full -- a message was dropped");
+		return;
+	}
 	f->queue[f->queueCount].msg = msg;
 	f->queue[f->queueCount].target = target;
 	f->queueCount++;
@@ -39,7 +45,7 @@ static bool s_padInput = true;
 bool fes_pad_input(void) { return s_padInput; }
 
 static void queue_game(FeScripts* f, u32 msg, int sender) {
-	if (f->gameCount >= FES_QUEUE)
+	if (f->gameCount >= FES_GAME_QUEUE)
 		return;
 	f->game[f->gameCount].msg = msg;
 	f->game[f->gameCount].target = sender;
@@ -298,11 +304,20 @@ void fes_start(FeScripts* f, const FngScreen* s) {
 // FEngine::ProcessMessageQueue (0x800fde2c): until the queue is empty, including the messages
 // the responses queue on the way (bounded, in case a package's responses ping-pong).
 static void process_queue(FeScripts* f) {
-	for (int guard = 0; f->queueCount > 0 && guard < 256; guard++) {
-		const FesQueued q = f->queue[0];
-		memmove(&f->queue[0], &f->queue[1], (size_t)(f->queueCount - 1) * sizeof(f->queue[0]));
-		f->queueCount--;
+	// The queue is read from a head index and compacted once at the end (a broadcast fills
+	// hundreds of entries; shifting the array per message was quadratic).
+	int head = 0;
+	for (int guard = 0; head < f->queueCount && guard < 4 * FES_QUEUE; guard++) {
+		const FesQueued q = f->queue[head++];
 		object_message(f, q.target, q.msg);
+		if (head == f->queueCount) {
+			head = 0;
+			f->queueCount = 0;
+		}
+	}
+	if (head > 0) {
+		memmove(&f->queue[0], &f->queue[head], (size_t)(f->queueCount - head) * sizeof(f->queue[0]));
+		f->queueCount -= head;
 	}
 }
 

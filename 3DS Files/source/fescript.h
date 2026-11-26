@@ -42,14 +42,19 @@ typedef struct {
 	int target;      // widget index
 } FesQueued;
 
-#define FES_QUEUE 64
+// The objects' queue holds a broadcast to every object of a package (FNG_MAX_WIDGETS) and the
+// messages their responses queue; PC_customize_graphics.fng's 0x033C9547 at 500 ms reaches 73
+// labels, and a 64-entry queue dropped the last rows' fade-in (Animated Texture, Particle System,
+// Motion Blur stayed hidden until highlighted; hardware test 2026-11-26).
+#define FES_QUEUE (2 * FNG_MAX_WIDGETS)
+#define FES_GAME_QUEUE 64
 
 typedef struct {
 	const FngScreen* screen;
 	FesObject obj[FNG_MAX_WIDGETS];
 	FesQueued queue[FES_QUEUE];
 	int queueCount;
-	FesQueued game[FES_QUEUE]; // msg + sender widget (-1 none)
+	FesQueued game[FES_GAME_QUEUE]; // msg + sender widget (-1 none)
 	int gameCount;
 	int button;      // FEPackage+0x8c, the current button, or -1
 } FeScripts;

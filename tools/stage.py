@@ -10,7 +10,7 @@ Never staged: PC Files/SAVE (a personal profile) and PC Files/scripts (third-par
 
 Made here, not copied (PORT): FRONTEND/FE_ROAD.NFSC and FE_SKYDOME.NFSC, the main menu's 3D
 backdrop, packed from FrontB's solids and FRONTEND/ROAD_SEGMENT.BIN by tools/scene_pack.py (#93),
-and GLOBAL/LIGHTMATS.nfsl (tools/lightmat_pack.py). The backdrop's car is built at run time from
+GLOBAL/LIGHTMATS.nfsl (tools/lightmat_pack.py) and GLOBAL/NIS.BIN (tools/nis_pack.py, #104). The backdrop's car is built at run time from
 the raw CARS files (3DS Files/source/carbuild.c, #93 step B), copied as they are. The races'
 worlds, TRACKS/<stream>/WORLD<race>.NFSX and the .nfsc sections they name, are baked from the STREAM*.BUN files
 by tools/track_pack.py (#67); the TRACKB*.lzc files are copied as they are.
@@ -63,6 +63,15 @@ FILES = [
     ("SOUND/STRMBANK/STRM_ENGLISH_SPEECH_MB.ABK", "the speech streams' offsets (fespeech.c, #75)"),
     ("SPEECHSTREAMS/STRM_ENGLISH_SPEECH_MB.AST", "the front end's speech, 277 streams, 18 MB (fespeech.c, #75; "
      "the PC ships only English)"),
+    ("SOUND/STRMBANK/STRM_AMB_STEREO_MB.ABK", "the race ambience beds' offsets (ambstream.c, #97)"),
+    ("SNDSTREAMS/STRM_AMB_STEREO_MB.AST", "EAXS_AmbStereoStream: the race ambience beds, 320 streams, 108 MB "
+     "(ambstream.c, #97)"),
+    ("SOUND/STRMBANK/STRM_AMB_MONOPOINT_MB.ABK", "the ambience point sources' offsets (ambstream.c, #97)"),
+    ("SNDSTREAMS/STRM_AMB_MONOPOINT_MB.AST", "EAXS_AmbMonoStream: the ambience point sources, 92 streams, 9 MB "
+     "(ambstream.c, #97)"),
+    ("SOUND/STRMBANK/STRM_SPECIALSTREAM_MB.ABK", "the special streams' offsets (ambstream.c, #98)"),
+    ("SNDSTREAMS/STRM_SPECIALSTREAM_MB.AST", "a drag race's special streams (blown engine, totalled, the train), "
+     "33 streams, 5 MB (ambstream.c, #98)"),
 ]
 
 # The car files carbuild.c reads (#93 step B): the shared ones, then each player car's (the 20
@@ -163,6 +172,12 @@ def main():
     if r.returncode:
         print("lightmat_pack.py failed -- the car is not drawn")
     wanted.add(os.path.normcase(os.path.abspath(os.path.join(a.gamedir, "GLOBAL", "LIGHTMATS.nfsl"))))
+    # The race intro NIS scenes' camera cuts and car moves (#104).
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "nis_pack.py"), "--pc", a.pc,
+                        "--out", a.gamedir, "-q"])
+    if r.returncode:
+        print("nis_pack.py failed -- races start without their intro NIS")
+    wanted.add(os.path.normcase(os.path.abspath(os.path.join(a.gamedir, "GLOBAL", "NIS.BIN"))))
 
     # The races' worlds (#67): every TRACKB as it is (trackworld.c reads its VisibleSections) and
     # every TEX<race>TRACK.BIN as it is (GameFlowLoadingTrackSpecificPart4 0x80049a3c loads

@@ -1878,6 +1878,8 @@ static void set_manual(CarSim* c, int mode) {
 
 // RealDriver::DoThrottleBrakeReverse 0x80066fac.
 static void throttle_brake_reverse(CarSim* c, float dt) {
+	if (c->idle)  // carsim_set_idle: no pedals at all (a held brake is the reverse's throttle below, #104)
+		c->inThr = c->inBrake = c->inEBrake = 0.0f;
 	const float fwd = c->fwd;
 	float thrIn;
 	c->ebTimer -= dt;
@@ -2290,6 +2292,10 @@ void carsim_set_driving_style(CarSim* c, int style) {
 
 void carsim_set_car_class(CarSim* c, int carClass) {
 	c->carClass = carClass < 0 ? 0 : (carClass > 3 ? 3 : carClass);
+}
+
+void carsim_set_idle(CarSim* c, bool idle) {
+	c->idle = idle;
 }
 
 void carsim_set_race_state(CarSim* c, int state) {

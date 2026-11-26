@@ -38,13 +38,22 @@ static const float kFaceU[ENV_FACES][3] = {
 	{ 0, 1, 0 }, { 0, 1, 0 }, { 0, 1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 },
 };
 
-// Schedule mode 0: which faces each frame of four renders.
-static const u8 kSchedule0[4][ENV_FACES] = {
-	{ 1, 1, 0, 0, 1, 0 },
-	{ 1, 0, 1, 0, 1, 0 },
-	{ 1, 0, 0, 1, 1, 0 },
-	{ 1, 0, 0, 0, 1, 1 },
+// The PC's schedules (Speed.exe 0x702ac0, 6 faces a row, picked by the ENVMAP setting, TASKS.md
+// #100): row (frame % period) + (level * 3 - 3) * 2, the periods 0x702aac[level] -- 6, 4, 1.
+// Level 1 one face a frame; level 2 the GameCube's schedule mode 0; level 3 all six every frame.
+static const u8 kSchedule[13][ENV_FACES] = {
+	{ 1, 0, 0, 0, 0, 0 }, { 0, 1, 0, 0, 0, 0 }, { 0, 0, 1, 0, 0, 0 },
+	{ 0, 0, 0, 1, 0, 0 }, { 0, 0, 0, 0, 1, 0 }, { 0, 0, 0, 0, 0, 1 },
+	{ 1, 1, 0, 0, 1, 0 }, { 1, 0, 1, 0, 1, 0 }, { 1, 0, 0, 1, 1, 0 }, { 1, 0, 0, 0, 1, 1 },
+	{ 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0 },
+	{ 1, 1, 1, 1, 1, 1 },
 };
+static const u8 kPeriod[4] = { 1, 6, 4, 1 };
+static int s_level = 2;
+
+void envmap_set_level(int level) {
+	s_level = level < 1 ? 1 : level > 3 ? 3 : level;
+}
 
 typedef struct {
 	float x, y;   // clip space
@@ -384,9 +393,9 @@ void envmap_render_with(EnvMap* e, EnvMapDraw draw, void* ctx, const float camEy
 	C3D_Mtx proj;
 	Mtx_Persp(&proj, C3D_AngleFromDegrees(90.0f), 1.0f, ENV_NEAR, ENV_FAR, false);
 	for (int k = 0; k < ENV_FACES; k++) {
-		// Schedule mode 0. A face never drawn yet goes now, whatever the schedule says, so the
-		// first frame's sphere is whole.
-		if (!kSchedule0[e->frame & 3][k] && e->faceDrawn[k])
+		// The ENVMAP level's schedule. A face never drawn yet goes now, whatever the schedule
+		// says, so the first frame's sphere is whole.
+		if (!kSchedule[e->frame % kPeriod[s_level] + (s_level * 3 - 3) * 2][k] && e->faceDrawn[k])
 			continue;
 		float F[3], U[3];
 		for (int i = 0; i < 3; i++) {

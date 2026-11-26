@@ -49,9 +49,12 @@ typedef struct {
 #define CH_MUSIC_BASE  1        // stream A -> 1   stream B -> 3   speech -> 5
 #define CH_SFX_FIRST   8
 #define CH_SFX_LAST   23
-// The SFX channels: 8..23 and the music pairs' spare 2 and 4 (a stereo
-// PCM16 stream opens one channel, so nothing uses them).
-#define SFX_CHANNELS  (CH_SFX_LAST - CH_SFX_FIRST + 1 + 2)
+// The SFX channels: 8..22 and the music pairs' spare 2 and 4 (a stereo
+// PCM16 stream opens one channel, so nothing uses them). NFSUG-3DS (#97): 23 is the race
+// ambience's mono point stream now (AUDIO_MUSIC_AMB_MONO).
+#define SFX_CHANNELS  (CH_SFX_LAST - CH_SFX_FIRST + 2)
+// NFSUG-3DS (#97): the NDSP channel of each stream slot past speech (audio.h).
+static const u8 s_musicChanExtra[] = { 6, 7, 23 };
 // Voices, more than channels: an AEMS loop that has gone silent can give its
 // channel up and play on without one (sfxChanFind, audioUpdate).
 #define SFX_VOICES    48
@@ -85,6 +88,7 @@ typedef struct {
 	float  gain;
 	float  fadeTarget;
 	float  fadeRate;                // gain units per second, 0 = no fade
+	float  panL, panR;              // NFSUG-3DS (#97): audioMusicSetPan
 
 	// A start audioMusicPlay asked for that the streaming thread has not
 	// opened yet (#342, musicStartPending). Read without the lock by the
@@ -128,6 +132,7 @@ typedef struct {
 	AudioBus bus;
 	float pitch, gain, panL, panR;
 	bool  paused;                   // aemsVoicePause, kept for a channel taken back
+	bool  held;                     // paused by audioSfxHold (the pause menu), not by its graph
 	s8    fadeChan;                 // the channel its stop is fading out on, which
 	                                // still reads `wb` (#351); -1 none
 	u8    orphan;                   // frames no graph has held it (#351)
@@ -445,7 +450,7 @@ static void packetBusChanged(void);
 #define SFX_STEAL  0.5f      // a channel is taken only off a voice under this much of the taker
 
 static const u8 s_sfxChan[SFX_CHANNELS] = {
-	8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 2, 4 };
+	8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 2, 4 };
 static s8 s_chanVoice[MIX_CHANNELS];   // the voice on each channel, -1 none
 
 static bool sfxChanIs(int ch)
@@ -572,7 +577,16 @@ static bool busIsMusic(AudioBus bus)
 // the map does not drive -- the frontend's, and the in-game stream before the
 // map's first level -- sits at that same level instead of the sliders' full
 // one (the frontend was about 9 dB louder, and the world's first second too).
-#define MUSIC_UNMAPPED_LEVEL (0x2D41 / 32767.0f)
+//
+// NFSUG-3DS (TASKS.md #103, the user: "the music may be quieter than its supposed to be"):
+// UG1 has no mix map. Its EAXMixMgr picks a mix type from MixTypes (0x80343280, 12 types of
+// 0xa4 bytes, filled by InitializeEnvelopes 0x80150060). Global channel 1 (the type's +0x3c,
+// applied to the music by AdjustVolume type 1) is the music's level under the sliders:
+// StartingRace 0x80134078 picks type 3 for a race, 0x733c (-0.9 dB); LoadAemsFrontEnd
+// 0x80134620 and EnterPauseMenu 0x80133c44 pick type 8, 0x57e4 (-3.3 dB). Speech's type 9
+// (0x2648) is s_duck's 0.30 of the race level. -9 dB had UG1's music about 8 dB too quiet.
+#define UG_MUSIC_RACE_LEVEL  (0x733c / 32767.0f)
+#define UG_MUSIC_FE_LEVEL    (0x57e4 / 32767.0f)
 
 static float musicEffectiveGain(const MusicStream* s)
 {
@@ -581,7 +595,8 @@ static float musicEffectiveGain(const MusicStream* s)
 		return clamp01(s->gain) * clamp01(s_musicMap);
 	float g = clamp01(s->gain) * busGain(s->bus);
 	if (busIsMusic(s->bus))
-		g *= clamp01(s_duck) * MUSIC_UNMAPPED_LEVEL;
+		g *= clamp01(s_duck) *
+		     (s->bus == AUDIO_BUS_IG_MUSIC ? UG_MUSIC_RACE_LEVEL : UG_MUSIC_FE_LEVEL);
 	return g;
 }
 
@@ -590,7 +605,7 @@ static void musicApplyMix(MusicStream* s)
 	// One channel either way. A stereo PCM16 channel takes its left samples to
 	// the left output at mix[0] and its right ones to the right at mix[1].
 	float g = musicEffectiveGain(s);
-	mixSet(s->chan, g, g);
+	mixSet(s->chan, g * clamp01(s->panL), g * clamp01(s->panR));
 }
 
 // The file and the buffers, and nothing of the DSP's. Also used on a start
@@ -1171,7 +1186,7 @@ static void musicInstall(MusicStream* s, MusicStream* p, int slot)
 	s->nextBlock = p->nextBlock;
 	s->blocksPlayed = 0;
 	s->drained = false;
-	s->chan = CH_MUSIC_BASE + slot * 2;
+	s->chan = slot <= AUDIO_MUSIC_SPEECH ? CH_MUSIC_BASE + slot * 2 : s_musicChanExtra[slot - AUDIO_MUSIC_AMB_A];
 
 	// Linear, as NFSHP2-3DS's EA Trax: it cannot overshoot full scale, and the
 	// polyphase filter does on these masters (#310, musicDecode()).
@@ -1437,6 +1452,7 @@ static bool musicAsk(AudioMusicSlot slot, const char* path, AudioBus bus, bool l
 	s->bus = bus;
 	s->loop = loop;
 	s->gain = 1.0f;
+	s->panL = s->panR = 1.0f;
 	s->fadeRate = 0.0f;
 	s->paused = false;
 	s->drained = false;
@@ -1514,6 +1530,16 @@ void audioMusicSetGain(AudioMusicSlot slot, float gain)
 	LightLock_Lock(&s_musicLock);
 	s_music[slot].gain = clamp01(gain);
 	s_music[slot].fadeRate = 0.0f;
+	if (s_music[slot].active) musicApplyMix(&s_music[slot]);
+	LightLock_Unlock(&s_musicLock);
+}
+
+void audioMusicSetPan(AudioMusicSlot slot, float left, float right)
+{
+	if (!s_ready || slot < 0 || slot >= AUDIO_MUSIC_SLOTS) return;
+	LightLock_Lock(&s_musicLock);
+	s_music[slot].panL = clamp01(left);
+	s_music[slot].panR = clamp01(right);
 	if (s_music[slot].active) musicApplyMix(&s_music[slot]);
 	LightLock_Unlock(&s_musicLock);
 }
@@ -1965,6 +1991,7 @@ int aemsVoicePlay(const AemsClip* clip, int bus, float pitch, float gain,
 	v->panL   = panLeft;
 	v->panR   = panRight;
 	v->paused = false;
+	v->held   = false;
 	v->chan   = -1;
 
 	// No channel for it: a loop starts virtual, a one-shot is refused.
@@ -2043,6 +2070,30 @@ void aemsVoicePause(int voice, bool paused)
 	if (v) {
 		v->paused = paused;
 		if (v->chan >= 0) ndspChnSetPaused(v->chan, paused);
+	}
+	LightLock_Unlock(&s_sfxLock);
+}
+
+// NFSUG-3DS (the user, 2026-11-25: horns and the city ambience kept sounding over the pause menu):
+// the race's sound graphs don't run while it is paused, so a horn's release or an ambience loop's
+// fade never comes. Every AEMS voice sounding when the pause opens holds where it is and goes on
+// when it closes; the pause menu's own sounds start after and play.
+void audioSfxHold(bool hold)
+{
+	if (!s_ready) return;
+	LightLock_Lock(&s_sfxLock);
+	for (int i = 0; i < SFX_VOICES; i++) {
+		SfxVoice* v = &s_sfx[i];
+		if (hold) {
+			if (!v->active || !v->aems || v->paused) continue;
+			v->paused = v->held = true;
+			if (v->chan >= 0) ndspChnSetPaused(v->chan, true);
+		} else if (v->held) {
+			v->held = false;
+			if (!v->active) continue;
+			v->paused = false;
+			if (v->chan >= 0) ndspChnSetPaused(v->chan, false);
+		}
 	}
 	LightLock_Unlock(&s_sfxLock);
 }

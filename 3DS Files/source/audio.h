@@ -55,6 +55,12 @@ typedef enum {
 	// channel; retail gives speech its own SFXOBJ and its own bus too
 	// (SpeechModule::GenStreamVol, Speed.elf 0x800899C4).
 	AUDIO_MUSIC_SPEECH,
+	// NFSUG-3DS (#97): the race ambience (ambstream.c): EAXS_AmbStereoStream's two crossfading
+	// stereo beds on NDSP channels 6 and 7 (the packet voices', which UG1 never starts), and
+	// EAXS_AmbMonoStream's 3D point source on channel 23 (taken off the SFX pool).
+	AUDIO_MUSIC_AMB_A,
+	AUDIO_MUSIC_AMB_B,
+	AUDIO_MUSIC_AMB_MONO,
 	AUDIO_MUSIC_SLOTS
 } AudioMusicSlot;
 
@@ -106,11 +112,17 @@ bool audioMusicIsPlaying(AudioMusicSlot slot);
 // SetGameState state 5 / 7, GC 0x80085D5C). A new audioMusicPlay() on the slot,
 // or a stop, starts it unpaused again.
 void audioMusicPause(AudioMusicSlot slot, bool paused);
+// The pause menu: every effects voice sounding now holds (true) / goes on (false).
+void audioSfxHold(bool hold);
 bool audioMusicIsPaused(AudioMusicSlot slot);
 
 // Per-slot gain on top of the bus gain, for fades. 0.0 .. 1.0.
 void  audioMusicSetGain(AudioMusicSlot slot, float gain);
 float audioMusicGetGain(AudioMusicSlot slot);
+
+// NFSUG-3DS (#97): the slot's left / right output levels, 0.0 .. 1.0 each, on top of its gain
+// (a mono stream's place in the stereo field). A start sets both back to 1.
+void  audioMusicSetPan(AudioMusicSlot slot, float left, float right);
 
 // Fades `slot` to `target` over `seconds`, driven by the streaming thread.
 void audioMusicFadeTo(AudioMusicSlot slot, float target, float seconds);

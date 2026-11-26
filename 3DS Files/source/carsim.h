@@ -188,6 +188,7 @@ typedef struct {
 	// ---- PhysicsMover
 	float ebRecovery, gripBase, ugly;
 	int   lurchHold, lurchArm, lurches;
+	bool  idle;            // PORT: carsim_set_idle -- no throttle (the race's loading and intro NIS)
 	float lurchStart, lurchLen;
 	int   damping;         // DampingSuitability
 	float douseTimer;      // 0: not running
@@ -244,6 +245,9 @@ void carsim_set_car_class(CarSim* c, int carClass);
 // pCurrentRace's state: 4 racing (the default), 2..3 the countdown (the mover's start-line
 // lurch hold), 0..1 before it (held still).
 void carsim_set_race_state(CarSim* c, int state);
+// PORT: no throttle while on (the race's loading state and intro NIS, before the countdown: no
+// revving before the NIS, #104).
+void carsim_set_idle(CarSim* c, bool idle);
 // RealDriver +0x250: while set the driver asks for neutral and full brake (the grid).
 void carsim_set_hold(CarSim* c, bool hold);
 // Car::IsBlinking 0x80026914 for this frame (StartBlinking's flash after a reset): such a car is

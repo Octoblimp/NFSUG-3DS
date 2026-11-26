@@ -1904,7 +1904,7 @@ void ugengine_update(float dt) {
 		aemsSetMemberData(s_e.inst, p);
 		tunnel_update(p, nrpm, dt);
 		fx_update(nrpm, rot, dt);
-		if (++s_e.logN % 300 == 1)  // PORT: the engine in the log every 300 frames
+		if (++s_e.logN % 300 == 1 || (s_e.logN <= 60 && s_e.logN % 5 == 0))  // PORT: every 300 frames (#104: the start)
 			elog("rpm %d load %d eng %d exh %d rot %d (pov %d), dyn %d/%.2f, chatter %d, %d voice(s), %d "
 			     "instance(s)", p[4], p[6], p[8], p[9], p[16], s_x.pov, s_x.dynState, (double)s_x.dynV, s_x.nChat,
 			     aemsVoicesPlaying(), aemsLiveInstances());

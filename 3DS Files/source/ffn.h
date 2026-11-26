@@ -71,8 +71,12 @@ typedef struct {
 	u8 w, h;       // atlas pixel size
 	s8 xoff, yoff; // pen offset
 	s16 advance;   // advancex
+	u16 index;     // PORT: the record's place in the glyph table (fontatlas.c's key)
 } FfnGlyph;
 bool ffn_glyph(const FfnFont* f, u32 code, FfnGlyph* out);
+// PORT: every record in table order, for fontatlas.c's repack.
+int ffn_glyph_count(const FfnFont* f);
+bool ffn_glyph_at(const FfnFont* f, int index, FfnGlyph* out);
 u32 ffn_hash(const FfnFont* f);
 
 // Name of the font, for logs.

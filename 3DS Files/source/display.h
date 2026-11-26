@@ -1,140 +1,79 @@
-/* NFSUG-3DS: copied from NFSU2-3DS `3DS Files/source/display.h` (2026-11-12, TASKS.md #30-#36).
- * Addresses and file names in the comments below refer to the NFSU2 binaries/data unless
- * they are marked UG1; UG1-specific changes are marked "UG1". */
+// UG1's PC graphics settings and the profile's config file "<name>.cfg" (TASKS.md #100).
+//
+// Speed.exe keeps them in 22 ints at 0x700e6c..0x700ebc (BPP .. SOUNDENABLE; PERFORMANCE is apart
+// at 0x736334). The key table at 0x700ec0 (12-byte entries: name, variable, 0) names them in the
+// order below; 0x41c7a0 writes them into the profile's "<name>.cfg" ("KEY: value" a line, the file
+// 0x41c420 opens under CSIDL_COMMON_APPDATA\NFS Underground) and 0x41c680 reads them back. The
+// same file holds the controller maps; this port keeps any line it does not know as it was read.
+//
+// The presets: FUN_00410ed0(level), the Graphics screen's high / medium / low and the first
+// run's pick (FUN_00410a00, a benchmark on the PC); then FUN_00410ce0 clamps each value to what
+// the card can do (the caps at 0x701040..). The 3DS has one GPU: no caps.
+//
+// What reads them on the PC (the renderer, 0x409580 / 0x408f00 / 0x40a580):
+//   ENVMAP          0 none; 1..3 the env map's face schedule (0x702aac's periods 6, 4, 1)
+//   WORLDENVMAP     the world drawn into the env map's faces
+//   SHADOW          0 none; 1 the car's shadow; 2 also its light-cast part (0x56dc30)
+//   HEADLIGHTS      the headlights' projection on the world (0x4468a0)
+//   ROADREFLECTION  0 none; 1 the reflection view, flares only; 2 the world and the cars too
+//   MOTIONBLUR, LIGHTSTREAKS  the full-screen passes (0x40cd40 / 0x409b70)
+//   LIGHTGLOW       the light flares (0x544f30, 0x570c70), main and reflected views
+//   ANIMATEDTEXTURE the world's texture animations (0x545ea0)
+//   PARTICLESYSTEMS the particle systems (0x404110)
+//   CROWD           0: the HUD's countdown (DetermineHudFeatures 0x42e620)
+//   WorldLOD        < 2: something world-side every other frame (0x402d30, 0x78eb98)
+//   CarLOD          0: 0x734608 / 0x73460c set (the lower car detail)
+// CARLIGHTING, DAMAGE, FOG and DEPTHOFFIELD are read by nothing but the presets, the screens and
+// the file: they do nothing on the PC either.
 #pragma once
 #include <3ds.h>
 #include <stdbool.h>
 
-// The PC's display settings (TASKS.md #326): the Display and Customize
-// pages' values, the six Level of Detail presets, the caps a card sets and
-// where the values are kept. The decompiles are tools/re/wip326 (core.c,
-// reg.c); the renderer's reads of each value are listed in TASKS.md #326's
-// step 1.
-//
-// Where the settings live
-// -----------------------
-// SPEED2.EXE keeps them in one 0x78-byte block at 0x870CB0, a u32 per value,
-// and g_PerformanceLevel apart at 0x87099C. FUN_005BEA20 loads the block from
-// the registry (HKLM\Software\EA Games\Need for Speed Underground 2, one
-// REG_DWORD per value, by the names DISPLAY_KEYS lists) and FUN_005BEEA0
-// saves it there. They are the machine's, not a profile's: UserProfile has no
-// copy.
-//
-// PORT: a 3DS has no registry, and the user asked for the settings to come
-// with the profile ("loaded from profiles/saves"), so each profile keeps them
-// in a text file beside its save, <save>.display, a "name=value" line per
-// registry value under the registry's own names. The PC's values carry over
-// as they are: tools/display_from_registry.ps1 writes the file from the PC's
-// key. The stereoscopic 3D settings, which the PC does not have, go in the
-// same file under names of their own.
-
-// The block, offset for offset.
-typedef struct {
-	u32 version;      // +0x00 VERSION, 1
-	u32 size;         // +0x04 SIZE, 0x78
-	u32 envmap;       // +0x08 g_CarEnvironmentMapEnable: 1 one cube face a frame,
-	                  //       2 faces 0 and 4 and one more, 3 all six
-	u32 envUpdate;    // +0x0C g_CarEnvironmentMapUpdateData: scenery in the faces
-	u32 shadow;       // +0x10 g_CarShadowEnable 0..2
-	u32 headlight;    // +0x14 g_CarHeadlightEnable
-	u32 carLighting;  // +0x18 g_CarLightingEnable, capped 0 on every card
-	u32 carDamage;    // +0x1C g_CarDamageEnable, capped 0 on every card; the
-	                  //       port's Car Damage row (#324, options.h)
-	u32 crowd;        // +0x20 g_CrowdEnable
-	u32 roadRefl;     // +0x24 g_RoadReflectionEnable 0..3
-	u32 fog;          // +0x28 g_FogEnable
-	u32 motionBlur;   // +0x2C g_MotionBlurEnable
-	u32 lightStreaks; // +0x30 g_LightStreaksEnable
-	u32 lightGlow;    // +0x34 g_LightGlowEnable
-	u32 animTex;      // +0x38 g_AnimatedTextureEnable
-	u32 particles;    // +0x3C g_ParticleSystemEnable
-	u32 dof;          // +0x40 g_DepthOfFieldEnable
-	u32 worldLod;     // +0x44 g_WorldLodLevel 0..3 (FUN_005BE1C0: 3 reads as 2)
-	u32 carLod;       // +0x48 g_CarLodLevel 0 Low / 1 High
-	u32 overBright;   // +0x4C g_OverBrightEnable
-	u32 bleach;       // +0x50 g_BleachByPassEnable
-	u32 tinting;      // +0x54 g_TintingEnable
-	u32 fsaa;         // +0x58 g_FSAALevel
-	u32 horizonFog;   // +0x5C g_HorizonFogEnable
-	u32 rain;         // +0x60 g_RainEnable
-	u32 u64;          // +0x64 no name, no row: default 1, clamped like the rest
-	u32 texFilter;    // +0x68 g_TextureFiltering 0 point / 1 bilinear / 2 anisotropic
-	u32 racingRes;    // +0x6C g_RacingResolution, the Resolution row's mode index
-	u32 notFirstTime; // +0x70 NotFirstTime: 0 runs the first-run pick
-	u32 vsync;        // +0x74 g_VSyncOn
-} DisplayBlock;
-
-_Static_assert(sizeof(DisplayBlock) == 0x78, "the display block is 0x78 bytes");
-
-// The block's values as an array, for the caps and the file: value i is the
-// u32 at +0x08 + 4 i, the slot the caps table at 0x8764D0 mirrors.
-#define DISPLAY_FIRST_VALUE 2 // u32 index of envmap
-#define DISPLAY_CAPPED      25 // envmap .. texFilter, the caps FUN_005BE690 reads
+enum {
+	GFX_BPP, GFX_RES, GFX_PERFORMANCE, GFX_ENVMAP, GFX_WORLDENVMAP, GFX_SHADOW, GFX_HEADLIGHTS,
+	GFX_CARLIGHTING, GFX_DAMAGE, GFX_CROWD, GFX_ROADREFLECTION, GFX_FOG, GFX_MOTIONBLUR,
+	GFX_LIGHTSTREAKS, GFX_LIGHTGLOW, GFX_ANIMATEDTEXTURE, GFX_PARTICLESYSTEMS, GFX_DEPTHOFFIELD,
+	GFX_WORLDLOD, GFX_CARLOD, GFX_SOUNDPERF, GFX_SOUNDENABLE,
+	GFX_COUNT
+};
 
 typedef struct {
-	DisplayBlock b;
-	u32 performanceLevel; // g_PerformanceLevel, 0x87099C: Level of Detail 0..5
-
-	// PORT: stereoscopic 3D, which the PC does not have. The hardware slider
-	// still sets how much of it shows; these set the most it can be.
-	u32 stereo;       // 0 Off: the top screen is drawn once, the slider ignored
-	u32 stereoDepth;  // 0..DISPLAY_STEREO_STEPS: the eyes' separation at full slider
-	u32 stereoFocus;  // 0..DISPLAY_STEREO_STEPS: how far ahead the screen's plane sits
-	u32 stereoHud;    // 0..DISPLAY_STEREO_STEPS: how far the HUD stands out of the screen
-	u32 stereoStyle;  // DISPLAY_STEREO_INTO or DISPLAY_STEREO_POP (TASKS.md #365)
+	s32 v[GFX_COUNT];
 } DisplaySettings;
 
-// The 3-D Style row (#365): the picture behind the screen, the car at the
-// glass and the street going in, or out of it, the car and the road near it
-// standing in front of the glass (stereo.c).
-#define DISPLAY_STEREO_INTO 0
-#define DISPLAY_STEREO_POP  1
-
-#define DISPLAY_STEREO_STEPS 10
-#define DISPLAY_LEVEL_MAX 5
-
-// The settings every draw reads. A profile's load fills it; with no profile it
-// holds the first-run pick.
+// What every draw reads: the profile's, or the first-run pick with none.
 extern DisplaySettings g_display;
+#define GFX(k) (g_display.v[GFX_##k])
 
-// FUN_005B7600: the block's defaults. Everything 0 but VERSION, SIZE, animTex,
-// +0x64 and texFilter. The PORT stereo fields take their own defaults.
+// PORT: RES is the top screen's resolution here (topres.h), not one of the PC's five modes:
+// 0 Auto (800 x 240 with the 3D slider off, 400 x 240 with it on), 1 400 x 240. A file's other
+// values (a PC mode) read as Auto, and the presets leave it alone.
+#define DISPLAY_RES_AUTO 0
+#define DISPLAY_RES_400  1
+
+// The top preset level (FUN_00410ed0 reads 3 and up as 3).
+#define DISPLAY_LEVEL_MAX 3
+
+// PORT: the first run's level. The PC benchmarks the card (FUN_00410a00); here it is 2, the
+// level whose effects this port drew before the settings were read (the env map's schedule 2,
+// the wet road with the cars in it, both shadows, the flares).
+#define DISPLAY_FIRST_RUN_LEVEL 2
+
+// The variables' initial values (0x700e6c..; PERFORMANCE 0).
 void display_default(DisplaySettings* d);
 
-// PORT: the stereo fields' defaults alone -- 3-D on, full depth, focus and
-// HUD half way.
-void display_default_stereo(DisplaySettings* d);
+// FUN_00410ed0: the preset for `level`, which also sets PERFORMANCE.
+void display_apply_level(DisplaySettings* d, int level);
 
-// FUN_005BE870 then the clamp, FUN_005BE9F0: the Level of Detail preset for
-// d->performanceLevel. What the LOD slider's act (0x49B740) runs.
-void display_apply_level(DisplaySettings* d);
-
-// FUN_005BE690: every value down to this port's cap.
-void display_clamp(DisplaySettings* d);
-
-// FUN_005CEC90, the first-run pick: a level, the preset, the clamp. The PC
-// takes the level from its card's benchmark; the 3DS has one GPU, so it is
-// DISPLAY_FIRST_RUN_LEVEL. Also what Default Settings runs.
-#define DISPLAY_FIRST_RUN_LEVEL 3
+// The defaults, then the first-run preset. What g_display holds until a profile's file is read.
 void display_first_run(DisplaySettings* d);
 
-// The cap of block value `index` (DISPLAY_FIRST_VALUE .. +DISPLAY_CAPPED-1,
-// in u32s from the block's start): the highest value this port draws. A
-// Customize row exists only when its value's cap is non-zero, as on the PC.
-u32 display_cap(int index);
-u32* display_value(DisplaySettings* d, int index);
+// 0x41c680's half: "<pcprof_dir>/<name>.cfg" into g_display. With no file, g_display takes the
+// first-run pick (the PC's state for a new profile). True when the file was read.
+bool display_load(const char* name);
 
-// <savePath>.display into `d`. A missing or unreadable file leaves `d` at the
-// defaults with NotFirstTime 0 -- the PC's state with no registry key -- and
-// the first-run pick follows, then the clamp. True when the file was read.
-bool display_load(DisplaySettings* d, const char* savePath);
+// 0x41c7a0's half: g_display out to "<name>.cfg", the lines it did not know after the keys.
+bool display_save(const char* name);
 
-// `d` to <savePath>.display, through a .tmp file and a rename.
-bool display_save(const DisplaySettings* d, const char* savePath);
-
-// One line for the debug log: the level and every non-zero value.
+// One line for the log: the level and every value.
 void display_describe(const DisplaySettings* d, char* out, int outSize);
-
-// The value index (for display_value) of a name display_describe() prints,
-// "envUpd" or "roadRefl"; -1 for none.
-int display_index_named(const char* name);

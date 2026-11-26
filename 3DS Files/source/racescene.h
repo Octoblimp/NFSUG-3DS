@@ -41,6 +41,8 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second);
 // RaceCoordinator's loading state (before the countdown).
 const Race* racescene_race(void);
 bool racescene_loading(void);
+// PORT (#105): the last frame's update, paging, world draw, cars draw and race sounds ms.
+void racescene_frame_ms(float out[5]);
 // PORT, a test hook (nfsug_config.txt DebugFinishRace): `secs` > 0 after GO the race ends as
 // SimulateRaceFinish ends it. Set after racescene_load.
 void racescene_debug_finish_after(float secs);
@@ -48,6 +50,9 @@ void racescene_debug_finish_after(float secs);
 void racescene_debug_auto_drive(bool on);
 // PORT, a test hook (nfsug_config.txt DebugCountdownStep): `secs` > 0 replaces the countdown's
 // seconds per number (Race +0x0c). Set after racescene_load, before the countdown starts.
+// The intro NIS before the countdown (#104): on for a fresh race, off for a restart (retail
+// restarts in place). Before racescene_load.
+void racescene_set_intro_nis(bool on);
 void racescene_debug_countdown_step(float secs);
 // RaceCoordinator's post-race state (8): the race has finished and its loading wait has run.
 bool racescene_post_race(void);

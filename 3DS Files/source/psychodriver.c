@@ -598,7 +598,7 @@ void pd_drive(PsychoDriver* pd, const PsychoWorld* w, float dt) {
 void pd_apply(const PsychoDriver* pd) {
 	CarSim* c = pd->car;
 	c->steerU16 = (u16)pd->steer;
-	c->drvThr = pd->throttle;
+	c->drvThr = c->idle ? 0.0f : pd->throttle;  // PORT (#104): carsim_set_idle -- no revving before the countdown
 	c->drvBrake = pd->brake;
 	c->drvEBrake = pd->ebrake;
 	c->drvDesired = pd->gear;

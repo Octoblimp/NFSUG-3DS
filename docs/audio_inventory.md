@@ -1,0 +1,107 @@
+# Audio inventory (TASKS.md #28)
+
+Every sound file the PC game ships, and what the port does with it. Checked 2026-11-25 against
+`tools/stage.py`, `3DS Files/source` and the GameCube `Speed.elf` symbols.
+
+## Sample banks (`Sound/*.abk` → `SOUND/*.AEM`)
+
+`tools/abk3ds.py` converts each bank into an `.AEM` that `aems.c` runs (the AEMS module image, its
+Csis classes and the x86 update graphs lifted to C). `stage.py` stages the folders below.
+
+| Folder | Banks | Port |
+| --- | --- | --- |
+| `CAR_0..3/ENG_UG_0..3` | `C<class>U<upgrade>_M0_ENG_MB`, `_EXH_MB`, `SHIFTING_SML/MED/LRG_MB`, `Sparkchatter_00/01` | ugengine.c: player and AI engines, shifting, spark chatter |
+| `NOS` | `Nitrous_00_MB`, `Nitrous_01_MB` | ugengine.c: EAXNitrous |
+| `SKIDS` | `SKID_PAV_MB`, `SKID_PAV2_MB`, `SKIDS_DRIFT_MB`, `SKIDS_DRIFT2_MB` | ugengine.c: skids (drift races use the drift banks) |
+| `TURBO` | `TURBO_00..02_MB`, `TURBO_00..02A..D_MB` | ugengine.c: spool and blow-off |
+| `IG_GLOBAL` | `ENV_COMMON_MB`, `ENV_CHINA01_MB`, `IMPACT_MB`, `SCRAPE_MB`, `ROADNOISE_00_MB`, `WIND_00_MB`, `WIND_01_MB` | ugengine.c: traffic horns and drive-bys, fountains and bridges, tunnels, impacts, scrapes, road noise, wind (`WIND_01` unused: a PORT stand-in) |
+| `FE` | `FE_MB` | miniworld.c: the garage's drive-on / drive-off |
+| `GLOBAL` | `FE_COMMON_MB` | fesound.c: menu sounds (staged as the raw `.ABK`) |
+
+## Event systems (`Sound/EVT_SYS/*.a1c` / `.csi`)
+
+`COLLISION_EVTS`, `ENGINE_EVTSYS`, `EVTSYS_ENVIRO`, `EVTSYS_FE`, `EVTSYS_TURBO`, `Global_` and
+`NFSU_Streams` are the EA event-system scripts (Csis class tables). They are not staged: the
+port calls the retail logic directly (EAXTunerCar, EAXCollision, EAXFrontEnd, ...), and the
+classes it needs come from each bank's own Csis table in the `.AEM`.
+
+## Streams (`STRMBANK/*.abk` offset tables + `SNDSTREAMS/*.ast` / `SpeechStreams/*.ast`)
+
+| Stream | Size | Retail class | Port |
+| --- | --- | --- | --- |
+| `STRM_Music_UG0_MB` | 133 MB, 27 songs | EAXS_MusicStream | femusic.c: EA Trax (none in drift / drag races, as retail) |
+| `STRM_English_Speech_MB` | 18 MB, 277 lines | EAXS_TCMStream (PlayByChannelID) | fespeech.c: front-end speech (the PC ships English only) |
+| `STRM_French/German/Italian/Japanese/Spanish_Speech_MB` | `.abk` only | -- | not shipped by the PC game (no `.ast`) |
+| `STRM_AMB_Stereo_MB` | 108 MB, 320 streams | EAXS_AmbStereoStream | ambstream.c: the zone's bed (#97) |
+| `STRM_AMB_MonoPoint_MB` | 9 MB, 92 streams | EAXS_AmbMonoStream | ambstream.c: the zone's point source (#97) |
+| `STRM_SpecialStream_MB` | 5 MB | EAXS_StreamManager::PlaySpecialStream | ported (#98; not the plane) |
+| `*_PCD.abk` | small | -- | PC demo variants of the music / ambience tables; unused |
+
+### Ambient streams (#97)
+
+Retail plays a stereo ambience bed and mono point sources in races:
+
+- `EAXS_StreamManager::GetCurrentAmbientZone 0x80151bfc` takes the drivable section under the
+  player's car (or the view's camera). The section's hundreds become a zone letter ('@' + n / 100)
+  and its remainder a sub-zone. A change calls `SetupWorldDataTransitionData` and
+  `ReMapAmbientStereoCodes 0x801520c0`.
+- ReMapAmbientStereoCodes reads the track's tables at manager +0x274 / +0x278 (+0x27c rows,
+  +0x280 columns), `gnMonoPointSectionMap` (39 entries of 5 words: zone << 8 | sub-zone) and
+  `gnAmbStereoTransitionMap` (6 rows of 0x28 bytes). It sets the stereo bed (+0x1e0), the mono
+  point stream (+0x1f0, +0x1f4) and its 3D-mix distances (`gfAmbMCMinMaxDist`).
+- `EAXS_AmbStereoStream` (0x8015474c..0x80155ec8) runs two channels that crossfade. The fade
+  speed follows the car's speed (`UpdateStreams 0x801549ac`). It has pre-race, countdown and
+  post-race states, plus pause.
+- `EAXS_AmbMonoStream` (0x801539c4..0x801546a4) plays one 3D point source.
+
+Ported in `ambstream.c` (2026-11-25); its header comment has the retail details:
+
+- The game mode comes from the track as in `EAXSound::StartingRace 0x80133fac` (1001..1008 ->
+  1..8, 1102..1109 -> 0xb..0x12, the drag tracks -> 0x13..0x19, drift -> 0x1a). The mode picks
+  the zone table (`gnT####_AmbS_XMap`).
+- A stream ID is a channel of the bank (`gnStrmChannelMap_AmbStereo`: 75, 4, 4, 6, 75, then 6
+  each for IDs 5..30, the bank's 320; the mono bank has 22 channels of 4). A stream is picked
+  at random among the channel's unplayed ones, as speech (`InitializeNextStream 0x80153058`).
+- The point sources' places (`gbV3AmbientMonoPointPositions`) are filled by a static
+  initializer (0x80158c6c). They were read by emulating it.
+- The mono bank's streams are 2-channel too. Some of its records have two parts, the first a
+  stub of 1..8 samples; the second part plays after the first.
+- Not ported (PORT notes in ambstream.c): the pre-race, countdown and post-race streams (IDs
+  0..4); the transition streams; the stream levels (fixed gains); the 3D roll-off (linear).
+
+### Special streams (#98)
+
+`ProcessSpecialStreams 0x80151360` plays one-shot streams from `STRM_SpecialStream_MB`:
+
+- In the drag modes (game modes 0x13..0x19, race stage 4): ID 0 (the player's engine blew,
+  `Car::IsEngineBlown`, and the car isn't totalled) and ID 1 (the player's car is totalled,
+  Car +0x85c), set each frame by `ProcessRace 0x80151594`, once each. The split-screen car's
+  variants wait for `GetPlayerMixMode` == 1. ID 3 (the drag train, st3DMCTL_DragTrainSndObj)
+  plays once on track 1201 (EAXSound +0x80, set by LoadInGameSoundBanks 0x8013395c).
+- In game mode 4 or 0x12, ID 4 (st3DMCTL_PlaneSndObj) plays once when EAXSound +0x8c is set:
+  `PlaneSoundObject::Update 0x8014ceb4` sets it on track 1004 while the plane is inside its
+  minimum distance.
+- The bank: 33 records, 3 per ID (`gnSTRMSpecialCase_CHMap 0x802c0b90`); the levels
+  `gnSpecialCaseStreamVolumes 0x802c0fd0` (0x7fff for IDs 0, 1, 3; 0x5a81 for the others).
+
+`StopLowerPrioritySpecialStream 0x8015119c` makes room for a new stream when no channel is free.
+
+Ported (#98, ambstream.c): IDs 0, 1 and 3, unplaced, one at a time. Not ported: the plane (ID 4),
+which follows an animated world object the port doesn't have.
+
+## Stand-ins in what is ported
+
+These are logged as PORT in the code (TASKS.md #75):
+
+- The 3D mixer's roll-off is linear (the ambience's point source's too) between the mix controls' distances, and the Doppler shift
+  is computed here.
+- The Wall / Car impulse and scrape Slopes, the scrape volume, the skid tuning tables,
+  ShiftingAttackVolSlope and SparkChatterFrequencySlope are runtime values that aren't read.
+  Fixed curves stand in for them.
+- The lamppost curve (GetCurveOutput) is a straight line.
+- `WIND_00` only.
+- AI engines play only within 100 m, to save voices.
+- The bank index for upgrade levels 2..3 is a guess.
+- SetMixType(4) isn't ported.
+- Trolleys, the drag train and track 1004's plane need animated world objects the port doesn't
+  have yet.

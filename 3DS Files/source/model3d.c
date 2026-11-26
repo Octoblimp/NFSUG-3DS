@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "dbglog.h"
+#include "display.h"
 #include "lightmat.h"
 #include "shaders.h"
 
@@ -626,7 +627,9 @@ static void tickAnims(void) {
 	if (s_animLast && !s_animPaused)
 		s_animMs += now - s_animLast;
 	s_animLast = now;
-	if (!s_nanim)
+	// ANIMATEDTEXTURE 0 (TASKS.md #100): Speed.exe 0x545ea0 keeps counting but swaps no texture, so
+	// each animation holds the frame it shows.
+	if (!s_nanim || !GFX(ANIMATEDTEXTURE))
 		return;
 	const u64 ms = s_animMs;
 	for (int a = 0; a < s_nanim; a++)

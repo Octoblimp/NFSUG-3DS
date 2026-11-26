@@ -7,6 +7,7 @@
 #include <citro3d.h>
 
 #include "framepace.h"
+#include "topres.h"
 
 bool g_framePace = true;
 
@@ -62,6 +63,7 @@ bool __wrap_C3D_FrameBegin(u8 flags)
 		s_begun++;
 		if (s_deferN)
 			reapDeferred();
+		topres_frame_begin();  // PORT (#100): the top screen's resolution, between frames
 	}
 	return ok;
 }

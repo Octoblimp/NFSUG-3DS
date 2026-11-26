@@ -34,5 +34,8 @@ typedef void (*EnvMapDraw)(void* ctx, const C3D_Mtx* vp, const float eye[3], con
 void envmap_render_with(EnvMap* e, EnvMapDraw draw, void* ctx, const float camEye[3],
 	const float envEye[3]);
 
+// The face schedule for the ENVMAP setting 1..3 (display.h, TASKS.md #100); 2 until set.
+void envmap_set_level(int level);
+
 // The sphere map, for model3d_set_car_env().
 const C3D_Tex* envmap_sphere(const EnvMap* e);
