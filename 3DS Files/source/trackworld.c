@@ -1055,6 +1055,22 @@ void trackworld_update(const float cam[3]) {
 	}
 }
 
+// TrackStreamer::IsLoadingInProgress's part the port needs: the camera's sections (WANT_CURRENT)
+// not yet drawable (queued, read or being made into a model).
+int trackworld_current_pending(void) {
+	if (!s_ready)
+		return 0;
+	int n = 0;
+	for (int i = 0; i < s_nsec; i++) {
+		LightLock_Lock(&s_lock);
+		const int st = s_sec[i].state;
+		LightLock_Unlock(&s_lock);
+		if (s_sec[i].want == WANT_CURRENT && st != SEC_LOADED && st != SEC_FAILED)
+			n++;
+	}
+	return n;
+}
+
 // PORT: the whole section's box against the clip volume (retail culls per instance).
 static bool box_visible(const C3D_Mtx* vp, const float lo[3], const float hi[3]) {
 	int out[5] = { 0, 0, 0, 0, 0 };

@@ -19096,8 +19096,19 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		const u64 tD = svcGetSystemTick();
 		// RCStateLoadingCallback's message 2 (leaving the loading state): FEngStopInteraction
 		// (PC_Loading.fng).
-		if (s_ld.up && !racescene_loading())
+		// #104: the finish's loading state pushes it again while the ending NIS's area streams in
+		// (RCStateLoadingCallback's message 1 into the post-race state). The results' song comes
+		// with the post-race screens (below), not from ld_close.
+		if (!s_ld.up && !post && racescene_finish_loading()) {
+			ld_open(GFS_RACING);
+			ulog("RaceCoordinator: loading screen for the ending NIS");
+		}
+		if (s_ld.up && !racescene_loading() && !racescene_finish_loading()) {
+			const bool finish = racescene_post_race();
 			ld_close();
+			if (finish)
+				femusic_stop();
+		}
 		ld_tick();
 		sound_tick();
 		const u64 tE = svcGetSystemTick();

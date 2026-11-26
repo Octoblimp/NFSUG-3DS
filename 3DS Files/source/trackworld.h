@@ -37,6 +37,8 @@ void trackworld_update(const float cam[3]);
 // PORT (#105): the sections made into models (on the loader thread) / unloaded since the last call,
 // and the loader's time making them.
 void trackworld_frame_stats(int* made, float* makeMs, int* evicted);
+// The camera's sections not drawable yet (the post-race loading waits for 0, #104's ending NIS).
+int trackworld_current_pending(void);
 // The player car's position and velocity (x, y) for the predicted zone (StreamingPositionEntry),
 // before trackworld_update each frame. Without it only the camera's sections are read.
 void trackworld_set_stream_position(const float pos[2], const float vel[2]);

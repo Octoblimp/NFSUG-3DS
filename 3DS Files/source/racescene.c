@@ -130,6 +130,12 @@ static bool s_introWanted = true, s_nisOn, s_nisSkip, s_nisCamOn;
 static float s_nisEye[3], s_nisLook[3], s_nisUp[3];
 static u16 s_nisFov;
 static int s_carStart[8];      // each car's grid position (1..4): its ZPM_Car<n>
+// #104's ending NIS (EndingNisCameraCoordinator): on from the finish through the post-race
+// screens; each car's ZPM_Car<n> in it (SetCarAnimationPositions' finishing order), 0 none.
+static bool s_endOn;
+static int s_endSlot[8];
+static char s_nisDir[96];      // the race's game folder, the track number and its start line marker
+static int s_nisTrack, s_nisMarker;
 static float s_gridPos[8][3];  // each car's grid slot, z on the road
 static u16 s_gridAng[8];
 static float s_rcLoadingSecs;  // RealTimer since RCStateLoadingCallback's entry
@@ -1076,8 +1082,8 @@ static bool opponents_pre(float dt) {
 			continue;
 		CarSim* c = &s_oppSim[i];
 		carsim_set_race_state(c, stage);
-		carsim_set_hold(c, stage < RACE_STAGE_RACING);
-		carsim_set_idle(c, stage < RACE_STAGE_COUNTDOWN);
+		carsim_set_hold(c, stage < RACE_STAGE_RACING || s_endOn);
+		carsim_set_idle(c, stage < RACE_STAGE_COUNTDOWN || s_endOn);  // SetMovementMode(0) in a NIS
 		carsim_set_blinking(c, car_is_blinking(i));
 		const u64 t0 = svcGetSystemTick();
 		if (s_aiOn[i]) {
@@ -1383,6 +1389,10 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	// 0x8008b1a0 sets the countdown's step from its frames: ((GO - cars done) / 30) / 3.
 	// PORT: not on a restart (main.c), nor in a drag race (its two lanes).
 	s_nisOn = s_nisSkip = s_nisCamOn = false;
+	snprintf(s_nisDir, sizeof s_nisDir, "%s", gameDir);
+	s_nisTrack = ev->track;
+	s_nisMarker = ev->dragLength;
+	s_endOn = false;
 	if (s_introWanted && s_simOn && !s_drag && nis_load(gameDir)) {
 		topo_coord_init(&s_big->nisCoord);
 		const int sec = nis_pick_intro(s_numCars, ev->playerStart, rand());
@@ -1411,6 +1421,7 @@ static void reset_to_position(const float pos[3], u16 angle, float speed, bool b
 // PORT: the cars stand on the road under the anim's x, y (the anims' heights are the grid's).
 static void nis_pose_cars(bool grid) {
 	for (int i = 0; i < s_numCars && i < 8; i++) {
+		const int slot = s_endOn ? s_endSlot[i] : s_carStart[i];
 		float p[3];
 		u16 a;
 		if (grid) {
@@ -1423,7 +1434,7 @@ static void nis_pose_cars(bool grid) {
 			memcpy(p, s_gridPos[i], sizeof(p));
 			a = s_gridAng[i];
 		} else {
-			if (!nis_car(s_carStart[i], p, &a))
+			if (!nis_car(slot, p, &a))
 				continue;
 			p[2] = s_gridPos[i][2] + 1.0f;
 			bool hit = false;
@@ -1455,6 +1466,41 @@ static void nis_pose_cars(bool grid) {
 	}
 }
 
+// RCStateLoadingCallback's message 1 into the post-race state (0x800216fc) and the post-race
+// state's message 1 (RCStatePostRaceCallback 0x80022978): LoadEndingNis, ActivateLoadedNis, then
+// EndingNisCameraCoordinator's ctor 0x8008b790 -- SetupNisScene (SetCarAnimationPositions: the
+// cars by finishing order; one player not first: the player is ZPM_Car1, the rest move up), the
+// player's camera on the scene, MakeAllTrafficCarsDisappear. PORT: no drag race (as the intro).
+static void ending_nis_setup(void) {
+	s_endOn = false;
+	if (!s_simOn || s_drag || !nis_load(s_nisDir))
+		return;
+	topo_coord_init(&s_big->nisCoord);
+	const RacingCar* pc = race_car(&s_race, 0);
+	const int pRank = pc ? pc->finishRank : 0;
+	const int sec = nis_pick_ending(s_race.numCars, pRank == 1, s_nisTrack, rand());
+	if (!sec || !nis_begin(sec, s_direction != 0, s_nisMarker)) {
+		nis_free();
+		return;
+	}
+	memset(s_endSlot, 0, sizeof s_endSlot);
+	for (int k = 0; k < s_race.numCars; k++) {
+		const RacingCar* rc = &s_race.cars[k];
+		if (rc->car < 0 || rc->car >= 8)
+			continue;
+		int slot = rc->finishRank;  // GetCarFinishingOrderRespectingOnlineOrdering, 1-based
+		if (pRank > 1)
+			slot = rc->car == 0 ? 1 : (slot >= pRank ? slot : slot + 1);
+		s_endSlot[rc->car] = slot >= 1 && slot <= 4 ? slot : 0;
+	}
+	if (s_numTraffic > 0)
+		traffic_make_all_disappear(&s_big->traffic);
+	s_endOn = s_nisOn = true;
+	s_nisSkip = false;
+	rlog("ending NIS %d: the player P%d; ZPM_Car slots %d %d %d %d", sec, pRank, s_endSlot[0], s_endSlot[1],
+	     s_endSlot[2], s_endSlot[3]);
+}
+
 // One world step of the race (World::DoTimestep's part): the cars' track positions, the
 // coordinator's state, Race::Update, then AdvanceWorldTime.
 static void race_step(float dt) {
@@ -1471,7 +1517,12 @@ static void race_step(float dt) {
 		// is idle; after 2 s (DAT_80269dec) the loading screen goes and the next state begins, the
 		// race at stage 3 (the exit message's SetRaceStage(+0x18)).
 		s_rcLoadingSecs += dt;
-		if (s_rcLoadingSecs > 2.0f) {
+		// IsLoadingInProgress: the ending NIS's sections (PORT: the camera's, at most 10 s more).
+		const bool streaming = s_endOn && s_rcNext == RC_POST_RACE && s_rcLoadingSecs < 12.0f &&
+		                       trackworld_current_pending() > 0;
+		if (s_rcLoadingSecs > 2.0f && !streaming) {
+			if (s_rcNext == RC_POST_RACE && s_endOn)
+				rlog("RaceCoordinator: loading done after %.1f s -- post-race, the ending NIS", (double)s_rcLoadingSecs);
 			if (s_rcNext == RC_RACE_IN_PROGRESS) {
 				race_set_stage(&s_race, RACE_STAGE_COUNTDOWN);
 				rlog("RaceCoordinator: loading done -- race in progress, countdown");
@@ -1555,6 +1606,16 @@ static void race_step(float dt) {
 		s_rcState = RC_LOADING;
 		s_rcNext = RC_POST_RACE;
 		s_rcLoadingSecs = 0.0f;
+		ending_nis_setup();
+	}
+	if (s_endOn) {
+		// EndingNisCameraCoordinator::Update 0x8008b9cc (the post-race state's camera coordinator,
+		// made at its message 1): the camera's clock, UpdateAnimatedCars. Under the loading screen
+		// the cars stand at the scene's first frame (FindNisSceneOriginPosition: the streamer's
+		// position is the scene's).
+		if (s_rcState == RC_POST_RACE)
+			nis_update(dt);
+		nis_pose_cars(false);
 	}
 	race_clock_advance(&s_clock);
 }
@@ -1600,7 +1661,7 @@ void racescene_debug_countdown_step(float secs) {  // PORT test hook
 }
 
 // RCStatePostRaceCallback 0x80022978's message 1 resumes the post-race screens (main.c). Not yet:
-// its zeroing of the cars' damage, the camera movers and EndingNisCameraCoordinator.
+// its zeroing of the cars' damage and the camera movers (EndingNisCameraCoordinator: ending_nis_setup).
 bool racescene_post_race(void) {
 	return s_ready && s_rcState == RC_POST_RACE;
 }
@@ -1621,9 +1682,13 @@ bool racescene_loading(void) {
 	return s_ready && s_rcState == RC_LOADING && s_rcNext != RC_POST_RACE;
 }
 
+bool racescene_finish_loading(void) {
+	return s_ready && s_endOn && s_rcState == RC_LOADING && s_rcNext == RC_POST_RACE;
+}
+
 void racescene_free(void) {
 	nis_free();
-	s_nisOn = s_nisCamOn = false;
+	s_nisOn = s_nisCamOn = s_endOn = false;
 	ugengine_stop();
 	ambstream_stop();
 	flares_free();  // before carshadow_free: it borrows carshadow's pack
@@ -1940,8 +2005,8 @@ static bool player_pre(u32 held, u32 down, CarSimInput* in, float dt) {
 		return false;
 	const int stage = s_race.stage;
 	carsim_set_race_state(&s_sim, stage);
-	carsim_set_hold(&s_sim, stage < RACE_STAGE_RACING);
-	carsim_set_idle(&s_sim, stage < RACE_STAGE_COUNTDOWN);  // PORT: the NIS first, no revving (#104)
+	carsim_set_hold(&s_sim, stage < RACE_STAGE_RACING || s_endOn);
+	carsim_set_idle(&s_sim, stage < RACE_STAGE_COUNTDOWN || s_endOn);  // PORT: no revving in a NIS (#104)
 	carsim_set_blinking(&s_sim, car_is_blinking(0));
 	if (s_debugCam)
 		memset(in, 0, sizeof(*in));
@@ -2582,8 +2647,8 @@ void racescene_update(float dt, u32 held) {
 	if (s_nisCamOn && (int)(nis_time() * 2.0f) != (int)((nis_time() - dt) * 2.0f)) {
 		float cp[3];
 		carsim_position(&s_sim, cp);
-		rlog("intro NIS %.1f s: eye %.1f %.1f %.1f look %.2f %.2f %.2f up z %.2f fov %u; the player's car %.1f %.1f %.1f",
-			(double)nis_time(), (double)s_nisEye[0], (double)s_nisEye[1], (double)s_nisEye[2],
+		rlog("%s NIS %.1f s: eye %.1f %.1f %.1f look %.2f %.2f %.2f up z %.2f fov %u; the player's car %.1f %.1f %.1f",
+			s_endOn ? "ending" : "intro", (double)nis_time(), (double)s_nisEye[0], (double)s_nisEye[1], (double)s_nisEye[2],
 			(double)(s_nisLook[0] - s_nisEye[0]), (double)(s_nisLook[1] - s_nisEye[1]),
 			(double)(s_nisLook[2] - s_nisEye[2]), (double)s_nisUp[2], s_nisFov, (double)cp[0], (double)cp[1],
 			(double)cp[2]);

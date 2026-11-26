@@ -10,9 +10,11 @@
  * second, CarAnimationStates' CAnimCtrl +0x5C); the cars stop at the scene's cars-done frame
  * (+0x6C, FinishCarMovements), the countdown runs to the GO frame (+0x68) and the NIS ends at
  * +0x64.
+ * The ending NIS (LoadEndingNis 0x80086cd4, EndingNisCameraCoordinator 0x8008b790..0x8008b9cc)
+ * plays behind the post-race screens: its cars by finishing order, its camera replayed from
+ * header +0x78 once its cuts end.
  * Not yet: the scene's crowd, flag girl, DJ and props (NISCrowd / NISFlagGirl / NISdj / NISProp
- * WorldEntities: skinned characters), the ending NIS (LoadEndingNis, EndingNisCameraCoordinator),
- * the two cars' look-ahead controller (CarAnimationStates[1]: the front wheels' steer, +0x3b2).
+ * WorldEntities: skinned characters), the two cars' look-ahead controller (CarAnimationStates[1]: the front wheels' steer, +0x3b2).
  */
 #ifndef NFSUG_NIS_H
 #define NFSUG_NIS_H
@@ -29,6 +31,11 @@ void nis_free(void);
 // 0 for none. `rnd` is World::Random's draw, any int.
 int nis_pick_intro(int numCars, int playerStart, int rnd);
 
+// LoadEndingNis 0x80086cd4 for one player: `racingCars` Race +0x24, `won` the player's RacingCar
+// +0xc (finish rank) == 1, `track` TheRaceParameters' track number. The mapper's win (10) / loss
+// (11) list, a random entry; the defaults 0x912 / 0x913 / 0x916 otherwise.
+int nis_pick_ending(int racingCars, bool won, int track, int rnd);
+
 // SetupNisScene 0x80086e58 for `section` (nis_pick_intro's): the starting matrix from the start
 // line marker (reverse: the BackwardStartLine whose param is `markerParam`, as Race's boundaries
 // pick it) and the road's elevation at it. False if the scene or its marker is missing; the NIS
@@ -36,6 +43,8 @@ int nis_pick_intro(int numCars, int playerStart, int rnd);
 bool nis_begin(int section, bool reverse, int markerParam);
 void nis_end(void);
 bool nis_active(void);
+// The scene is an ending one (header +0x60).
+bool nis_ending(void);
 
 // The scene's frames (30 a second): the cars' done frame (+0x6C), GO (+0x68), the end (+0x64).
 int nis_cars_done_frame(void);

@@ -1,5 +1,5 @@
 /*
- * nis.c -- the race intro NIS's camera and cars (nis.h, TASKS.md #104).
+ * nis.c -- the race intro and ending NIS's camera and cars (nis.h, TASKS.md #104).
  */
 #include "nis.h"
 
@@ -26,6 +26,7 @@ typedef struct {
 
 typedef struct {
 	u32 section, flags, endF, goF, carsF, cams, carMask;
+	u32 loopF;  // header +0x78: EndingNisCameraCoordinator's replay frame (NIS2; 0 in NIS1)
 	const char* desc;
 	NisTrack cam[NIS_MAX_CAMS];
 	NisTrack car[4];
@@ -41,7 +42,8 @@ static int s_numScenes;
 static const NisScene* s_cur;
 static float s_rot[2];      // the scene's eRotateZ: cos, sin
 static float s_origin[3];   // the start line marker, z on the road
-static float s_time;        // seconds since the scene began
+static float s_time;        // the camera's clock: seconds since the scene began
+static float s_carTime;     // the cars' clock (the ending's camera replays, its cars don't)
 static float s_elev;        // the camera's smoothed ground elevation
 static bool s_elevSet;
 static TopoCoord* s_coord;
@@ -99,14 +101,15 @@ bool nis_load(const char* gameDir) {
 	const long len = ftell(f);
 	fseek(f, 0, SEEK_SET);
 	s_bin = len > 0x38 ? (u8*)malloc((size_t)len) : NULL;
-	if (!s_bin || fread(s_bin, 1, (size_t)len, f) != (size_t)len || memcmp(s_bin, "NIS1", 4) != 0) {
+	if (!s_bin || fread(s_bin, 1, (size_t)len, f) != (size_t)len || (memcmp(s_bin, "NIS1", 4) != 0 && memcmp(s_bin, "NIS2", 4) != 0)) {
 		fclose(f);
-		nlog("GLOBAL/NIS.BIN: unreadable or not NIS1 (%ld bytes)", len);
+		nlog("GLOBAL/NIS.BIN: unreadable or not NIS1 / NIS2 (%ld bytes)", len);
 		nis_free();
 		return false;
 	}
 	fclose(f);
 	s_binLen = (u32)len;
+	const bool v2 = s_bin[3] == '2';  // NIS2: header +0x70 / +0x74 / +0x78 after the frames
 	const u32 n = rd32(4);
 	u32 total = 0;
 	for (int i = 0; i < 12; i++)
@@ -120,7 +123,8 @@ bool nis_load(const char* gameDir) {
 		return false;
 	}
 	for (u32 i = 0; i < n; i++) {
-		if (off + 28 + 64 > s_binLen)
+		const u32 hl = v2 ? 40 : 28;
+		if (off + hl + 64 > s_binLen)
 			break;
 		NisScene* sc = &s_scenes[s_numScenes];
 		sc->section = rd32(off);
@@ -128,10 +132,11 @@ bool nis_load(const char* gameDir) {
 		sc->endF = rd32(off + 8);
 		sc->goF = rd32(off + 12);
 		sc->carsF = rd32(off + 16);
-		sc->cams = rd32(off + 20);
-		sc->carMask = rd32(off + 24);
-		sc->desc = (const char*)(s_bin + off + 28);
-		off += 28 + 64;
+		sc->loopF = v2 ? rd32(off + 28) : 0;
+		sc->cams = rd32(off + hl - 8);
+		sc->carMask = rd32(off + hl - 4);
+		sc->desc = (const char*)(s_bin + off + hl);
+		off += hl + 64;
 		bool ok = sc->cams <= NIS_MAX_CAMS;
 		for (u32 c = 0; ok && c < sc->cams; c++)
 			ok = take_track(&off, &sc->cam[c]);
@@ -184,6 +189,31 @@ int nis_pick_intro(int numCars, int playerStart, int rnd) {
 	return 0;
 }
 
+int nis_pick_ending(int racingCars, bool won, int track, int rnd) {
+	// LoadEndingNis 0x80086cd4 (one player; two: 0x912): the defaults set by NisSceneManager's
+	// static init 0x80088104 (r13-0x5858 .. -0x5844).
+	int sec = 0x912;  // "End Win - Drive into crowd"
+	if (racingCars == 1)
+		sec = 0x916;  // "Only Car - Loss" (PORT: FEDatabase +0x2eedc's 0x912 case not ported)
+	else if (track == 0x450)
+		sec = won ? 0x912 : 0x913;
+	else if (s_lists) {
+		const int b = won ? 10 : 11;  // the mapper's win / loss lists
+		u32 first = 0;
+		for (int i = 0; i < b; i++)
+			first += s_counts[i];
+		if (rnd < 0)
+			rnd = -rnd;
+		for (u32 k = 0; k < s_counts[b]; k++) {
+			const int c = (int)s_lists[first + ((u32)rnd + k) % s_counts[b]];
+			const NisScene* sc = find_scene(c);
+			if (sc && sc->cams > 0)
+				return c;
+		}
+	}
+	return sec;
+}
+
 bool nis_begin(int section, bool reverse, int markerParam) {
 	nis_end();
 	const NisScene* sc = find_scene(section);
@@ -217,7 +247,7 @@ bool nis_begin(int section, bool reverse, int markerParam) {
 	s_rot[0] = cosf((float)ang * NIS_BANGLE_TO_RAD);
 	s_rot[1] = sinf((float)ang * NIS_BANGLE_TO_RAD);
 	s_cur = sc;
-	s_time = 0.0f;
+	s_time = s_carTime = 0.0f;
 	s_elevSet = false;
 	nlog("scene %u \"%s\": %u cameras, cars 0x%x, frames cars %u go %u end %u; %s %.1f %.1f %.1f bAngle %u",
 		sc->section, sc->desc, sc->cams, sc->carMask, sc->carsF, sc->goF, sc->endF, name,
@@ -227,7 +257,7 @@ bool nis_begin(int section, bool reverse, int markerParam) {
 
 void nis_end(void) {
 	s_cur = NULL;
-	s_time = 0.0f;
+	s_time = s_carTime = 0.0f;
 }
 
 bool nis_active(void) {
@@ -246,9 +276,30 @@ int nis_end_frame(void) {
 	return s_cur ? (int)s_cur->endF : 0;
 }
 
+static bool cuts_done(float t) {
+	float fr = t * NIS_FPS;
+	for (u32 c = 0; c < s_cur->cams; c++) {
+		const float n = (float)(s_cur->cam[c].frames - 1 > 0 ? s_cur->cam[c].frames - 1 : 1);
+		if (fr <= n)
+			return false;
+		fr -= n;
+	}
+	return true;
+}
+
 void nis_update(float dt) {
-	if (s_cur)
-		s_time += dt;
+	if (!s_cur)
+		return;
+	s_time += dt;
+	s_carTime += dt;
+	// EndingNisCameraCoordinator::Update 0x8008b9cc: once the cuts are over, ResetToBeginning and
+	// JumpAhead to header +0x78 (the win scenes' 550 of 551 frames: the last shot holds).
+	if ((s_cur->flags & 2) && cuts_done(s_time))
+		s_time = (float)s_cur->loopF / NIS_FPS;
+}
+
+bool nis_ending(void) {
+	return s_cur && (s_cur->flags & 2);
 }
 
 float nis_time(void) {
@@ -257,7 +308,7 @@ float nis_time(void) {
 
 void nis_jump_to_countdown(void) {
 	if (s_cur && s_time < (float)s_cur->carsF / NIS_FPS)
-		s_time = (float)s_cur->carsF / NIS_FPS;
+		s_time = s_carTime = (float)s_cur->carsF / NIS_FPS;
 }
 
 // A track's sample at frame `fr` (clamped), t and q blended between the whole frames.
@@ -351,7 +402,7 @@ bool nis_car(int start, float pos[2], u16* heading) {
 	if (!s_cur || start < 1 || start > 4 || !(s_cur->carMask & (1u << (start - 1))))
 		return false;
 	float smp[8], r[3][3];
-	sample(&s_cur->car[start - 1], s_time * NIS_FPS * NIS_CAR_SPEED, smp);
+	sample(&s_cur->car[start - 1], s_carTime * NIS_FPS * NIS_CAR_SPEED, smp);
 	world_rows(smp, r);
 	world_pos(smp, pos);
 	*heading = (u16)(int)(atan2f(r[0][1], r[0][0]) / NIS_BANGLE_TO_RAD);

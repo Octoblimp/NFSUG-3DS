@@ -11,7 +11,9 @@ Retail (SpeedPS.elf):
   - Header (+0 the description pointer once loaded, +4 the section, +8 camera count,
     +0xC[5] camera skeleton hashes, +0x20[5] / +0x34[5] / +0x48[5] each camera's t / q / s anim
     hash, +0x5C cars animate, +0x60 ending scene, +0x64 NIS end frame, +0x68 GO frame,
-    +0x6C cars-done frame (30 a second), +0x7C description).
+    +0x6C cars-done frame (30 a second), +0x70, +0x74 / +0x78 (EndingNisCameraCoordinator
+    0x8008b790: +0x24 / +0x20 in seconds; Update 0x8008b9cc replays the cuts from +0x78 once they
+    end), +0x7C description).
   - CreateCameraAnimationControllers 0x80086eb8: one CAnimCtrl per camera from its t / q / s
     anims, played one after another by AnimationControllerCameraMover (0x8009cfc4) at 30 frames a
     second (CAnimCtrl +0x5C = 1.0, r13-0x764c = 30).
@@ -27,9 +29,10 @@ NFSU2-3DS), bone 1's translation, rotation (quaternion) and scale x -- the camer
 in mm (Update__30AnimationControllerCameraMover 0x8009d1f0: FOV = 2 atan(36.01 / (2 s))).
 
 NIS.BIN (little endian):
-  +0  'NIS1', u32 scene count, u32 mapper counts[12], then the mapper's u32 sections
+  +0  'NIS2', u32 scene count, u32 mapper counts[12], then the mapper's u32 sections
   per scene: u32 section, u32 flags (1 cars animate, 2 ending), u32 end / go / cars-done frames,
-             u32 camera count, u32 car mask, char description[64],
+             u32 header +0x70 / +0x74 / +0x78 (the ending's EndingNisCameraCoordinator: +0x78 the
+             frame its camera loops back to, +0x74 its +0x24), u32 camera count, u32 car mask, char description[64],
              then each camera's track, then each car's (mask bit n: ZPM_Car<n+1>)
   track: u32 frames, then frames x 8 floats {t xyz, q xyzw, s x}
 
@@ -122,7 +125,7 @@ def pack_scene(num, d, log):
     an = banks(d)
     byhash = {bhash(k): k for k in an}
     ncam = struct.unpack_from("<I", hdr, 8)[0]
-    cars_on, ending, f_end, f_go, f_cars = struct.unpack_from("<5I", hdr, 0x5C)
+    cars_on, ending, f_end, f_go, f_cars, f_70, f_74, f_78 = struct.unpack_from("<8I", hdr, 0x5C)
     desc = hdr[0x7C:].split(b"\0")[0]
     body = b""
     cams = 0
@@ -141,9 +144,10 @@ def pack_scene(num, d, log):
             body += track(sample(an, t, q, None))
             mask |= 1 << c
     flags = (1 if cars_on else 0) | (2 if ending else 0)
-    log("  %d: %-45s cameras %d cars 0x%x frames end %d go %d cars %d" % (
-        num, desc.decode("latin-1"), cams, mask, f_end, f_go, f_cars))
-    return struct.pack("<7I64s", num, flags, f_end, f_go, f_cars, cams, mask, desc[:63]) + body
+    log("  %d: %-45s cameras %d cars 0x%x frames end %d go %d cars %d, +0x70 %d +0x74 %d +0x78 %d" % (
+        num, desc.decode("latin-1"), cams, mask, f_end, f_go, f_cars, f_70, f_74, f_78))
+    return struct.pack("<10I64s", num, flags, f_end, f_go, f_cars, f_70, f_74, f_78, cams, mask,
+                       desc[:63]) + body
 
 
 def mapper(pc):
@@ -182,7 +186,7 @@ def main():
             s = pack_scene(num, region[off:off + ln], log)
             if s:
                 scenes.append(s)
-    out = b"NIS1" + struct.pack("<I12I", len(scenes), *cnt) + struct.pack("<%dI" % len(lists), *lists)
+    out = b"NIS2" + struct.pack("<I12I", len(scenes), *cnt) + struct.pack("<%dI" % len(lists), *lists)
     for s in scenes:
         out += s
     dst = os.path.join(a.out, "GLOBAL", "NIS.BIN")
