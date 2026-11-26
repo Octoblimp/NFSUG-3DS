@@ -137,6 +137,16 @@ void model3d_decal_begin(const C3D_Mtx* vp, const float eye[3]);
 void model3d_decal_strip(const C3D_Tex* tex, const float (*v)[3], const float (*uv)[2], const float* alpha,
 	int n, u32 rgba, bool fan);
 void model3d_decal_end(void);
+// NFSUG-3DS (#100): the particles (particles.c). A texture of `m` by hash with its `mat` (the TPK
+// render state above), or NULL. Between model3d_begin and model3d_end: begin, then per texture
+// model3d_particles_texture (its blend: opaque with the punch-through alpha test, additive or
+// alpha) and its quads -- world-space corners, texcoords as eAddUV gives them (V not negated) and
+// one colour (0xAABBGGRR) -- then end.
+const C3D_Tex* model3d_texture_mat(const Model3D* m, u32 hash, int* mat);
+void model3d_particles_begin(const C3D_Mtx* vp, const float eye[3]);
+void model3d_particles_texture(const C3D_Tex* tex, int mat);
+void model3d_particle_quad(const float v[4][3], const float uv[4][2], u32 rgba);
+void model3d_particles_end(void);
 
 // NFSUG-3DS (#63): the HUD track map's polygons (trackmap.c), in the top screen's pixels over the
 // race, as eViewPlatInterface::Render (Speed.elf 0x80006770) draws an ePoly in screen space. A

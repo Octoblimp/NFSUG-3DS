@@ -206,6 +206,14 @@ typedef struct CollWorldS {
 	// the witness's index (MiscStyleManager::RegisterCollisionImpulse's caller). NULL: none.
 	void (*impulseHook)(void* ctx, const struct CollWorldS* w, int witness);
 	void* impulseCtx;
+	// NFSUG-3DS (#100, particles): Collision::AddImpulse's terrain effects. ta / tb are the two
+	// bodies' TerrainTypes (a car 28, a track polygon its own; GetTerrainType 0x8006da34 picks by
+	// priority, particles_collision_terrain), p the contact point, j the impulse, scrape the
+	// tangential speed, vel the slower body's velocity (the scrape's inherit). The hook gates on
+	// the player's distance.
+	void (*fxHook)(void* ctx, int ta, int tb, const float p[3], const float j[3], float scrape,
+		const float vel[3]);
+	void* fxCtx;
 	// A drag race (TheRaceParameters +0x60 / bIsDragRace): CheckForWildCollision 0x8006d204 totals
 	// a car (Car +0x85c) on an impulse of 35 or more (DAT_8026f0e0; |impulse| held at 50). The
 	// caller reads and clears `totalled`.

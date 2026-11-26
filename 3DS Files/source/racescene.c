@@ -88,6 +88,7 @@
 #include "drift.h"
 #include "nis.h"
 #include "display.h"
+#include "particles.h"
 #include "testinput.h" // last: routes the hid calls through the test hook
 
 #define CAM_ASPECT (400.0f / 240.0f)
@@ -1153,6 +1154,138 @@ static void drag_flags(int i, CarSim* c) {
 	s_in[i].engineBlown = blown;
 }
 
+// ---- #100: the particle effects' triggers (particles.c) ------------------------------------------
+
+static float s_smokeTime[RACE_MAX_CARS][4];  // Car +0x898: each wheel's time smoking
+static int s_pfxRaceType;                     // TheRaceParameters' type (NOS_BLOWOFF's < 4)
+static float s_fxDt;                          // this frame's step
+
+static float clamp01(float x) {
+	return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x;
+}
+
+// TimesForSmokeIntensity 0x8026b4e4: the smoke grows with the time the wheel has slid.
+static float smoke_time_scale(float t) {
+	return t < 0.15f ? 0.0f : t < 0.7f ? 0.25f : t < 2.0f ? 0.5f : t < 4.0f ? 0.75f : 1.0f;
+}
+
+// TriggerCarTerrainEffects 0x800271ec for car slot i after its step (World::DoTimestep: cars
+// within 150 m of the player). Not ported: BOTTOM_OUT (Car +0x32c), the damage smoke (no visible
+// damage), flat tyres, and the backfire's nitro flame on a throttle lift / gear change.
+static void car_fx(int i, CarSim* c, const float p[3], TopoCoord* coord) {
+	if (GFX(PARTICLESYSTEMS) <= 0 || i < 0 || i >= RACE_MAX_CARS)
+		return;
+	float pp[3];
+	carsim_position(&s_sim, pp);
+	const float dx = p[0] - pp[0], dy = p[1] - pp[1], dz = p[2] - pp[2];
+	const float dist = i == 0 ? 0.0f : sqrtf(dx * dx + dy * dy + dz * dz);
+	if (dist >= 150.0f) {
+		memset(s_smokeTime[i], 0, sizeof s_smokeTime[i]);
+		return;
+	}
+	PCarFrame f;
+	memcpy(f.rot, s_carRot[i], sizeof f.rot);
+	memcpy(f.pos, p, sizeof f.pos);
+	carsim_velocity(c, f.vel);
+	CarSimSkidIn si[4];
+	for (int w = 0; w < 4; w++) {
+		carsim_wheel_skid_in(c, w, &si[w]);
+		memcpy(f.wheel[w], si[w].gpt, sizeof f.wheel[w]);
+	}
+	particles_car_frame(i, &f);
+	const float dt = s_fxDt;
+	int down = 0;
+	for (int w = 0; w < 4; w++) {
+		if (!si[w].onGround)
+			continue;
+		down++;
+		const int t = si[w].terrain >= 0 && si[w].terrain < PTERRAIN_COUNT ? si[w].terrain : 0;
+		const float sx = carsim_wheel_slip(c, w), sy = carsim_wheel_slip_lat(c, w);
+		const float slip = sqrtf(sx * sx + sy * sy);
+		float mn, mx;
+		const bool has = particles_terrain_range(t, PTE_SKID_SMOKE, &mn, &mx);
+		if (slip <= mn)
+			s_smokeTime[i][w] = 0.0f;
+		else {
+			s_smokeTime[i][w] += dt;
+			if (has) {
+				const float in = clamp01((slip - mn) / (mx - mn) * smoke_time_scale(s_smokeTime[i][w]));
+				if (in > 0.0f)
+					particles_car_effect(i, PFX_SKID_SMOKE, in, 0x50000 + (w << 16) + t, NULL);
+			}
+		}
+		// TIRE_SPEW: the rear wheels within 40 m, spinning (slip.x) over the terrain's minimum.
+		if (dist < 40.0f && w >= 2 && particles_terrain_range(t, PTE_TIRE_SPEW, &mn, &mx) && sx > mn) {
+			const float in = clamp01((sx - mn) / (mx - mn));
+			if (in > 0.0f) {
+				float iv[3];
+				for (int k = 0; k < 3; k++)
+					iv[k] = sx * f.rot[0][k] + sy * f.rot[1][k] + f.vel[k];
+				particles_car_effect(i, PFX_TIRE_SPEW, in, 0x50000 + (w << 16) + t, iv);
+			}
+		}
+	}
+	// DRIVE_OVER / DRIVE_OVER2 with three wheels down: the terrain under the car by its speed (mph)
+	// between each one's min and max, the overlap of the two taken off the one that starts later.
+	if (down > 2) {
+		int terr = 0;
+		bool hit = false;
+		trackworld_elevation(coord, p, &terr, NULL, &hit);
+		if (terr < 0 || terr >= PTERRAIN_COUNT)
+			terr = 0;
+		const float mph = fabsf(carsim_forward_speed(c)) * 2.23694f;
+		float mn1, mx1, mn2, mx2, d1 = 0.0f, d2 = 0.0f;
+		if (particles_terrain_range(terr, PTE_DRIVE_OVER, &mn1, &mx1))
+			d1 = clamp01((mph - mn1) / (mx1 - mn1));
+		if (particles_terrain_range(terr, PTE_DRIVE_OVER2, &mn2, &mx2))
+			d2 = clamp01((mph - mn2) / (mx2 - mn2));
+		if (d1 + d2 > 0.0f) {
+			const float over = d1 + d2 - 1.0f;
+			if (over > 0.0f) {
+				if (mn2 <= mn1)
+					d2 = d2 - 2.0f * over < 0.0f ? 0.0f : d2 - 2.0f * over;
+				else
+					d1 = d1 - 2.0f * over < 0.0f ? 0.0f : d1 - 2.0f * over;
+			}
+			if (d1 > 0.0f)
+				particles_car_effect(i, PFX_DRIVE_OVER, d1, terr, NULL);
+			if (d2 > 0.0f)
+				particles_car_effect(i, PFX_DRIVE_OVER2, d2, terr, NULL);
+		}
+	}
+	if (carsim_nitrous_on(c)) {
+		particles_car_effect(i, PFX_NITRO, 1.0f, 0, NULL);
+		if (s_pfxRaceType < 4)
+			particles_car_effect(i, PFX_NOS_BLOWOFF, 1.0f, 0, NULL);
+	}
+}
+
+// Collision::AddImpulse 0x8006cca0's effects, within 50 m of the player: a scrape over the
+// terrain's ScrapeMin (intensity across its range, inheriting the slower body's velocity) and an
+// impact whose impulse is over ImpactMin.
+static void coll_fx_hook(void* ctx, int ta, int tb, const float p[3], const float j[3], float scrape,
+	const float vel[3]) {
+	(void)ctx;
+	if (GFX(PARTICLESYSTEMS) <= 0)
+		return;
+	float pp[3];
+	carsim_position(&s_sim, pp);
+	const float dx = p[0] - pp[0], dy = p[1] - pp[1], dz = p[2] - pp[2];
+	if (dx * dx + dy * dy + dz * dz >= 50.0f * 50.0f)
+		return;
+	const int t = particles_collision_terrain(ta, tb);
+	float mn, mx;
+	particles_terrain_range(t, PTE_SCRAPE, &mn, &mx);
+	if (mn < scrape) {
+		const float in = fabsf(mx - mn) > 1e-6f ? clamp01((scrape - mn) / (mx - mn)) : 0.0f;
+		particles_terrain_effect(PTE_SCRAPE, t, in, p, vel);
+	}
+	particles_terrain_range(t, PTE_IMPACT, &mn, &mx);
+	const float jl = sqrtf(j[0] * j[0] + j[1] * j[1] + j[2] * j[2]);
+	if (mn < jl)
+		particles_terrain_effect(PTE_IMPACT, t, clamp01((jl - mn) / (mx - mn)), p, NULL);
+}
+
 // The opponents' half of Car::Move after the move: an AI car's reset request, then what the race
 // and the renderer read off each car, as player_post does.
 static void opponents_post(void) {
@@ -1183,6 +1316,7 @@ static void opponents_post(void) {
 			carsim_wheel_skid_in(c, w, &si);
 			skids_wheel(i, w, &si, &s_big->oppGround[i], p);
 		}
+		car_fx(i, c, p, &s_big->oppGround[i]);  // TriggerCarTerrainEffects (#100)
 		s_oppOdo[i] = odo;
 		memcpy(s_in[i].pos, p, sizeof(p));
 		s_in[i].speed = carsim_forward_speed(c);
@@ -1230,6 +1364,8 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		u32 tbLen = 0;
 		const u8* tb = trackworld_trackb(&tbLen);
 		worldflares_load(tb, tbLen);  // LoaderLightList's light flare packs (TRACKB 0x80135100)
+		if (GFX(PARTICLESYSTEMS) > 0)
+			particles_load(gameDir, tb, tbLen);  // #100: TRACKB's auto emitters, the textures
 	}
 	// TrackStreamer::Service 0x800440c8 -> NotifySkyLoader once the sky's section is in.
 	// eInitEnvMap: the env views (10..15) around the player's car. StuffSky draws the
@@ -1287,6 +1423,9 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	}
 	coll_world_init(&s_big->coll, NULL);  // the cars' bodies: player_car_init / opponent_car_init
 	s_big->coll.impulseHook = style_collision_hook;  // Collision::AddImpulse's style points
+	s_big->coll.fxHook = coll_fx_hook;               // and its sparks and smoke (#100)
+	s_pfxRaceType = ev->raceType;
+	memset(s_smokeTime, 0, sizeof s_smokeTime);
 	player_car_init(ev, cars ? cars[0] : NULL);
 	// EAXTunerCar::Initialize 0x8013aaf4 for the player's car (#75).
 	if (s_simOn)
@@ -1702,6 +1841,7 @@ void racescene_free(void) {
 	worldflares_free();
 	skids_free();
 	carshadow_free();
+	particles_free();  // KillAllActiveEffects (CleanupAfterRace), then the textures
 	s_collOn = false;
 	if (s_bodyOn)
 		coll_car_body_free(&s_body);
@@ -2272,6 +2412,7 @@ static void player_post(float dt, u32 held) {
 		carsim_wheel_skid_in(&s_sim, w, &si);
 		skids_wheel(0, w, &si, &s_groundCoord, p);
 	}
+	car_fx(0, &s_sim, p, &s_groundCoord);  // TriggerCarTerrainEffects (#100)
 	s_lastOdo = odo;
 	memcpy(s_in[0].pos, p, sizeof(p));
 	s_in[0].speed = carsim_forward_speed(&s_sim);
@@ -2617,6 +2758,7 @@ void racescene_update(float dt, u32 held) {
 		rlog("camera: %s", s_debugCam ? "debug (DebugWorldCameraMover)" : "chase (DriveCameraMover)");
 	}
 	s_seconds += dt;
+	s_fxDt = dt;
 	u64 t0 = svcGetSystemTick();
 	if (s_rcState == RC_PRE_RACE && (down & KEY_A))
 		s_nisSkip = true;  // PORT: A skips the intro NIS (RaceCoordinator message 4)
@@ -2632,6 +2774,8 @@ void racescene_update(float dt, u32 held) {
 		traffic_post();
 	}
 	race_step(dt);
+	if (GFX(PARTICLESYSTEMS) > 0)
+		particles_update(dt);  // World::DoTimestep -> WorldEffects' DoTimeStep (#100)
 	if (s_routeOn && s_rcState == RC_RACE_IN_PROGRESS) {  // RealController::Think's route part
 		TrackRouteCar rc;
 		fill_route_car(&rc);
@@ -2970,6 +3114,9 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	if (s_frames % 300 == 299 && !second) {
 		int ns, nseg, nd;
 		skids_stats(&ns, &nseg, &nd);  // (both eyes' passes counted in stereo)
+		int pp, pg, pd;
+		particles_stats(&pp, &pg, &pd);
+		rlog("particles: %d live in %d group(s), %d drawn last frame", pp, pg, pd);
 		rlog("skids: %d set(s), %d segment(s), %d drawn", ns, nseg, nd);
 		rlog("wet road: %lu batch draw(s), %lu reflected flare(s) in 300 frames",
 			(unsigned long)model3d_wet_take(), (unsigned long)flares_reflect_take());
@@ -2995,6 +3142,12 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 			carrender_draw(s_car[i], &vp, (const float (*)[3])s_carRot[i], s_carOrigin[i], s_ground[i], eye,
 				&light, NULL, s_seconds);
 	traffic_draw(&vp, H, eye, f, &light);  // the traffic cars (the "traffic" section)
+	// eDisplayFrame: RenderEffects(view) after RenderCars (#100).
+	if (GFX(PARTICLESYSTEMS) > 0) {
+		if (!second)
+			particles_set_eye(eye);  // UpdateInterestPoints: the view's camera
+		particles_draw(&vp, eye, r, dn, f);
+	}
 	// RenderFlares 0x801755c8 (after the cars): each car ShouldCarBeRendered passes, up to 99,
 	// its headlights and brake lights (CarRenderInfo::RenderFlare 0x801717cc).
 	FlareView fv = { .vp = &vp, .h = H, .type = FLARE_VIEW_MAIN };

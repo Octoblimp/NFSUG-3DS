@@ -1091,6 +1091,79 @@ void model3d_decal_end(void) {
 	model3d_flares_end();
 }
 
+// ---- particles (particles.c, #100) -------------------------------------------------------------
+// AcidEffectSystem::RenderEffects 0x80015fb4: per group eSetTexture + eSetBlendMode(tex, 0) (the
+// texture's AlphaBlendType: 0 opaque -- with the alpha test when its AlphaUsageType is 1 -- 2
+// SRCALPHA / ONE, else SRCALPHA / INVSRCALPHA), then one camera-facing quad per particle with one
+// vertex colour. PORT: 2 x texture x colour (psModulate's, as flares.c finds it; a guess, but
+// RenderEffects halves the alpha, which gives full alpha only at 2 x), Z tested
+// without a write for every blend; the vertices anchored at the camera as the decals are.
+
+const C3D_Tex* model3d_texture_mat(const Model3D* m, u32 hash, int* mat) {
+	if (!m)
+		return NULL;
+	for (int i = 0; i < m->numTex; i++)
+		if (m->hash[i] == hash && m->tex[i].data) {
+			if (mat)
+				*mat = m->mat[i];
+			return &m->tex[i];
+		}
+	return NULL;
+}
+
+void model3d_particles_begin(const C3D_Mtx* vp, const float eye[3]) {
+	model3d_decal_begin(vp, eye);
+	if (!s_ready)
+		return;
+	C3D_TexEnv* env = C3D_GetTexEnv(0);
+	C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_CONSTANT, GPU_PRIMARY_COLOR);
+	C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
+	C3D_TexEnvScale(env, C3D_Both, GPU_TEVSCALE_2);
+}
+
+void model3d_particles_texture(const C3D_Tex* tex, int mat) {
+	sc_forget();
+	if (!s_ready || !tex)
+		return;
+	sc_tex0((C3D_Tex*)tex);
+	const int blend = MAT_BLEND(mat);
+	if (blend == MAT_BLEND_OPAQUE)
+		sc_alpha_blend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+	else if (blend == MAT_BLEND_ADDITIVE)
+		sc_alpha_blend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE, GPU_SRC_ALPHA, GPU_ONE);
+	else
+		sc_alpha_blend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA,
+			GPU_ONE_MINUS_SRC_ALPHA);
+	// eSetBlendMode's alpha test (GX_GREATER 40) for a punch-through texture.
+	if (blend == MAT_BLEND_OPAQUE && MAT_USAGE(mat) == MAT_USAGE_PUNCHTHROUGH)
+		sc_alpha_test(true, GPU_GREATER, 40);
+	else
+		sc_alpha_test(false, GPU_ALWAYS, 0);
+}
+
+void model3d_particle_quad(const float v[4][3], const float uv[4][2], u32 rgba) {
+	sc_forget();
+	if (!s_ready)
+		return;
+	C3D_TexEnvColor(C3D_GetTexEnv(0), rgba);
+	C3D_ImmDrawBegin(GPU_TRIANGLE_FAN);
+	for (int k = 0; k < 4; k++) {
+		C3D_ImmSendAttrib(v[k][0] - s_decalAt[0], v[k][1] - s_decalAt[1], v[k][2] - s_decalAt[2], 1.0f);
+		C3D_ImmSendAttrib(1.0f, 1.0f, 1.0f, 1.0f);
+		C3D_ImmSendAttrib(uv[k][0], -uv[k][1], 0.0f, 0.0f);  // V negated, as the packs store it
+	}
+	C3D_ImmDrawEnd();
+}
+
+void model3d_particles_end(void) {
+	sc_forget();
+	if (s_ready) {
+		sc_alpha_test(false, GPU_ALWAYS, 0);
+		C3D_TexEnvScale(C3D_GetTexEnv(0), C3D_Both, GPU_TEVSCALE_1);
+	}
+	model3d_decal_end();
+}
+
 // ---- the HUD track map's polygons (trackmap.c) -------------------------------------------------
 // eViewPlatInterface::Render(ePoly, TextureInfo, mode) 0x80006770: eSetTexture, eSetBlendMode
 // 0x80009df8 from the texture (AlphaUsageType 1: the alpha test, GX_GREATER the reference

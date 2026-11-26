@@ -959,6 +959,17 @@ static void collision_add_impulse(CollWorld* w, CwWitness* x, const float p[3], 
 	// (0x8006d090): the hook (style.c) picks the player's.
 	if (w->impulseHook)
 		w->impulseHook(w->impulseCtx, w, (int)(x - w->witness));
+	// The sparks and smoke by terrain (TerrainEffectEmitters::TriggerEffect, particles.c): the
+	// scrape inherits the slower body's velocity.
+	if (w->fxHook) {
+		const int ta = x->a < 0 ? 28 : tbody(w, x->a)->poly.terrain;
+		const int tb = x->b < 0 ? 28 : tbody(w, x->b)->poly.terrain;
+		float va[3], vb[3], wv[3];
+		body_velocities(w, x->a, va, wv);
+		body_velocities(w, x->b, vb, wv);
+		const float* slow = len3(vb) < len3(va) ? vb : va;
+		w->fxHook(w->fxCtx, ta, tb, p, j, scrape, slow);
+	}
 	// CheckForWildCollision 0x8006d204's drag arm: each car body in the collision (CollisionBody
 	// +0x14 == 0) in physics mode (Car +0x28 == 1: every race car here) is totalled when the
 	// impulse, held at 50 (DAT_8026f0dc), is 35 or more (DAT_8026f0e0; 15, DAT_8026f0e4, against

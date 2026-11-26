@@ -10,7 +10,7 @@ Never staged: PC Files/SAVE (a personal profile) and PC Files/scripts (third-par
 
 Made here, not copied (PORT): FRONTEND/FE_ROAD.NFSC and FE_SKYDOME.NFSC, the main menu's 3D
 backdrop, packed from FrontB's solids and FRONTEND/ROAD_SEGMENT.BIN by tools/scene_pack.py (#93),
-GLOBAL/LIGHTMATS.nfsl (tools/lightmat_pack.py) and GLOBAL/NIS.BIN (tools/nis_pack.py, #104). The backdrop's car is built at run time from
+GLOBAL/LIGHTMATS.nfsl (tools/lightmat_pack.py), GLOBAL/NIS.BIN (tools/nis_pack.py, #104) and GLOBAL/PARTICLES.NFSC (tools/particle_pack.py, #100). The backdrop's car is built at run time from
 the raw CARS files (3DS Files/source/carbuild.c, #93 step B), copied as they are. The races'
 worlds, TRACKS/<stream>/WORLD<race>.NFSX and the .nfsc sections they name, are baked from the STREAM*.BUN files
 by tools/track_pack.py (#67); the TRACKB*.lzc files are copied as they are.
@@ -178,6 +178,12 @@ def main():
     if r.returncode:
         print("nis_pack.py failed -- races start without their intro NIS")
     wanted.add(os.path.normcase(os.path.abspath(os.path.join(a.gamedir, "GLOBAL", "NIS.BIN"))))
+    # The particle effects' textures (#100, particles.c).
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "particle_pack.py"), "--pc", a.pc,
+                        "--out", a.gamedir])
+    if r.returncode:
+        print("particle_pack.py failed -- the races draw no particles")
+    wanted.add(os.path.normcase(os.path.abspath(os.path.join(a.gamedir, "GLOBAL", "PARTICLES.NFSC"))))
 
     # The races' worlds (#67): every TRACKB as it is (trackworld.c reads its VisibleSections) and
     # every TEX<race>TRACK.BIN as it is (GameFlowLoadingTrackSpecificPart4 0x80049a3c loads

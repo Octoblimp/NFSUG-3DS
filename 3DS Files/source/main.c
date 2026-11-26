@@ -54,6 +54,7 @@
 #include "model3d.h"
 #include "pcprofile.h"
 #include "display.h"
+#include "particles.h"
 #include "topres.h"
 #include "quickrace.h"
 #include "racescene.h"
@@ -551,6 +552,8 @@ static void load_retail_order(void) {
 	// LoaderTrackInfo 0x8003e034 (GLOBALB 0x34201): the Quick Race screens' tracks.
 	if (g_globalB)
 		ti_init(g_globalB, g_globalBLen);
+	// #100: the Acid FX library (GLOBALB's effect definitions and LIBRARY emitters, read in place).
+	particles_init(g_globalB, g_globalBLen);
 	// LoaderCarInfo's CheckPhysicsExtrema pass: the ranges the stats bars' ratings normalise by.
 	if (g_globalB)
 		ri_check_physics_extrema(g_globalB, g_globalBLen);
