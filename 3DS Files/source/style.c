@@ -7,6 +7,7 @@
 #include <math.h>
 
 #include "drift.h"
+#include <stdlib.h>
 #include <string.h>
 
 #include "trackpath.h"
@@ -692,6 +693,10 @@ void style_moment_set_enabled(int type, bool on) {
 	s_acc.m[type].enabled = on;
 }
 
+bool style_moment_enabled(int type) {
+	return type >= 0 && type < STYLE_MOMENTS && s_acc.m[type].enabled;
+}
+
 void style_moment_set_counts(int type, bool on) {
 	s_acc.m[type].counts = on;
 }
@@ -714,4 +719,38 @@ float style_last_impulse(void) {
 
 int style_last_collision_type(void) {
 	return s_misc.lastType;
+}
+
+// ---- PORT test hook: DebugStylePoints= (nfsug_config.txt) ---------------------------------------
+// "type:points,..." credited to those moments' race totals when the race ends (style_debug_apply,
+// racescene.c, before the stats), so the harness reaches StyleAnimator.fng and RewardPopup.fng
+// without the self-driving car having to earn them. Only an enabled moment counts, as retail.
+static struct { int type; float pts; } s_dbgCredit[8];
+static int s_dbgCredits;
+
+void style_debug_set_credit(const char* spec) {
+	s_dbgCredits = 0;
+	while (spec && *spec && s_dbgCredits < 8) {
+		char* end;
+		const long t = strtol(spec, &end, 0);
+		if (end == spec || *end != ':')
+			break;
+		spec = end + 1;
+		const float p = strtof(spec, &end);
+		if (end == spec)
+			break;
+		if (t >= 0 && t < STYLE_MOMENTS) {
+			s_dbgCredit[s_dbgCredits].type = (int)t;
+			s_dbgCredit[s_dbgCredits++].pts = p;
+		}
+		spec = *end == ',' ? end + 1 : end;
+	}
+}
+
+int style_debug_apply(void) {
+	for (int i = 0; i < s_dbgCredits; i++)
+		s_acc.m[s_dbgCredit[i].type].total += s_dbgCredit[i].pts;
+	if (s_dbgCredits > 0)
+		race_points(true);
+	return s_dbgCredits;
 }

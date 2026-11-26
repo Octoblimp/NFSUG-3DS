@@ -11,6 +11,8 @@
 // game dir, and the car from `car` (carbuild.c's outputs, copied: the caller may free them after;
 // NULL for no car). False when the road or the sky is missing; then nothing is drawn.
 bool miniworld_load(const char* gameDir, const CarBuild* car);
+// As miniworld_load, but the car is already parked (no drive-on): the front end back from a race.
+bool miniworld_load_parked(const char* gameDir, const CarBuild* car);
 void miniworld_free(void);
 bool miniworld_ready(void);
 

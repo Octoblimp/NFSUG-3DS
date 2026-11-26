@@ -54,6 +54,9 @@ FILES = [
     for m in ("01_DAY", "02_FAN_S", "02_FAN_E", "04_GUM_S", "04_GUM_E", "05_ENG", "06_SAM", "07_GOD", "08_EDD",
               "09_GBE", "11_PNK", "12_BUD", "13_KIT", "14_MUT", "15_DIK", "16_RES", "17_MET", "19_FIN")
 ] + [
+    ("MOVIES/DRIFT.MAD", "UndergroundTheatreViewer 0x800d2560: Quick Race's drift tutorial"),
+    ("MOVIES/ENG_DRAG.MAD", "UndergroundTheatreViewer 0x800d2560: Quick Race's drag tutorial"),
+] + [
     ("SOUND/GLOBAL/FE_COMMON_MB.ABK", "EAXCommon's bank: the menu sounds (fesound.c, #31)"),
     ("SOUND/STRMBANK/STRM_MUSIC_UG0_MB.ABK", "the music streams' offsets (femusic.c, #31)"),
     ("SNDSTREAMS/STRM_MUSIC_UG0_MB.AST", "EA Trax: the music, 27 streams, 133 MB (femusic.c, #31)"),

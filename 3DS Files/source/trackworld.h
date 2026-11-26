@@ -50,3 +50,6 @@ void trackworld_set_lod_view(const float eye[3], float H);
 
 // The drivable section the camera is in (its number, A1 = 101), or -1.
 int trackworld_drivable_section(void);
+// NFSUG-3DS (#56, eRenderWorldLightFlares): that section's visible-section list (DrivableScenery
+// Section +0x10 count, +0x14 numbers); 0 and NULL when the camera is in none.
+int trackworld_visible_sections(const s16** out);

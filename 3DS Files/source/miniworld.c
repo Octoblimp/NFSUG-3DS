@@ -152,6 +152,15 @@ static void car_set(const CarBuild* car) {
 
 static char s_gameDir[160];  // for the drive sounds' bank
 
+static bool s_loadParked;  // miniworld_load_parked: the car is already there
+
+bool miniworld_load_parked(const char* gameDir, const CarBuild* car) {
+	s_loadParked = true;
+	const bool ok = miniworld_load(gameDir, car);
+	s_loadParked = false;
+	return ok;
+}
+
 bool miniworld_load(const char* gameDir, const CarBuild* car) {
 	snprintf(s_gameDir, sizeof s_gameDir, "%s", gameDir);
 	char p[300];
@@ -183,7 +192,16 @@ bool miniworld_load(const char* gameDir, const CarBuild* car) {
 	mover_init();
 	// The first load counts as a car change (LoadRideInfo: no current car), so HandleTick's
 	// state 4 -> 2 -> TriggerDriveOn: the car drives on as soon as it is there.
-	if (s_cr)
+	// PORT (user, 2026-11-25): back from a race (miniworld_load_parked), retail's garage car never
+	// left: it is parked (state 4, x 0) with no drive-on.
+	if (s_cr && s_loadParked) {
+		s_drive.state = 4;
+		s_drive.t = 0.0f;
+		s_drive.x = s_drive.prevX = s_drive.dx = 0.0f;
+		s_carOrigin[0] = 0.0f;
+		autorotate_reset();
+		wlog("car: parked (back from a race)");
+	} else if (s_cr)
 		drive_on();
 	wlog("road and sky loaded; %d batch(es) without their texture",
 		model3d_missing_batches(s_road) + model3d_missing_batches(s_sky));

@@ -212,7 +212,7 @@ bool model3d_init(void) {
 		for (int k = 0; k < 4; k++) {
 			s_clearQuad[k * 8 + 0] = xy[k][0];
 			s_clearQuad[k * 8 + 1] = xy[k][1];
-			s_clearQuad[k * 8 + 2] = 0.5f;
+			s_clearQuad[k * 8 + 2] = -0.5f; // PICA clips z > 0 (clip space z is -w..0)
 		}
 		GSPGPU_FlushDataCache(s_clearQuad, 4 * NFSC_VERTEX);
 	}
@@ -770,6 +770,7 @@ static void drawWet(const Model3D* m, const Runs* r) {
 	C3D_TexEnvBufUpdate(C3D_RGB, 1); // stage 0's colour into the buffer stages 1 and 2 read
 	sc_tex0(s_wetTex);
 	const int nk = r->list ? r->n : m->numBatches;
+	const C3D_Tex* road = NULL;  // what unit 1 holds now
 	for (int k = 0; k < nk; k++) {
 		const int i = runBatch(r, k);
 		if (i < 0 || i >= m->numBatches)
@@ -777,12 +778,16 @@ static void drawWet(const Model3D* m, const Runs* r) {
 		const Batch* b = &m->batches[i];
 		if (!b->indexCount || !(b->flags & BATCH_WET_ROAD) || MAT_BLEND(m->mat[b->tex]) != MAT_BLEND_OPAQUE)
 			continue;
-		C3D_TexBind(1, &m->tex[animTexIdx(m, b->tex)]);
+		road = &m->tex[animTexIdx(m, b->tex)];
+		C3D_TexBind(1, (C3D_Tex*)road);
 		C3D_DrawElements(GPU_TRIANGLES, (int)b->indexCount, C3D_UNSIGNED_SHORT, m->indices + b->firstIndex);
 		s_stats.draws++;
 		s_wetDrawn++;
 	}
-	C3D_TexBind(1, NULL);
+	// Not C3D_TexBind(1, NULL): citro3d 1.7.1 reads the texture there first, a NULL faults on
+	// hardware (Luma data abort, far 0xc; Azahar lets it read).
+	if (road)
+		model3d_tex_unit_off(1, road);
 	C3D_TexEnvBufUpdate(C3D_Both, 0);
 	sceneTev();
 	bindScene();

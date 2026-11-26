@@ -4,9 +4,9 @@
 
 #include <string.h>
 
-// FinishedRaceStatsEntry::Construct(RacingCar*, bool) 0x800ba1ec. Not yet (PORT: zero):
-//   +0xbc / +0xc0 the style points (StylePointsAccumulator) and the DriverInfo's +0x730;
-//   for an opponent that completed the race (status 1) with no 0-60 / quarter time, the random
+// FinishedRaceStatsEntry::Construct(RacingCar*, bool) 0x800ba1ec. +0xbc / +0xc0 (the style points
+// and the DriverInfo's +0x730) are the caller's (racescene.c: style.c is not in the host build).
+// Not yet (PORT: zero): for an opponent that completed the race (status 1) with no 0-60 / quarter time, the random
 //   ones from its RideInfo (+0x438..+0x440, bRandom) and drag's GetTheoreticalTopSpeed one.
 static void construct_entry(RaceStatsEntry* e, const Race* r, const RacingCar* rc, const RaceStatsDrift* d) {
 	memset(e, 0, sizeof *e);

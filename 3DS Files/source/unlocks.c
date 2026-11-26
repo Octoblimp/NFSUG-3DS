@@ -67,7 +67,42 @@ int unl_style_reward_count(void) {
 	return s_nRewards;
 }
 
-static bool s_unlockEverything; // UnlockEverythingThatCanBeLocked r13-0x74a8 (PORT: DebugUnlockAll)
+int unl_style_reward_cost(int i) {
+	return i >= 0 && i < s_nRewards ? (int)rd32(s_rewards + i * STYLE_REWARD_SIZE) : 0;
+}
+
+u32 unl_style_reward_lang(int i) {
+	return i >= 0 && i < s_nRewards ? rd32(s_rewards + i * STYLE_REWARD_SIZE + 0x1c) : 0;
+}
+
+bool unl_style_reward_info(int i, int* type, u32* key, int* level) {
+	if (i < 0 || i >= s_nRewards)
+		return false;
+	const u8* r = s_rewards + i * STYLE_REWARD_SIZE;
+	*type = (s16)(r[4] | r[5] << 8);
+	*key = rd32(r + 8);
+	*level = r[7];
+	return true;
+}
+
+void unl_style_rewards_to_buffer(u8* buf, int points) {
+	for (int i = 0; i < s_nRewards; i++)
+		if (unl_style_reward_cost(i) <= points)
+			buf[i] = 1;
+}
+
+void unl_bounding_style_rewards(int points, int* next, int* prev) {
+	*next = *prev = -1;
+	for (int i = 0; i < s_nRewards; i++) {
+		const int c = unl_style_reward_cost(i);
+		if (c > points && (*next < 0 || c < unl_style_reward_cost(*next)))
+			*next = i;
+		if (c < points && (*prev < 0 || c > unl_style_reward_cost(*prev)))
+			*prev = i;
+	}
+}
+
+static bool s_unlockEverything; //UnlockEverythingThatCanBeLocked r13-0x74a8 (PORT: DebugUnlockAll)
 
 bool unl_unlock_everything(void) {
 	return s_unlockEverything;

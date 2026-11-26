@@ -220,7 +220,48 @@ void carloader_set_current_ride(const CarRide* r, u32 skin, u32 wheel) {
 
 bool carloader_build_current(CarBuild* out) {
 	memset(out, 0, sizeof *out);
-	if (!s_ld.haveCurRide || !s_ld.gameDir)
+	if (!s_ld.gameDir)
+		return false;
+	// PORT (user, 2026-11-25): retail keeps the garage car's loader across a race, so the front end
+	// comes back on the newest car asked for, already there. Here a car change the menu had not
+	// finished (a load running, loaded but not switched to, or still pending) settles now: the
+	// build running is waited for and taken, else the car asked for is built.
+	if (s_ld.isLoading) {
+		while (!s_done)
+			svcSleepThread(1000000LL);
+		carloader_update();  // takes the build into next (a pending one starts after it)
+		if (s_ld.isLoading) {
+			while (!s_done)
+				svcSleepThread(1000000LL);
+			carloader_update();
+		}
+	}
+	if (s_ld.nextLoaded && !s_ld.pending) {
+		const bool ok = carloader_switch(out);
+		llog("%s, loaded before the race, switched to for the backdrop", s_ld.curRide.car);
+		return ok;
+	}
+	if (s_ld.pending) {
+		if (s_ld.nextLoaded) {
+			if (s_ld.nextOk)
+				carbuild_free(&s_ld.next);
+			s_ld.nextLoaded = false;
+		}
+		int n = s_ld.skinToggle ? 1 : 2;
+		if (s_ld.player == 2)
+			n += 2;
+		char b[24];
+		snprintf(b, sizeof b, "DUMMY_SKIN%d", n);
+		s_ld.curSkin = cp_hash(b);
+		snprintf(b, sizeof b, "DUMMY_WHEEL%d", n);
+		s_ld.curWheel = cp_hash(b);
+		s_ld.curRide = s_ld.asked;
+		s_ld.currentType = s_ld.asked.type;
+		s_ld.haveCurRide = s_ld.haveCurrent = true;
+		s_ld.pending = s_ld.differ = false;
+		s_ld.skinToggle = !s_ld.skinToggle;
+	}
+	if (!s_ld.haveCurRide)
 		return false;
 	const u64 t0 = osGetTime();
 	const bool ok = carbuild_build(s_ld.gameDir, s_ld.curRide.car, s_ld.curRide.ride, s_ld.curSkin, s_ld.curWheel,

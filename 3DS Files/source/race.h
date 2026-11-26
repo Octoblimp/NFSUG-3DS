@@ -63,6 +63,8 @@ typedef struct {
 	int gear;            // Car +0x3d4
 	int wheelsOnGround;  // Car +0x3c8
 	float shiftBonus;    // Car::GetShiftBonus
+	float catchBoost;    // Car +0x400: the AI's catch-up boost (1 none; an AI's top speed)
+	float theoreticalTop; // RideInfo::GetTheoreticalTopSpeed (Car +0x10; an AI's top speed), m/s
 	bool active;         // Car +0x28 (UpdateLapCounts runs while it is set)
 	bool isPlayer;       // its DriverInfo +4 == 1 (a human)
 	bool engineBlown;    // Car::IsEngineBlown (drag)

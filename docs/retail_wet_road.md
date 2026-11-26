@@ -81,5 +81,6 @@ texture's alpha.
 - racescene.c: the picture (128 x 256 RGB565, GPU_TEX_PROJECTION, depth 24); trackworld.c
   trackworld_draw_reflection; carrender.c carrender_draw_reflection; model3d.c drawWet with
   wetroad.v.pica. RenderFlares(view, 1) is in (flares.c FLARE_VIEW_REFLECT: P's z -> 2g - z with g
-  the car's ground, D z negated, the quad's z x reflectionStretch 10 at 0x803c1920). Not yet:
-  eRenderWorldLightFlares (the race draws no world light flares).
+  the car's ground, D z negated, the quad's z x reflectionStretch 10 at 0x803c1920).
+  eRenderWorldLightFlares(view, 2) too (worldflares.c): the streetlights' glow mirrored in the
+  road under each one (the ground found once at load).

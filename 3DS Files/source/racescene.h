@@ -18,6 +18,9 @@
 // entries get no car) on its start position's grid slot. False when the world cannot load.
 // TheDifficultyInfo for the AI racers (qr_difficulty_info); set before racescene_load.
 void racescene_set_difficulty(const u8* info);
+// RaceStarter::Setup*'s DriverInfo +0x730 for the player: CalculateRideReputationPoints of its ride
+// (ri_reputation), the stats' style multiplier (FinishedRaceStatsEntry +0xc0 = max(it, 1)).
+void racescene_set_player_reputation(float stars);
 // The traffic cars' models (ev->trafficCars[i], built like the opponents'), set before
 // racescene_load; the array is read during the load only (NULL entries get no car).
 void racescene_set_traffic_cars(const CarBuild* const traffic[], int n);
@@ -30,7 +33,9 @@ void racescene_update(float dt, u32 held);
 
 // Draws the frame on `top` (the target the caller began; it has a depth buffer). Leaves citro3d
 // state changed: call C2D_Prepare() before drawing 2D after it.
-void racescene_draw(C3D_RenderTarget* top);
+// iod: 0 for one view; with the 3D slider up, -iod for the left eye then +iod for the right
+// (second: the right eye's pass reuses the wet road's and the env map's pictures).
+void racescene_draw(C3D_RenderTarget* top, float iod, bool second);
 
 // The race (race.c), for the HUD: NULL when no race is loaded. racescene_loading: still in
 // RaceCoordinator's loading state (before the countdown).

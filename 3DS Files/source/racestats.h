@@ -36,6 +36,9 @@ typedef struct {
 	int zeroToSixty;     // +0xb0: RacingCar +0x120
 	int quarterTime;     // +0xb4: RacingCar +0x128
 	float quarterSpeed;  // +0xb8: RacingCar +0x124
+	float stylePoints;   // +0xbc: a human's GetRaceStylePoints(Player +0x984, false), else 0
+	float styleMult;     // +0xc0: a human's max(DriverInfo +0x730, 1.0) -- the ride's reputation
+	                     //        (CalculateRideReputationPoints), else 0 (set by racescene.c)
 	int perfectShifts;   // +0x150: RacingCar +0x130
 	int shifts;          // +0x154: RacingCar +0x12c
 } RaceStatsEntry;

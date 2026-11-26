@@ -20,6 +20,20 @@
 // LoaderStyleRewardChunk: finds the table in GLOBALB (resident). False (no rewards) when absent.
 bool unl_init(const u8* globalB, u32 len);
 int unl_style_reward_count(void);
+// StyleRewardDesc i (GetStyleReward 0x801b5040): +0x00 its cost in style points, +0x1c its
+// language hash ("the Tear Level 1 Vinyls."). 0 for no such reward.
+int unl_style_reward_cost(int i);
+u32 unl_style_reward_lang(int i);
+// Style reward i's +0x04 (s16 type: 0 a vinyl group, 2 a single vinyl), +0x08 (the key hash) and
+// +0x07 (the level byte), as AddStyleRewards 0x800ac5c8 hands them to the UnlockTeller. False
+// past the table.
+bool unl_style_reward_info(int i, int* type, u32* key, int* level);
+// UserProfile::UnlockStyleRewardsToBuffer 0x800b771c: buf[i] = 1 for every reward costing at most
+// `points` (TweakStylePoints is 0 in retail); the others are left as they are.
+void unl_style_rewards_to_buffer(u8* buf, int points);
+// GetBoundingStyleRewards 0x801b5054: the cheapest reward costing more than `points` (*next) and
+// the dearest costing less (*prev), -1 for none.
+void unl_bounding_style_rewards(int points, int* next, int* prev);
 
 // IsUnlockEverythingEnabled: VersionHotImportNights (r13-0x6b38) or UnlockEverythingThatCanBeLocked
 // (r13-0x74a8), both 0 in retail and never set by the game.

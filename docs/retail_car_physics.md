@@ -544,7 +544,7 @@ RealDriver ctor 0x80066010 fields:
 - Collisions and MobileTopology; IsTouchingGround's ground-collision half.
 - Nitrous, the turbo pressure display, engine heat.
 - Damage (wheel damage stays 0).
-- The drag, drift and smokeshow stabilisers and the drag/drift race arms.
+- The smokeshow stabiliser. (The drag and drift stabilisers are in; the drift one reads GetYawAlways 0x8006bec0.)
 - CalcBurnout's burnout: gated on Car+0x24 ∈ {1, 2, 3}, which nothing traced sets for a race car. BurnoutFrictionData 0x802b7044 = (0, 1)(5, .8)(9, .9)(12.6, .833)(17.1, .72)(25, .65); BurnOutMaxSpeed 15, MaxZForce 3, FishTails 6, FishTailTime 0.5.
 - Road noise on rough terrain.
 - MaybeForceYaw.

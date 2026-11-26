@@ -166,6 +166,13 @@ int drift_multiplier(void) {
 	return s_dm.mult;
 }
 
+void drift_hud_state(DriftHudState* out) {
+	out->dropping = s_dm.dropping != 0;
+	out->holding = s_dm.holding != 0;
+	out->bonusWheels = s_dm.bonusWheels;
+	out->multPoints = s_dm.multPoints;
+}
+
 float drift_wrong_way_secs(void) {
 	return s_dm.wrongSecs;
 }

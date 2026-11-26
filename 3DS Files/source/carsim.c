@@ -217,6 +217,18 @@ static const float k_stInCoeffData[6] = {1, 1.1f, 1.25f, 1.4f, 1.5f, 1.65f};
 static const Table k_stInCoeff = {6, 0.0f, 1.0f, k_stInCoeffData};         // 0x802b6c14
 static const float k_yawCoeffData[5] = {0.65f, 0.7f, 0.74f, 0.77f, 0.9f};
 static const Table k_yawCoeff = {5, 0.0f, 1.0f, k_yawCoeffData};           // 0x802b6bd4
+static const float k_driftYawCoeffData[5] = {0.525f, 0.55f, 0.575f, 0.6f, 1.0f};
+static const Table k_driftYawCoeff = {5, 0.0f, 1.0f, k_driftYawCoeffData}; // DriftYawCoeffCurve 0x802b6be8
+// DriftStabilizer's data (static init 0x80084c98): DriftStabilizerTable 0x803c2de8 over |yaw| (rad),
+// DriftRearFrictionTable 0x80307ea8 (DriftRearFrictionData 0x802b6ff4, 0..1), and TheMiscCarTunings
+// 0x802c4f74 by the torque split: +0x00..+0x08 the yaw damping by the race's difficulty, +0x0c the
+// rear-friction blend of |yaw rate| against |yaw|.
+static const float k_driftStab[5][2] = {{0.0f, 0.0f}, {0.785398f, 0.7f}, {1.308997f, 0.9f}, {1.553343f, 1.0f},
+                                         {1.570796f, 0.0f}};
+static const float k_driftRearData[10] = {1.1f, 0.93f, 0.86f, 0.82f, 0.8f, 0.792f, 0.78f, 0.77f, 0.765f, 0.76f};
+static const Table k_driftRear = {10, 0.0f, 1.0f, k_driftRearData};
+static const float k_driftMisc[3][4] = {{-14.0f, -11.0f, -7.0f, 0.55f}, {-9.0f, -7.5f, -5.0f, 0.55f},
+                                        {-10.0f, -9.0f, -8.0f, 0.55f}};
 
 static float torque_table(const CarSim* c, float rpm) {
 	const Table t = {9, c->info.idle, c->info.max, c->info.torque};
@@ -1043,25 +1055,29 @@ static void dt_new_modifiers(CarSim* c) {  // ChooseNewShiftModifiers 0x80076f34
 // (DAT_8026f95c); then the bonus is spent.
 static void dt_aux(CarSim* c) {
 	c->diffW = dt_diff(c, false);
+	// +0x74, the clutch kick: RealDriver::Drive 0x800667f0 sets it in a drift race while the e-brake
+	// (CarDriver +0x1bc) is over 0.6 (DAT_8026e9cc); the box then holds state 1 at full throttle.
+	const bool kick = c->drift && !c->drag && c->drvEBrake > 0.6f;
 	switch (c->dtState) {
 	case 1:
-		c->mult = 0.0f;
+		c->mult = kick ? 1.0f : 0.0f;
 		c->gear = c->desired;
 		if (c->shifting || !dt_idling(c)) {
 			c->shifting = 0;
-			c->dtState = 2;
+			if (!kick)
+				c->dtState = 2;
 			dt_new_modifiers(c);
 		}
-		break;
+		goto bonus;
 	case 0:
-		c->mult = 0.0f;
+		c->mult = kick ? 1.0f : 0.0f;
 		if (c->clutch <= 0.0f) {
 			c->clutch = 0.0f;
 			c->dtState = 1;
 		}
 		break;
 	case 2:
-		c->mult = 0.7f;
+		c->mult = kick ? 1.0f : 0.7f;
 		if (1.0f <= c->clutch) {
 			c->clutch = 1.0f;
 			if (dt_matched(c) || c->gear == 1)
@@ -1073,7 +1089,7 @@ static void dt_aux(CarSim* c) {
 	case 3:
 		if (0.0f < c->shiftBonus && c->bonusStart == 0.0f)
 			c->bonusStart = c->clock;
-		c->e4 = k_misc[c->misc][1];
+		c->e4 = k_misc[c->misc][c->drift && !c->drag ? 2 : 1];  // +0x64 in a drift race, else +0x60
 		c->mult = 1.0f;
 		if (c->gear != 1) {
 			const float d = c->diffW - c->engW;
@@ -1095,6 +1111,9 @@ static void dt_aux(CarSim* c) {
 		}
 		break;
 	}
+	if (kick)
+		c->dtState = 1;
+bonus:
 	if (c->dtState == 3 && 0.0f < c->bonusStart) {  // LAB_80077910
 		const float el = c->clock - c->bonusStart;
 		const float f = ((c->shiftBonus + c->shiftBonus) * (0.5f - el)) / 0.5f;
@@ -1336,8 +1355,36 @@ static void jump_stabilizer(CarSim* c) {
 	rb_apply_moment(c, m);
 }
 
-// PhysicsMover::ResolveForces 0x800820d8. MaybeForceYaw is not yet; the drag / drift /
-// smokeshow stabilisers are for those race types only.
+// CarState::GetYawAlways 0x8006bec0: GetYaw without its 1 m/s floor.
+float carsim_yaw_always(const CarSim* c) {
+	float yaw = 0.0f;
+	if (c->vel[0] != 0.0f || c->vel[1] != 0.0f) {
+		yaw = (float)(u16)(c->heading - b_atan(c->vel[0], c->vel[1])) * U16_RAD;
+		if (yaw > PI_F)
+			yaw -= TWO_PI_F;
+	}
+	return yaw;
+}
+
+// PhysicsMover::DriftStabilizer 0x80082ca8 (drift races): while the slide grows (yaw x yaw rate
+// over 0) a moment about the body's up against the spin -- yaw rate x TheMiscCarTunings[split]
+// [difficulty] x DriftStabilizerTable(|yaw|); and the rears' grip (Wheel +0x180) from
+// DriftRearFrictionTable((1 - k) |yaw| + k |yaw rate|), k = TheMiscCarTunings +0x0c.
+static void drift_stabilizer(CarSim* c) {
+	const float yaw = carsim_yaw_always(c);
+	const float wz = c->w[2];  // CarState +0x94
+	const float* k = k_driftMisc[c->misc];
+	if (yaw * wz > 0.0f) {  // DAT_80270344
+		const float d = wz * k[(unsigned)c->driftDiff < 3u ? c->driftDiff : 0] * graph_get(k_driftStab, 5, fabsf(yaw));
+		const float m[3] = {c->R[2][0] * d, c->R[2][1] * d, c->R[2][2] * d};
+		rb_apply_moment(c, m);
+	}
+	const float g = table_get(&k_driftRear, (1.0f - k[3]) * fabsf(yaw) + k[3] * fabsf(wz));
+	c->wheel[2].grip2 = c->wheel[3].grip2 = g;
+}
+
+// PhysicsMover::ResolveForces 0x800820d8. MaybeForceYaw is not yet; the smokeshow stabiliser
+// and the drag race's ExagerateLurch are for those race types only.
 static void resolve_forces(CarSim* c) {
 	aero_resolve(c);
 	for (int i = 0; i < 4; i++)  // Suspension::ResolveForces 0x80195de8
@@ -1350,8 +1397,11 @@ static void resolve_forces(CarSim* c) {
 			rb_apply_force(c, w->F, r);
 		}
 	}
-	wheelie_bar(c);
+	if (!(c->drift && !c->drag))  // CalcWheelieBarMoment 0x80083688: not with the drift handling
+		wheelie_bar(c);
 	jump_stabilizer(c);
+	if (c->drift && !c->drag)
+		drift_stabilizer(c);
 }
 
 // PhysicsSystem::ComputeAuxiliaries 0x800731d8: the components in retail's order.
@@ -1646,7 +1696,9 @@ static void move(CarSim* c, float dt) {
 		c->zDamp = 0;
 	if (c->raceState == 4 && (c->drvThr > 0.3f || (c->wheelsDown == 4 && fabsf(c->R[0][2]) > 0.15f)))
 		c->linDamp = 0;
-	float grip = c->gripBase * (c->style == 0 ? 0.85f : 1.0f);
+	// 0x8008128c: the 0.85 (r13-0x76e0) for driving style 0, not with the drift handling.
+	const bool driftH = c->drift && !c->drag;
+	float grip = c->gripBase * (c->style == 0 && !driftH ? 0.85f : 1.0f);
 	const float mph = c->fwd * MPS_MPH;
 	if (c->drvEBrake < 0.5f)
 		c->ebRecovery = c->ebRecovery + dt < 1.0f ? c->ebRecovery + dt : 1.0f;
@@ -1673,7 +1725,7 @@ static void move(CarSim* c, float dt) {
 			e += 0.5f;
 		}
 		w->ebrake = e;
-		if (i > 1)  // cumulative over the two rears, as retail
+		if (i > 1 && !driftH)  // cumulative over the two rears, as retail; not with the drift handling
 			grip *= c->ebRecovery * (yaw_friction_boost(yaw, e, c->speed, c->info.yawP4, c->info.yawP5, 0.0f,
 			                                           c->style, c->R[0][2]) - 1.0f) + 1.0f;
 		w->grip0 = grip;
@@ -1779,7 +1831,7 @@ static float steer_max(CarSim* c, float input) {
 		if (fabsf(c->win1.avg) >= 0.5f && max < c->lastMax)
 			max = c->lastMax;
 	} else if (!(c->psFlag == 0 && yawDeg <= max)) {
-		const float k = table_get(&k_yawCoeff, fabsf(input));
+		const float k = table_get(c->drift && !c->drag ? &k_driftYawCoeff : &k_yawCoeff, fabsf(input));
 		const float a = yawDeg * k * (0.0f / 1.5f + 1.0f), b = k * 45.0f;
 		max = a < b ? a : b;
 	}
@@ -2006,6 +2058,8 @@ void carsim_init(CarSim* c, const u8 cpi[0x2b0], const u8* cti) {
 	c->psMult = 1.0f;  // PORT: PhysicsMover::__ct sets +0xd8 only in a drag race (carsim_set_drag)
 	c->shiftBonus = c->bonusStart = 0.0f;
 	c->drag = false;
+	c->drift = false;
+	c->driftDiff = 0;
 	c->heat = c->heatLast = c->heatHigh = 0.0f;
 	c->blown = 0;
 
@@ -2323,6 +2377,13 @@ int carsim_gear(const CarSim* c) {
 
 float carsim_shift_bonus(const CarSim* c) {  // Car::GetShiftBonus 0x80029bf4 (DriveTrain +0x68)
 	return c->shiftBonus;
+}
+
+void carsim_set_drift(CarSim* c, bool drift, int difficulty) {
+	c->drift = drift;
+	c->driftDiff = difficulty;
+	for (int i = 0; i < 4; i++)
+		c->wheel[i].grip2 = 1.0f;
 }
 
 // PerfectShiftRangeMultipliers 0x80270510 by the race's difficulty (cRaceOptions +0x14).

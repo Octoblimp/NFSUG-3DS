@@ -45,6 +45,20 @@ void flares_draw_car(const FlareView* v, const float rot[3][3], const float orig
 // carshadow.c's, borrowed: flares_free leaves it); the race draws no road set.
 struct Model3D;
 bool flares_use_textures(const struct Model3D* pack);
+// NFSUG-3DS (#56): one world light flare (eLightFlare, TRACKB chunk 0x135102; worldflares.c): its
+// type (+0x0d), flags (+0x0e), position (+0x10), direction (+0x20) and, for the reflection view,
+// the ground's height under it (+0x1c, 999 for none).
+typedef struct {
+	u32 type, flags;
+	float pos[3], dir[3];
+	float reflectZ;
+} FlareWorld;
+// GetVisibleState on the box mn..mx: not wholly outside one side of the view.
+bool flares_box_visible(const FlareView* v, const float mn[3], const float mx[3]);
+// eRenderLightFlare (identity matrix) on n world flares at `intensity`, between begin and end.
+void flares_world_begin(const FlareView* v);
+void flares_draw_world(const FlareView* v, const FlareWorld* w, int n, float intensity);
+void flares_world_end(void);
 // CarRenderInfo::RenderFlare 0x801717cc for one car's NFSF set (carbuild.c's .FLR, read in
 // place): the headlights (type 0) at `head`, the brake lights (type 1) at `brake`.
 void flares_draw_set(const FlareView* v, const u8* flr, u32 len, const float rot[3][3], const float origin[3],

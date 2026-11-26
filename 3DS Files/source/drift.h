@@ -71,6 +71,14 @@ bool drift_take_reset_request(void);
 float drift_finish(const StyleInput* in);
 
 int drift_multiplier(void);          // +0x24 (FEngHud::SetMultiplier)
+// What DriftGauge::Update 0x800b41ec reads off the player: Player +0xa1c / +0xa20 / +0xa24 / +0xa2c.
+typedef struct {
+	bool dropping;    // +0x18: the multiplier is falling (LosingMult)
+	bool holding;     // +0x1c: too slow to gain (TooSlowToGain)
+	int bonusWheels;  // +0x20
+	int multPoints;   // +0x28: the DRIFT points for the next multiplier (0 at the top)
+} DriftHudState;
+void drift_hud_state(DriftHudState* out);
 float drift_wrong_way_secs(void);    // +0x34: seconds left before the reset (-1 none)
 float drift_player_score(void);      // the DRIFT moment's total
 // The ShowNiftyDriftyMessage hashes queued since the last call (KING DRIFT levels).

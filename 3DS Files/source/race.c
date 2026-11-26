@@ -384,9 +384,30 @@ static void update_lap_counts(Race* r, RacingCar* rc) {
 		}
 		rc->crossTime[i] = t;
 	}
-	// Top speed: a human's is its speed (the AI's estimate from its controller is not yet).
-	if (in->wheelsOnGround > 2 && in->isPlayer && rc->topSpeed - in->speed < 0.0f)
-		rc->topSpeed = in->speed;
+	// Top speed (UpdateLapCounts 0x80034df8): a human's is its speed. An AI's is its controller's
+	// speed (PhysicsMover vtable +0xec) over its catch-up boost (Car +0x400, at least 1,
+	// DAT_8026af84), capped by |speed| and RideInfo::GetTheoreticalTopSpeed, kept only inside
+	// 0..1000 (DAT_8026af88 / DAT_8026af8c). PORT: the controller's speed is the car's |speed|.
+	if (in->wheelsOnGround > 2) {
+		if (in->isPlayer) {
+			if (rc->topSpeed - in->speed < 0.0f)
+				rc->topSpeed = in->speed;
+		} else {
+			const float boost = 1.0f - in->catchBoost < 0.0f ? in->catchBoost : 1.0f;
+			const float est0 = fabsf(in->speed) / boost;
+			float est = fabsf(in->speed);
+			if (est0 - est < 0.0f)
+				est = est0;
+			float cap = in->theoreticalTop;
+			if (est - cap < 0.0f)
+				cap = est;
+			float top = rc->topSpeed;
+			if (top - cap < 0.0f)
+				top = cap;
+			if (!(top < 0.0f) && !(1000.0f < top))
+				rc->topSpeed = top;
+		}
+	}
 	// Drag: the time and speed at 400 m from the start line (DAT_8026af90).
 	if (r->params.drag && rc->quarterSpeed < 0.0f &&
 	    fabsf(tp_compare_distances(in->trackDist, tp_manager()->length * (r->boundary[r->startBoundary] / 100.0f))) >= 400.0f) {

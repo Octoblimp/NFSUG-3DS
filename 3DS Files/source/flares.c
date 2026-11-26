@@ -294,7 +294,7 @@ static void single(const FlareView* v, const FlareParams* p, const float P[3], c
 
 // eRenderLightFlare for one flare placed by rot (rows) and origin.
 static void render(const FlareView* v, const Flare* f, const float rot[3][3], const float origin[3],
-		float intensity) {
+		float intensity, float plane) {
 	if (f->type >= 10)
 		return;
 	float P[3];
@@ -302,9 +302,9 @@ static void render(const FlareView* v, const Flare* f, const float rot[3][3], co
 		P[i] = origin[i] + f->pos[0] * rot[0][i] + f->pos[1] * rot[1][i] + f->pos[2] * rot[2][i];
 	float D[3] = { 0.0f, 0.0f, 0.0f };
 	if (v->type == FLARE_VIEW_REFLECT) {
-		if (fabsf(v->plane - P[2]) < 0.05f)
+		if (fabsf(plane - P[2]) < 0.05f)
 			return;
-		P[2] = 2.0f * v->plane - P[2];
+		P[2] = 2.0f * plane - P[2];
 		if (!box_visible(v->vp, P, REFLECT_STRETCH))
 			return;
 		memcpy(D, f->dir, sizeof(D));
@@ -342,6 +342,7 @@ static void render(const FlareView* v, const Flare* f, const float rot[3][3], co
 }
 
 static const float kIdentity[3][3] = { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } };
+static const float kZero[3] = { 0.0f, 0.0f, 0.0f };
 
 void flares_draw_road(const FlareView* v, const float (*seg)[3], int nseg) {
 	if (!s_texPack || !s_road.n)
@@ -349,7 +350,7 @@ void flares_draw_road(const FlareView* v, const float (*seg)[3], int nseg) {
 	model3d_flares_begin(v->vp);
 	for (int k = 0; k < nseg; k++)
 		for (int i = 0; i < s_road.n; i++)
-			render(v, &s_road.f[i], kIdentity, seg[k], 1.0f);  // MiniWorld::RenderFlares: 1.0
+			render(v, &s_road.f[i], kIdentity, seg[k], 1.0f, v->plane);  // MiniWorld::RenderFlares: 1.0
 	model3d_flares_end();
 }
 
@@ -377,9 +378,47 @@ void flares_draw_set(const FlareView* v, const u8* flr, u32 len, const float rot
 	for (u32 i = 0; i < n; i++) {
 		Flare f;
 		memcpy(&f, flr + 16 + i * sizeof(Flare), sizeof(Flare));
-		render(v, &f, rot, origin, f.type == 1 ? brake : head);
+		render(v, &f, rot, origin, f.type == 1 ? brake : head, v->plane);
 	}
 	model3d_flares_end();
+}
+
+bool flares_box_visible(const FlareView* v, const float mn[3], const float mx[3]) {
+	int out[5] = { 0, 0, 0, 0, 0 };
+	for (int k = 0; k < 8; k++) {
+		const float q[3] = { (k & 1) ? mx[0] : mn[0], (k & 2) ? mx[1] : mn[1], (k & 4) ? mx[2] : mn[2] };
+		float c[4];
+		clip_of(v->vp, q, c);
+		out[0] += c[0] < -c[3];
+		out[1] += c[0] > c[3];
+		out[2] += c[1] < -c[3];
+		out[3] += c[1] > c[3];
+		out[4] += c[3] <= 0.0f;
+	}
+	for (int i = 0; i < 5; i++)
+		if (out[i] == 8)
+			return false;
+	return true;
+}
+
+void flares_world_begin(const FlareView* v) {
+	model3d_flares_begin(v->vp);
+}
+
+void flares_world_end(void) {
+	model3d_flares_end();
+}
+
+void flares_draw_world(const FlareView* v, const FlareWorld* w, int n, float intensity) {
+	if (!s_texPack)
+		return;
+	for (int i = 0; i < n; i++) {
+		if (w[i].reflectZ >= 999.0f && v->type == FLARE_VIEW_REFLECT)
+			continue;  // no ground under it (its +0x1c stays the data's 999)
+		Flare f = { w[i].type, w[i].flags, intensity, { w[i].pos[0], w[i].pos[1], w[i].pos[2] },
+			{ w[i].dir[0], w[i].dir[1], w[i].dir[2] } };
+		render(v, &f, kIdentity, kZero, intensity, w[i].reflectZ);
+	}
 }
 
 void flares_draw_car(const FlareView* v, const float rot[3][3], const float origin[3]) {
@@ -387,6 +426,6 @@ void flares_draw_car(const FlareView* v, const float rot[3][3], const float orig
 		return;
 	model3d_flares_begin(v->vp);
 	for (int i = 0; i < s_car.n; i++)
-		render(v, &s_car.f[i], rot, origin, s_car.f[i].intensity);
+		render(v, &s_car.f[i], rot, origin, s_car.f[i].intensity, v->plane);
 	model3d_flares_end();
 }

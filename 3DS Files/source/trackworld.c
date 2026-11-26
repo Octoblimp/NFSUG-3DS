@@ -901,6 +901,15 @@ int trackworld_drivable_section(void) {
 	return s_cur >= 0 ? s_drv[s_cur].num : -1;
 }
 
+int trackworld_visible_sections(const s16** out) {
+	if (s_cur < 0 || s_drv[s_cur].nvis <= 0) {
+		*out = NULL;
+		return 0;
+	}
+	*out = s_drv[s_cur].vis;
+	return s_drv[s_cur].nvis;
+}
+
 void trackworld_update(const float cam[3]) {
 	if (!s_ready)
 		return;

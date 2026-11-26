@@ -145,6 +145,9 @@ typedef struct {
 
 	// ---- drag races (bIsDragRace / TheRaceParameters +0x60)
 	bool  drag;
+	// ---- drift races (TheRaceParameters +0x64 / r13-0x7a58): the drift handling (carsim_set_drift)
+	bool  drift;
+	int   driftDiff;     // DAT_802f57f4, the race's difficulty (DriftStabilizer's strength)
 	// Engine +0x8c the heat (0..1, 1.5 totalled), +0x90 its last update (s), +0x94 blown,
 	// +0x98 when it reached 0.95 (s; 0 under).
 	float heat, heatLast, heatHigh;
@@ -265,12 +268,17 @@ float carsim_rpm(const CarSim* c);
 // Car::GetTurboBoost 0x80029c1c: the engine's boost (Engine +0xa4); *has (may be NULL) is whether
 // the car has a turbo (Engine +0xa8 above 0).
 float carsim_turbo_boost(const CarSim* c, bool* has);                       // the tachometer's (CarState +0x39c)
+float carsim_yaw_always(const CarSim* c);                 // CarState::GetYawAlways 0x8006bec0 (radians)
 int   carsim_gear(const CarSim* c);                      // 0 R, 1 N, 2 first, ... (Car +0x3d4)
 float carsim_shift_bonus(const CarSim* c);               // Car::GetShiftBonus
 // ---- drag races
 // TheRaceParameters +0x60 (bIsDragRace) for this car's race, and DriveTrain +0xd8 from the race's
 // difficulty (PhysicsMover::__ct 0x80080728: PerfectShiftRangeMultipliers[cRaceOptions +0x14]).
 void  carsim_set_drag(CarSim* c, bool drag, int difficulty);
+// A drift race's handling (TheRaceParameters +0x64, not in a drag race): DriftYawCoeffTable steering,
+// the e-brake's clutch kick (RealDriver::Drive, DriveTrain +0x74), no 0.85 grip cut or rear
+// YawFrictionBoost (PhysicsMover::Move), no wheelie bar, and DriftStabilizer (ResolveForces).
+void  carsim_set_drift(CarSim* c, bool drift, int difficulty);
 float carsim_engine_heat(const CarSim* c);               // Car::GetEngineHeat (Engine +0x8c)
 bool  carsim_engine_blown(const CarSim* c);              // Car::IsEngineBlown (Engine +0x94)
 // CheckForWildCollision 0x8006d204's drag arm: the car is totalled (Car +0x85c, by the caller)

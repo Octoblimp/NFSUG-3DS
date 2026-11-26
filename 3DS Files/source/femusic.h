@@ -59,6 +59,11 @@ void femusic_update(void);
 // and 3), false the front end's (1 and 3). Takes effect at the next song.
 void femusic_set_in_game(bool inGame);
 bool femusic_in_game(void);
+// EAXSound::StartingRace 0x80133fac gives a drift race (EAXSound +0x114 3) the stream manager's game
+// mode 0x1a, and EAXS_MusicStream::EnterPreRace 0x801564d0 readies the race's song only for modes
+// 1..0x12 (circuits and sprints): drift and drag races (modes 0x13..0x19) have no EA Trax. True while
+// such a race runs: femusic_start plays nothing in game.
+void femusic_set_no_race_music(bool on);
 // GetNewSongInfo (0x80131050): the song that started playing since the last call, once; -1 none.
 int femusic_take_new_song(void);
 

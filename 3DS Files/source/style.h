@@ -110,7 +110,12 @@ void style_update_accumulator(float dt);
 int style_moment_state(int type);                // StyleMoment +0x10
 float style_moment_points(int type);             // StyleMoment +0x24
 void style_moment_set_enabled(int type, bool on);  // StyleMoment +0x14
+bool style_moment_enabled(int type);               // its +0x14 (PostRaceStyleAnimator's ctor reads it)
 void style_moment_set_counts(int type, bool on);   // StyleMoment +0x18 (in the race's total)
+// PORT test hook DebugStylePoints= ("type:points,..."): set the credits; apply them at the race's
+// end (returns how many).
+void style_debug_set_credit(const char* spec);
+int style_debug_apply(void);
 float style_info_value8(int type);               // its StyleMomentsInfo +0x08 (KING DRIFT: the points)
 void style_dirty_clean_run(void);                // MiscStyleManager::DirtyCleanRun 0x8003a2b0
 float style_time_since_collision(void);          // GetTimeSinceLastCollision 0x8003a234

@@ -69,6 +69,7 @@ static int s_songAsked = -1; // +0x114 == 99: the song PlayByStreamID asked for,
 static int s_playing = -1;   // the song streaming, -1: none
 static int s_playingEntry;   // its s_trax entry, -1 for the jukebox's song
 static bool s_confirmed;     // it has started playing (the playlist moved on for it)
+static bool s_noRaceMusic;   // a drift or drag race is on: no EA Trax (femusic_set_no_race_music)
 static bool s_inGame;        // DAT_803067ec != 3: the race's mask (s_igMask) is the playlist
 static int s_newSong = -1;   // EAXSound +0xc4: UpdateSongInfo's song for GetNewSongInfo
 // PORT (the user's request): back in the front end after a race, the first song is a random one
@@ -205,6 +206,10 @@ static bool stream_song(int song, int entry) {
 void femusic_start(void) {
 	if (!s_ok || s_playing >= 0)
 		return;
+	if (s_inGame && s_noRaceMusic) {
+		mlog("a drift or drag race: no EA Trax (EAXS_MusicStream::EnterPreRace 0x801564d0, game modes 0x13..0x1a)");
+		return;
+	}
 	if (s_songAsked >= 0) {
 		// Mode 99: the asked song if either mask still has it, else nothing (the mode stays).
 		const int song = s_songAsked;
@@ -302,6 +307,10 @@ void femusic_set_in_game(bool inGame) {
 	if (s_inGame && !inGame)
 		s_feShuffle = true;
 	s_inGame = inGame;
+}
+
+void femusic_set_no_race_music(bool on) {
+	s_noRaceMusic = on;
 }
 
 bool femusic_in_game(void) {
