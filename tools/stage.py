@@ -10,7 +10,7 @@ Never staged: PC Files/SAVE (a personal profile) and PC Files/scripts (third-par
 
 Made here, not copied (PORT): FRONTEND/FE_ROAD.NFSC and FE_SKYDOME.NFSC, the main menu's 3D
 backdrop, packed from FrontB's solids and FRONTEND/ROAD_SEGMENT.BIN by tools/scene_pack.py (#93),
-GLOBAL/LIGHTMATS.nfsl (tools/lightmat_pack.py), GLOBAL/NIS.BIN (tools/nis_pack.py, #104), GLOBAL/NISCROWD.BIN (tools/crowd_pack.py, #104) and GLOBAL/PARTICLES.NFSC (tools/particle_pack.py, #100). The backdrop's car is built at run time from
+GLOBAL/LIGHTMATS.nfsl (tools/lightmat_pack.py), GLOBAL/NIS.BIN (tools/nis_pack.py, #104), GLOBAL/NISCROWD.BIN (tools/crowd_pack.py, #104), TRACKS/<stream>/PROPS.BIN (tools/worldobj_pack.py, #106) and GLOBAL/PARTICLES.NFSC (tools/particle_pack.py, #100). The backdrop's car is built at run time from
 the raw CARS files (3DS Files/source/carbuild.c, #93 step B), copied as they are. The races'
 worlds, TRACKS/<stream>/WORLD<race>.NFSX and the .nfsc sections they name, are baked from the STREAM*.BUN files
 by tools/track_pack.py (#67); the TRACKB*.lzc files are copied as they are.
@@ -217,6 +217,13 @@ def main():
         if r.returncode:
             print(f"track_pack.py failed -- {stream}'s races have no world")
             continue
+        # The world objects' models and anims (tools/worldobj_pack.py, #106; worldobj.c).
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "worldobj_pack.py"), "--pc", a.pc,
+                            "--out-dir", out, "--stream", stream])
+        if r.returncode:
+            print(f"worldobj_pack.py failed -- {stream}'s races draw no world objects")
+        elif os.path.isfile(os.path.join(out, "PROPS.BIN")):
+            wanted.add(os.path.normcase(os.path.abspath(os.path.join(out, "PROPS.BIN"))))
         if os.path.isfile(os.path.join(out, "TEXANIM.BIN")):  # the texture animations (model3d.c)
             wanted.add(os.path.normcase(os.path.abspath(os.path.join(out, "TEXANIM.BIN"))))
         for fn in sorted(os.listdir(out)):

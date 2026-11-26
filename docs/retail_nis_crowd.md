@@ -43,12 +43,12 @@ t / q / s is set, or the skinned anim and skeleton are.
 
 | Name | Hash | Spawn | TRACKB 1001 count |
 |---|---|---|---|
-| WorldObject | 0x3E83CBDE | Spawn__11WorldObjectii | 17 (cohort 0: spinning props `q 7799e3f6` speed 0.1, one t/q/s mover -- the plane?) |
+| WorldObject | 0x3E83CBDE | Spawn__11WorldObjectii | 17 in cohort 0 (#106, docs/retail_world_objects.md); one in cohort 2325: the skinned girl (FLAG_GIRL_MODEL_3, Bip05), packed with the crowd |
 | NISCrowd | 0x4186BFA8 | Spawn__8NISCrowdii 0x801843f0 | 683 |
 | NISFlagGirl | 0x59EEB6B1 | Spawn__11NISFlagGirlii 0x80184430 | 32 |
 | Trolley | 0x67DBE3EA | Spawn__7Trolleyii | 1 |
 | TrainEngine / TrainCar | 0x24CEBC53 / 0x427A6453 | | drag tracks (1201, 1206, ...) |
-| NISProp, NISdj, Barrel, DrawBridge (hacked out), SemiWheel | | | |
+| NISProp, NISdj, Barrel, DrawBridge (hacked out), SemiWheel | | | none in any TRACKB (2026-11-26 survey of all 31) |
 
 - NISCrowd's ctor (0x801839b8): when the model's first texture is the cap / dreads texture
   (r13-0x6970 / -0x6968 name tables: NISCrowdMaleCapTextures, NISCrowdFemaleDreadsTextures), a

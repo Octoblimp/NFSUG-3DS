@@ -89,6 +89,7 @@
 #include "nis.h"
 #include "display.h"
 #include "particles.h"
+#include "worldobj.h"
 #include "testinput.h" // last: routes the hid calls through the test hook
 
 #define CAM_ASPECT (400.0f / 240.0f)
@@ -1367,6 +1368,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		worldflares_load(tb, tbLen);  // LoaderLightList's light flare packs (TRACKB 0x80135100)
 		if (GFX(PARTICLESYSTEMS) > 0)
 			particles_load(gameDir, tb, tbLen);  // #100: TRACKB's auto emitters, the textures
+		worldobj_load(gameDir, stream, tb, tbLen, ev->direction != 0);  // #106: the cohort-0 world objects
 	}
 	// TrackStreamer::Service 0x800440c8 -> NotifySkyLoader once the sky's section is in.
 	// eInitEnvMap: the env views (10..15) around the player's car. StuffSky draws the
@@ -1847,6 +1849,7 @@ void racescene_free(void) {
 	skids_free();
 	carshadow_free();
 	particles_free();  // KillAllActiveEffects (CleanupAfterRace), then the textures
+	worldobj_free();
 	s_collOn = false;
 	if (s_bodyOn)
 		coll_car_body_free(&s_body);
@@ -2781,6 +2784,7 @@ void racescene_update(float dt, u32 held) {
 	race_step(dt);
 	if (GFX(PARTICLESYSTEMS) > 0)
 		particles_update(dt);  // World::DoTimestep -> WorldEffects' DoTimeStep (#100)
+	worldobj_update(dt, s_simOn ? s_in[0].pos : NULL);  // World::DoTimestep: the movers (#106)
 	if (s_routeOn && s_rcState == RC_RACE_IN_PROGRESS) {  // RealController::Think's route part
 		TrackRouteCar rc;
 		fill_route_car(&rc);
@@ -3098,6 +3102,7 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	skyrender_draw(&vp);
 	model3d_set_wet(s_wetTarget && refl > 0 ? &s_wetTex : NULL, s_wetST);
 	trackworld_draw(&vp);
+	worldobj_draw(&vp, eye);
 	model3d_set_wet(NULL, NULL);
 	s_fWorld = svcGetSystemTick() - t0;
 	s_prof.world += s_fWorld;
@@ -3123,6 +3128,9 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 		particles_stats(&pp, &pg, &pd);
 		rlog("particles: %d live in %d group(s), %d drawn last frame", pp, pg, pd);
 		rlog("skids: %d set(s), %d segment(s), %d drawn", ns, nseg, nd);
+		int wl, wd;
+		worldobj_stats(&wl, &wd);
+		rlog("world objects: %d, %d drawn last frame", wl, wd);
 		rlog("wet road: %lu batch draw(s), %lu reflected flare(s) in 300 frames",
 			(unsigned long)model3d_wet_take(), (unsigned long)flares_reflect_take());
 		rlog("world light flares: %lu submitted in 300 frames (section %d)", (unsigned long)worldflares_take(),

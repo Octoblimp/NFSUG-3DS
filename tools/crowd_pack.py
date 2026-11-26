@@ -95,7 +95,10 @@ def metre_skeleton(bones):
 
 
 def world_objects(pc, trackb):
-    """cohort -> [record bytes] for the people in a TRACKB."""
+    """cohort -> [record bytes] for the people in a TRACKB: the NISCrowd / NISFlagGirl records, and
+    any other skinned one (skinned anim +0x8C and skeleton +0x90 set) in a NIS cohort -- scene
+    2325's girl is a plain WorldObject (the only one in all the TRACKBs; no NISdj / NISProp
+    record exists)."""
     path = sp.find_ci(pc, "Tracks/%s" % trackb)
     b = open(path, "rb").read()
     if path.lower().endswith(".lzc"):
@@ -110,7 +113,8 @@ def world_objects(pc, trackb):
         for i in range((size - (q - (off + 8))) // WO_SIZE):
             r = b[q + i * WO_SIZE:q + (i + 1) * WO_SIZE]
             typ, coh = struct.unpack_from("<I", r, 0)[0], struct.unpack_from("<I", r, 0xC)[0]
-            if typ in PEOPLE and npk.FIRST <= coh <= npk.LAST:
+            skinned = all(struct.unpack_from("<II", r, 0x8C))
+            if (typ in PEOPLE or skinned) and npk.FIRST <= coh <= npk.LAST:
                 res.setdefault(coh, []).append(r)
     return res
 
