@@ -146,6 +146,7 @@ static RaceClock s_clock;
 static RaceStats s_stats;  // FEDatabase's cFinishedRaceStats (0x8033c510)
 static float s_playerRep;  // the player's DriverInfo +0x730 (racescene_set_player_reputation)
 static bool s_dbgAutoDrive;  // PORT test hook (racescene_debug_auto_drive)
+static int s_dbgNis;  // PORT test hook (racescene_debug_nis): the intro NIS scene, 0 picked
 static float s_dbgFinishSecs;  // PORT test hook (racescene_debug_finish_after)
 // The opponents' AIDriver / AICarController / PsychoDriver (aidriver.c, TASKS.md #62) and what
 // they read off the world (AiWorld: WorldTimer, the GO, TheDifficultyInfo).
@@ -1535,7 +1536,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	s_endOn = false;
 	if (s_introWanted && s_simOn && !s_drag && nis_load(gameDir)) {
 		topo_coord_init(&s_big->nisCoord);
-		const int sec = nis_pick_intro(s_numCars, ev->playerStart, rand());
+		const int sec = s_dbgNis > 0 ? s_dbgNis : nis_pick_intro(s_numCars, ev->playerStart, rand());
 		if (sec && nis_begin(sec, ev->direction != 0, ev->dragLength)) {
 			s_nisOn = true;
 			const float step = (float)(nis_go_frame() - nis_cars_done_frame()) / 30.0f / 3.0f;
@@ -1789,6 +1790,10 @@ void racescene_set_traffic_cars(const CarBuild* const traffic[], int n) {
 
 void racescene_debug_auto_drive(bool on) {
 	s_dbgAutoDrive = on;
+}
+
+void racescene_debug_nis(int section) {
+	s_dbgNis = section;
 }
 
 void racescene_debug_finish_after(float secs) {
@@ -3142,6 +3147,17 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 			carrender_draw(s_car[i], &vp, (const float (*)[3])s_carRot[i], s_carOrigin[i], s_ground[i], eye,
 				&light, NULL, s_seconds);
 	traffic_draw(&vp, H, eye, f, &light);  // the traffic cars (the "traffic" section)
+	// #104: the NIS scene's people (WorldObjects, drawn with the world's other models).
+	if (s_nisOn) {
+		nis_draw_crowd(&vp, eye, &light);
+		if (s_frames % 60 == 59 && !second) {
+			int seen = 0;
+			float ms = 0.0f;
+			const int n = nis_crowd_stats(&seen, &ms);
+			if (n)
+				rlog("NIS crowd: %d people, %d in view, skinned in %.2f ms", n, seen, (double)ms);
+		}
+	}
 	// eDisplayFrame: RenderEffects(view) after RenderCars (#100).
 	if (GFX(PARTICLESYSTEMS) > 0) {
 		if (!second)

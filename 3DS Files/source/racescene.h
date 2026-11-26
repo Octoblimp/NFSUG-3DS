@@ -51,6 +51,8 @@ void racescene_frame_ms(float out[5]);
 void racescene_debug_finish_after(float secs);
 // PORT test hook (DebugAutoDrive): the player's car drives itself, full throttle along the route.
 void racescene_debug_auto_drive(bool on);
+// PORT test hook (DebugNis=N): every fresh race's intro NIS is scene N (2301..2338), not LoadIntroNis's pick.
+void racescene_debug_nis(int section);
 // PORT, a test hook (nfsug_config.txt DebugCountdownStep): `secs` > 0 replaces the countdown's
 // seconds per number (Race +0x0c). Set after racescene_load, before the countdown starts.
 // The intro NIS before the countdown (#104): on for a fresh race, off for a restart (retail

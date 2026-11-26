@@ -64,6 +64,7 @@ struct Model3D {
 	u16* mat;
 	Batch* batches;
 	void* verts;   // linear
+	void* drawVerts;  // NFSUG-3DS (#104): model3d_use_pool's pool, drawn instead of verts; NULL none
 	u16* indices;  // linear
 	int missing;
 	bool anyBlended;
@@ -438,6 +439,17 @@ static int mergeLitBatches(Model3D* m, const u16* src, u16* dst) {
 	free(m->batches);
 	m->batches = out;
 	return n;
+}
+
+void* model3d_pool(const Model3D* m, int* numVerts) {
+	if (numVerts)
+		*numVerts = m ? m->numVerts : 0;
+	return m ? m->verts : NULL;
+}
+
+void model3d_use_pool(Model3D* m, void* pool) {
+	if (m)
+		m->drawVerts = pool;
 }
 
 Model3D* model3d_load_mem(const char* path, const u8* d, size_t size) {
@@ -906,7 +918,7 @@ void model3d_draw_tinted(const Model3D* m, const C3D_Mtx* mvp, Model3DPass pass,
 static void drawPass(const Model3D* m, Model3DPass pass, const Runs* r) {
 	C3D_BufInfo* bi = C3D_GetBufInfo();
 	BufInfo_Init(bi);
-	BufInfo_Add(bi, m->verts, NFSC_VERTEX, 3, 0x210);
+	BufInfo_Add(bi, m->drawVerts ? m->drawVerts : m->verts, NFSC_VERTEX, 3, 0x210);
 
 	if (pass == MODEL3D_OPAQUE) {
 		sc_alpha_blend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
@@ -1612,7 +1624,7 @@ static void useInst(const LitInst* in) {
 static void drawLitPass(const Model3D* m, Model3DPass pass, const LitInst* inst, int n) {
 	C3D_BufInfo* bi = C3D_GetBufInfo();
 	BufInfo_Init(bi);
-	BufInfo_Add(bi, m->verts, NFSC_VERTEX, 3, 0x210);
+	BufInfo_Add(bi, m->drawVerts ? m->drawVerts : m->verts, NFSC_VERTEX, 3, 0x210);
 	bool envUsed = false;
 	if (pass == MODEL3D_OPAQUE) {
 		// Every opaque batch's diffuse, then every one's specular, then the reflections, each

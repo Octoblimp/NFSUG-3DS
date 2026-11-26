@@ -119,6 +119,9 @@ static int g_dbgChyronSong = -1; // PORT test hook: DebugChyronSong=N: every chy
 // options say (tools/run_azahar_test_quickrace.ps1 -Traffic; the cross traffic of some tracks is
 // enabled only at the higher densities). Logged when used.
 static int g_dbgTraffic;
+// PORT, a test hook: "DebugNis=N" plays intro NIS scene N (2301..2338) before every fresh race
+// (run_azahar_test_quickrace.ps1 -Nis; the crowd's scenes, TASKS.md #104). Logged when used.
+static int g_dbgNis;
 // PORT: the DebugTrack / DebugTrackDir test hooks (every-track checks): quick races run that track
 // number in that direction (0 forward, 1 reverse) whatever the track select says.
 static int g_dbgTrack;
@@ -286,6 +289,8 @@ static void load_config(int argc, char** argv) {
 			g_dbgChyronEvery = atoi(line + 17);
 		} else if (!strncasecmp(line, "DebugChyronSong=", 16)) {
 			g_dbgChyronSong = atoi(line + 16);
+		} else if (!strncasecmp(line, "DebugNis=", 9)) {
+			g_dbgNis = atoi(line + 9);
 		} else if (!strncasecmp(line, "DebugTraffic=", 13)) {
 			g_dbgTraffic = atoi(line + 13);
 			if (g_dbgTraffic < 0 || g_dbgTraffic > 3)
@@ -325,6 +330,8 @@ static void load_config(int argc, char** argv) {
 	if (g_dbgChyronEvery > 0)
 		ulog("config: DebugChyronEvery=%d (test hook: the chyron again every %d s)", g_dbgChyronEvery,
 		     g_dbgChyronEvery);
+	if (g_dbgNis > 0)
+		ulog("config: DebugNis=%d (test hook: the intro NIS is scene %d)", g_dbgNis, g_dbgNis);
 	if (g_dbgTraffic > 0)
 		ulog("config: DebugTraffic=%d (test hook: quick races' traffic density %d)", g_dbgTraffic, g_dbgTraffic);
 	if (g_dbgTrack > 0)
@@ -18968,6 +18975,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	}
 	racescene_set_difficulty(qr_difficulty_info(g_globalB, g_globalBLen));
 	racescene_debug_auto_drive(g_dbgAutoDrive != 0);  // before the car is built (its test turbo / nitrous)
+	racescene_debug_nis(g_dbgNis);
 	ld_frame();
 	racescene_set_intro_nis(!restart);  // InitForRace: the PreRace state on a fresh race
 	const bool loaded = start_quick_race(g_gameDir, ev, cars);

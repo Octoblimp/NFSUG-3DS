@@ -13,14 +13,19 @@
  * The ending NIS (LoadEndingNis 0x80086cd4, EndingNisCameraCoordinator 0x8008b790..0x8008b9cc)
  * plays behind the post-race screens: its cars by finishing order, its camera replayed from
  * header +0x78 once its cuts end.
- * Not yet: the scene's crowd, flag girl, DJ and props (NISCrowd / NISFlagGirl / NISdj / NISProp
- * WorldEntities: skinned characters), the two cars' look-ahead controller (CarAnimationStates[1]: the front wheels' steer, +0x3b2).
+ * The scene's people -- its NISCrowd and NISFlagGirl WorldObjects (LaunchCohort(section)) -- are
+ * crowd.c's, loaded by nis_begin and freed by nis_end.
+ * Not yet: the scene's DJ and props (NISdj / NISProp: TRACKB 1001 places none),
+ * the two cars' look-ahead controller (CarAnimationStates[1]: the front wheels' steer, +0x3b2).
  */
 #ifndef NFSUG_NIS_H
 #define NFSUG_NIS_H
 
 #include <3ds.h>
+#include <citro3d.h>
 #include <stdbool.h>
+
+#include "model3d.h"
 
 // GLOBAL/NIS.BIN into memory (once a race; nis_free with the race). False without it.
 bool nis_load(const char* gameDir);
@@ -67,5 +72,11 @@ bool nis_camera(float eye[3], float look[3], float up[3], u16* fov);
 // the heading (bAngle, bATan of the matrix's x axis). False if the scene moves no such car or the
 // cars are done.
 bool nis_car(int start, float pos[2], u16* heading);
+
+// #104: the scene's people (crowd.c) at their clock, laid on the starting matrix, in view of `vp`
+// and `light` from `eye`. Between model3d_begin / _end, after C3D_FrameBegin.
+void nis_draw_crowd(const C3D_Mtx* vp, const float eye[3], const Model3DLight* light);
+// How many people the scene has; how many the last draw drew and its skinning's milliseconds.
+int nis_crowd_stats(int* inView, float* skinMs);
 
 #endif

@@ -44,6 +44,13 @@ Model3D* model3d_load_mem(const char* path, const u8* d, size_t size);
 Model3D* model3d_load_mem_shared(const char* path, const u8* d, size_t size, const Model3D* texFrom);
 void model3d_free(Model3D* m);
 
+// NFSUG-3DS (#104, crowd.c): the model's vertex pool (linear: numVerts x 32 bytes, pos[3], normal
+// or colour[3], uv[2]) and its count. model3d_use_pool points the model's draws at another pool of
+// that layout (a skinned person's own copy), NULL its own again; the draws record the address, so
+// a pool may change between draws of one frame but must live until the frame is done.
+void* model3d_pool(const Model3D* m, int* numVerts);
+void model3d_use_pool(Model3D* m, void* pool);
+
 // Batches whose texture is missing from the pack (drawn as nothing; logged at load).
 int model3d_missing_batches(const Model3D* m);
 

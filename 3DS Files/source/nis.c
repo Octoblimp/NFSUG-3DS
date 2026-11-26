@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "crowd.h"
 #include "dbglog.h"
 #include "topology.h"
 #include "trackworld.h"
@@ -47,6 +48,12 @@ static float s_carTime;     // the cars' clock (the ending's camera replays, its
 static float s_elev;        // the camera's smoothed ground elevation
 static bool s_elevSet;
 static TopoCoord* s_coord;
+// #104: the scene's people (crowd.c), their clock (seconds since ActivateNis: neither the
+// countdown's jump nor the ending's replay moves it) and their ground probe's coordinate.
+static Crowd* s_crowd;
+static float s_crowdTime;
+static TopoCoord* s_crowdCoord;
+static char s_dir[200];
 
 static void nlog(const char* fmt, ...) {
 	char b[256];
@@ -80,6 +87,8 @@ void nis_free(void) {
 	free(s_scenes);
 	free(s_bin);
 	free(s_coord);
+	free(s_crowdCoord);
+	s_crowdCoord = NULL;
 	s_scenes = NULL;
 	s_bin = NULL;
 	s_coord = NULL;
@@ -90,6 +99,7 @@ void nis_free(void) {
 
 bool nis_load(const char* gameDir) {
 	nis_free();
+	snprintf(s_dir, sizeof(s_dir), "%s", gameDir);
 	char path[256];
 	snprintf(path, sizeof(path), "%s/GLOBAL/NIS.BIN", gameDir);
 	FILE* f = fopen(path, "rb");
@@ -150,6 +160,7 @@ bool nis_load(const char* gameDir) {
 		s_numScenes++;
 	}
 	s_coord = (TopoCoord*)malloc(sizeof(TopoCoord));
+	s_crowdCoord = (TopoCoord*)malloc(sizeof(TopoCoord));
 	nlog("%d scenes, %u bytes", s_numScenes, s_binLen);
 	return s_numScenes > 0;
 }
@@ -249,6 +260,11 @@ bool nis_begin(int section, bool reverse, int markerParam) {
 	s_cur = sc;
 	s_time = s_carTime = 0.0f;
 	s_elevSet = false;
+	// LaunchCohort(section): the scene's NISCrowd / NISFlagGirl WorldObjects.
+	s_crowd = crowd_load(s_dir, (int)sc->section);
+	s_crowdTime = 0.0f;
+	if (s_crowdCoord)
+		topo_coord_init(s_crowdCoord);
 	nlog("scene %u \"%s\": %u cameras, cars 0x%x, frames cars %u go %u end %u; %s %.1f %.1f %.1f bAngle %u",
 		sc->section, sc->desc, sc->cams, sc->carMask, sc->carsF, sc->goF, sc->endF, name,
 		(double)mp[0], (double)mp[1], (double)mp[2], ang);
@@ -258,6 +274,8 @@ bool nis_begin(int section, bool reverse, int markerParam) {
 void nis_end(void) {
 	s_cur = NULL;
 	s_time = s_carTime = 0.0f;
+	crowd_free(s_crowd);
+	s_crowd = NULL;
 }
 
 bool nis_active(void) {
@@ -292,6 +310,7 @@ void nis_update(float dt) {
 		return;
 	s_time += dt;
 	s_carTime += dt;
+	s_crowdTime += dt;
 	// EndingNisCameraCoordinator::Update 0x8008b9cc: once the cuts are over, ResetToBeginning and
 	// JumpAhead to header +0x78 (the win scenes' 550 of 551 frames: the last shot holds).
 	if ((s_cur->flags & 2) && cuts_done(s_time))
@@ -407,4 +426,37 @@ bool nis_car(int start, float pos[2], u16* heading) {
 	world_pos(smp, pos);
 	*heading = (u16)(int)(atan2f(r[0][1], r[0][0]) / NIS_BANGLE_TO_RAD);
 	return true;
+}
+
+// The road under a person (crowd_ground_source): TopologyCoordinate::GetElevation.
+static bool crowd_ground(const float p[3], float* outZ) {
+	if (!s_crowdCoord)
+		return false;
+	bool hit = false;
+	const float z = trackworld_elevation(s_crowdCoord, p, NULL, NULL, &hit);
+	if (hit)
+		*outZ = z;
+	return hit;
+}
+
+void nis_draw_crowd(const C3D_Mtx* vp, const float eye[3], const Model3DLight* light) {
+	if (!s_cur || !s_crowd)
+		return;
+	// FindNisStartingMatrix: eRotateZ by the marker's angle, at the marker on the road.
+	const float scene[4][3] = {
+		{ s_rot[0], s_rot[1], 0.0f },
+		{ -s_rot[1], s_rot[0], 0.0f },
+		{ 0.0f, 0.0f, 1.0f },
+		{ s_origin[0], s_origin[1], s_origin[2] },
+	};
+	crowd_ground_source(crowd_ground);
+	crowd_draw(s_crowd, s_crowdTime, vp, scene, eye, light);
+}
+
+int nis_crowd_stats(int* inView, float* skinMs) {
+	if (inView)
+		*inView = crowd_in_view(s_crowd);
+	if (skinMs)
+		*skinMs = (float)crowd_skin_ticks(s_crowd) / (float)(SYSCLOCK_ARM11 / 1000);
+	return crowd_count(s_crowd);
 }
