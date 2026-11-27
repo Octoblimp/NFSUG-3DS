@@ -19,9 +19,10 @@ static const char* const kKeys[GFX_COUNT] = {
 	"SOUNDENABLE",
 };
 
-// 0x700e6c..0x700ebc's initial values; PERFORMANCE (0x736334) is in .bss. PORT: RES Auto.
+// 0x700e6c..0x700ebc's initial values; PERFORMANCE (0x736334) is in .bss. PORT: RES 400 x 240
+// (the user, 2026-11-27; Auto is the Customize row's other choice).
 static const s32 kDefaults[GFX_COUNT] = {
-	32, DISPLAY_RES_AUTO, 0, 3, 1, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 3, 1, 100, 1,
+	32, DISPLAY_RES_400, 0, 3, 1, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 3, 1, 100, 1,
 };
 
 // The lines of the file read that are not keys (the controller maps), written back after them.
