@@ -46,7 +46,7 @@ APP_AUTHOR		:= Octoblimp
 # MINOR has 6 bits (0..63), MICRO 4 (0..15).
 APP_VERSION_MAJOR	:= 0
 APP_VERSION_MINOR	:= 3
-APP_VERSION_MICRO	:= 3
+APP_VERSION_MICRO	:= 4
 
 # The HOME Menu banner (a spinning 3D logo, CGFX), its stereo sound and the
 # icon, made from the PC data by tools/make_banner.py (build_cia.ps1 runs it
