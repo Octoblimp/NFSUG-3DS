@@ -257,16 +257,17 @@ bool worldobj_load(const char* gameDir, const char* stream, const u8* trackb, u3
 	for (int i = 0; i < s_w.nObj; i++)
 		if (s_w.obj[i].frame > s_w.obj[i].end)
 			s_w.obj[i].frame = s_w.obj[i].end;
-	int anim = 0, frozen = 0;
+	int anim = 0, frozen = 0, sounding = 0;
 	for (int i = 0; i < s_w.nObj; i++) {
 		const WoObj* o = &s_w.obj[i];
 		if (o->anim[0] >= 0 || o->anim[1] >= 0 || o->anim[2] >= 0) {
 			anim++;
 			frozen += (o->flags & AC_FROZEN) != 0;
 		}
+		sounding += o->sound != 0;
 	}
-	wlog("%s: %d models, %d anims; %d objects (%d animated, %d waiting for a trigger), %d triggers", stream,
-	     s_w.nModel, s_w.nAnim, s_w.nObj, anim, frozen, s_w.nTrig);
+	wlog("%s: %d models, %d anims; %d objects (%d animated, %d waiting for a trigger, %d sounding), %d triggers",
+	     stream, s_w.nModel, s_w.nAnim, s_w.nObj, anim, frozen, sounding, s_w.nTrig);
 	return true;
 }
 

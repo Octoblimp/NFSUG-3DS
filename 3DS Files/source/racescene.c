@@ -2909,10 +2909,22 @@ void racescene_update(float dt, u32 held) {
 			}
 		}
 		// EAXS_AmbStereoStream / EAXS_AmbMonoStream: the zone's ambience (#97); PlaneSoundObject's
-		// flyover (#106).
+		// flyover and TrainSoundObject's stream (#106).
 		{
 			float pp[3];
 			ambstream_set_plane(worldobj_plane_pos(pp) ? pp : NULL);
+			// Every train car and the engine have a TrainSoundObject; the nearest one is the train's.
+			float tp[8][3], tv[8][3];
+			const int ntr = worldobj_sounding("TrainSoundObject", tp, tv, 8);
+			int near = -1;
+			float nd = 0.0f;
+			for (int i = 0; i < ntr; i++) {
+				const float dx = tp[i][0] - eye[0], dy = tp[i][1] - eye[1], dz = tp[i][2] - eye[2];
+				const float d2 = dx * dx + dy * dy + dz * dz;
+				if (near < 0 || d2 < nd)
+					near = i, nd = d2;
+			}
+			ambstream_set_train(near >= 0 ? tp[near] : NULL);
 		}
 		ambstream_update(dt, trackworld_drivable_section(), eye, sp, carsim_speed(&s_sim));
 		// EAXCollision: the player's live Collisions (stSoundCollision ends one whose last impulse is

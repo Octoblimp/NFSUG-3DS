@@ -19,6 +19,9 @@ void ambstream_special(int id);
 // Each frame before ambstream_update: track 1004's plane where it is now (worldobj_plane_pos), NULL
 // none. Within 150 m of the listener it plays its flyover (special stream ID 4, #106).
 void ambstream_set_plane(const float pos[3]);
+// Each frame: the drag train's TrainSoundObject where it is (worldobj_sounding), NULL none. In a
+// drag race on track 1201 it plays special stream ID 3 once it is within 350 m (TrainSoundObject).
+void ambstream_set_train(const float pos[3]);
 
 // A race starts (EAXSound::StartingRace 0x80133fac: the track picks the game mode, which picks the
 // zone tables). raceType is the quick race's QR_* (trackinfo.h).

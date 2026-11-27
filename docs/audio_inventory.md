@@ -80,7 +80,8 @@ Ported in `ambstream.c` (2026-11-25); its header comment has the retail details:
   `Car::IsEngineBlown`, and the car isn't totalled) and ID 1 (the player's car is totalled,
   Car +0x85c), set each frame by `ProcessRace 0x80151594`, once each. The split-screen car's
   variants wait for `GetPlayerMixMode` == 1. ID 3 (the drag train, st3DMCTL_DragTrainSndObj)
-  plays once on track 1201 (EAXSound +0x80, set by LoadInGameSoundBanks 0x8013395c).
+  plays once on track 1201, once EAXSound +0x80 is set: TrainSoundObject::Update 0x8014d04c sets it
+  while the train is inside its 3D mix's minimum distance (350 m), and ProcessRace latches it.
 - In game mode 4 or 0x12, ID 4 (st3DMCTL_PlaneSndObj) plays when EAXSound +0x8c is set:
   `PlaneSoundObject::Update 0x8014ceb4` sets it on track 1004 while the plane is inside its
   minimum distance (`IsInsideMinDistance 0x80145b8c`: under st3DMCTL_PlaneSndObj_0 0x802c2610
@@ -112,4 +113,6 @@ These are logged as PORT in the code (TASKS.md #75):
 - The bank index for upgrade levels 2..3 is a guess.
 - The mixer (EAXMixMgr, docs/retail_mixer.md) is ported, apart from mix type 7, car channel 5,
   speech's type 9 and the music's duck / amp (AdjustVolDuckForMusic / AmpForMusic).
-- The drag train's sound object (TrainSoundObject) is not ported yet (#106).
+- The drag train (TrainSoundObject 0x8014d04c): ID 3 waits until the nearest train object is within
+  350 m (st3DMCTL_DragTrainSndObj +0x58) and is panned at it at its own level (+0x5c, 200 m, is under
+  +0x58, so no roll-off is taken from it).
