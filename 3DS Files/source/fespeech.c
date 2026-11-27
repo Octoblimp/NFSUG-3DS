@@ -9,6 +9,7 @@
 
 #include "audio.h"
 #include "dbglog.h"
+#include "mixmgr.h"
 
 #define STREAMS 320  // room for the bank's streams (277 in the PC's English bank)
 #define EV_REMAP 0x59  // the magazine lines, by stream (n800SpeechRemap)
@@ -165,6 +166,11 @@ void fespeech_play(int event, int a, int b) {
 	}
 	s_playing = stream;
 	slog("event %d: stream %d (variant %d of %d)", event, stream, idx + 1, n);
+	// PlaySpeechStream 0x80131168: with the speech setting over 0.2 (DAT_8027ebfc), the speech's mix
+	// (type 9, its own 0.75 s fade-in): the music down to 9800, the speech up from the front end's 0.
+	// UpdateGlobalMixes ends it once the speech is done (fespeech_mix).
+	if (audioGetBusVolume(AUDIO_BUS_SPEECH) > 0.2f)
+		mixmgr_set_global(MIX_SPEECH, -1.0f);
 }
 
 void fespeech_stop(void) {
@@ -177,6 +183,13 @@ bool fespeech_playing(void) {
 	if (s_playing >= 0 && !audioMusicIsPlaying(AUDIO_MUSIC_SPEECH))
 		s_playing = -1;
 	return s_playing >= 0;
+}
+
+void fespeech_mix(void) {
+	// UpdateGlobalMixes 0x80131110 (EAXSound::Update): EndGlobalMixType(9) when the global type is 9
+	// and IsSpeechDone.
+	if (mixmgr_type() == MIX_SPEECH && !fespeech_playing())
+		mixmgr_end_global(MIX_SPEECH);
 }
 
 int fespeech_streams(void) {

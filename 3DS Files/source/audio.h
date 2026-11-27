@@ -127,19 +127,10 @@ void  audioMusicSetPan(AudioMusicSlot slot, float left, float right);
 // Fades `slot` to `target` over `seconds`, driven by the streaming thread.
 void audioMusicFadeTo(AudioMusicSlot slot, float target, float seconds);
 
-// Dialogue ducking. Both music buses are held down for as long as a line is
-// playing on AUDIO_MUSIC_SPEECH, and come back up when it ends. It is driven
-// by the mixer itself rather than by the caller, so starting a line is all
-// anyone has to do and a line cut short can never leave the music quiet
-// (audio.c has the retail note and the times).
-//
-// The level is where music sits while a voice plays, 0.0 .. 1.0. It rides on
-// top of the bus gain, so the player's Music Volume setting still means what
-// it says.
-void  audioSetMusicDuckLevel(float gain);
-
-// The factor the music is currently scaled by: 1.0 when nothing is speaking.
-float audioMusicDuck(void);
+// NFSUG-3DS: the mixer's global channel levels (mixmgr.c), 0.0 .. 1.0, on top of the bus gains:
+// `music` (channel 1) for both music buses and `speech` (channel 6) for AUDIO_BUS_SPEECH streams.
+// Speech's mix type 9 is the music's duck (audio.c has the retail note).
+void  audioSetMixLevels(float music, float speech);
 
 // The in-game music's level from the world's mix map: SFXObj_Music's Q15
 // output, which EAXS_PFController::EAXS_UpdateMusic (Speed.elf 0x80086570)

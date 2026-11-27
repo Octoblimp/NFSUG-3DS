@@ -29,4 +29,6 @@ void fespeech_play(int event, int a, int b);
 // StopSpeechStream.
 void fespeech_stop(void);
 bool fespeech_playing(void);
+// UpdateGlobalMixes 0x80131110: ends the speech's mix (type 9) once the line is done. Each frame.
+void fespeech_mix(void);
 int fespeech_streams(void);

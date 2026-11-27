@@ -183,34 +183,14 @@ static SfxClip     s_clip[AUDIO_FEBANK_COUNT][SFX_BANK_MAX];
 static int         s_clipCount[AUDIO_FEBANK_COUNT];
 static float       s_bus[AUDIO_BUS_COUNT];
 
-// Dialogue ducking. Retail does this in EA's AEMS sound script rather than in
-// code -- all Speed.elf keeps of it is the pair of script variable names
-// `Env_Duck` (0x803A3EA0) and `IntensityVsDucking` (0x803A3DBC), both .bss fed
-// from the sound bank's own data, which this port does not parse. So the
-// amount and the two times below are the port's own, not recovered constants.
-//
-// It is driven from the speech slot here and not by the game, for the same
-// reason retail puts it in the sound script: it is a property of the mix, so
-// every caller that ever starts a line gets it without having to remember to,
-// and nothing can leave the music held down after a line is cut short, which
-// is exactly what a flag set by gameplay code would eventually do.
-//
-// The factor rides on top of the bus gain rather than replacing it, so the
-// player's Music Volume setting still means what it says and the duck never
-// has to remember what the volume was before it.
-//
-// In the world, retail's own duck is in the mix map after all: MAPOUTPUT.mxb's
-// Main state sub channel 1 has envelopes keyed on SFXObj_Speech's output 1
-// (-13.2 dB and others) on the way to SFXObj_Music. While the map drives the
-// music (audioSetMusicMapGain), that is the duck and this one stands aside;
-// it stays for the frontend, which runs no map.
-#define DUCK_ATTACK  0.15f   // s, down -- fast enough to be under the first word
-#define DUCK_RELEASE 0.50f   // s, back up -- slow, so it is not a pop
-
-static float       s_duckLevel = 0.30f;  // where music sits while a voice plays
-static float       s_duck = 1.0f;
-static float       s_duckTarget = 1.0f;
-static float       s_duckRate;           // gain units per second, 0 = settled
+// NFSUG-3DS (TASKS.md #111): the music's and the speech's levels are the mixer's global channels
+// 1 and 6 (mixmgr.c, EAXMixMgr::AdjustVolume with SND_CHANNEL_TYPE_GLOBAL), which ugengine.c
+// sends here each frame (audioSetMixLevels). Speech's mix type 9 is the duck: PlaySpeechStream
+// 0x80131168 sets it (0.75 s fade-in), dropping the music to 9800 and raising the speech from the
+// front end's 0 to 32767, and UpdateGlobalMixes 0x80131110 ends it once the speech is done (1 s).
+// The defaults are the front end's type 8.
+static float       s_mixMusic = 0x57e4 / 32767.0f;
+static float       s_mixSpeech = 0.0f;
 
 // The in-game music's level off the mix map (audioSetMusicMapGain), < 0 when
 // no map drives it.
@@ -581,12 +561,9 @@ static bool busIsMusic(AudioBus bus)
 // NFSUG-3DS (TASKS.md #103, the user: "the music may be quieter than its supposed to be"):
 // UG1 has no mix map. Its EAXMixMgr picks a mix type from MixTypes (0x80343280, 12 types of
 // 0xa4 bytes, filled by InitializeEnvelopes 0x80150060). Global channel 1 (the type's +0x3c,
-// applied to the music by AdjustVolume type 1) is the music's level under the sliders:
-// StartingRace 0x80134078 picks type 3 for a race, 0x733c (-0.9 dB); LoadAemsFrontEnd
-// 0x80134620 and EnterPauseMenu 0x80133c44 pick type 8, 0x57e4 (-3.3 dB). Speech's type 9
-// (0x2648) is s_duck's 0.30 of the race level. -9 dB had UG1's music about 8 dB too quiet.
-#define UG_MUSIC_RACE_LEVEL  (0x733c / 32767.0f)
-#define UG_MUSIC_FE_LEVEL    (0x57e4 / 32767.0f)
+// applied to the music by AdjustVolume type 1) is the music's level under the sliders: 0x733c
+// (-0.9 dB) for a race (type 3), 0x57e4 (-3.3 dB) for the front end and the pause menu (type 8).
+// #111: it is now the mixer's channel itself (s_mixMusic), with its fades.
 
 static float musicEffectiveGain(const MusicStream* s)
 {
@@ -595,8 +572,9 @@ static float musicEffectiveGain(const MusicStream* s)
 		return clamp01(s->gain) * clamp01(s_musicMap);
 	float g = clamp01(s->gain) * busGain(s->bus);
 	if (busIsMusic(s->bus))
-		g *= clamp01(s_duck) *
-		     (s->bus == AUDIO_BUS_IG_MUSIC ? UG_MUSIC_RACE_LEVEL : UG_MUSIC_FE_LEVEL);
+		g *= clamp01(s_mixMusic);
+	else if (s->bus == AUDIO_BUS_SPEECH)
+		g *= clamp01(s_mixSpeech);
 	return g;
 }
 
@@ -772,33 +750,6 @@ static void musicPump(MusicStream* s, float dt)
 		}
 		if (!busy) { s->drained = true; musicTeardown(s); }
 	}
-}
-
-// The duck, advanced once per tick and not once per stream. Call with
-// s_musicLock held.
-static void duckPump(float dt)
-{
-	const MusicStream* voice = &s_music[AUDIO_MUSIC_SPEECH];
-	bool speaking = voice->active && !voice->paused;
-	float want = speaking ? clamp01(s_duckLevel) : 1.0f;
-
-	if (want != s_duckTarget) {
-		s_duckTarget = want;
-		float time = speaking ? DUCK_ATTACK : DUCK_RELEASE;
-		s_duckRate = fabsf(s_duckTarget - s_duck) / time;
-	}
-	if (s_duckRate <= 0.0f)
-		return;
-
-	float d = s_duckTarget - s_duck;
-	float step = s_duckRate * dt;
-	if (fabsf(d) <= step) { s_duck = s_duckTarget; s_duckRate = 0.0f; }
-	else                  { s_duck += (d > 0.0f ? step : -step); }
-
-	// Only the music moves; the voice is on its own bus and is not ducked.
-	for (int i = 0; i < AUDIO_MUSIC_SLOTS; i++)
-		if (s_music[i].active && busIsMusic(s_music[i].bus))
-			musicApplyMix(&s_music[i]);
 }
 
 // ---------------------------------------------------------------- thread
@@ -1272,9 +1223,6 @@ static void streamThread(void* arg)
 		LightLock_Lock(&s_musicLock);
 		for (int i = 0; i < AUDIO_MUSIC_SLOTS; i++)
 			musicPump(&s_music[i], dt);
-		// After the pump, because that is where a drained line clears its own
-		// `active` -- the music comes back up on the tick the voice ends.
-		duckPump(dt);
 		LightLock_Unlock(&s_musicLock);
 		LightEvent_WaitTimeout(&s_streamWake, STREAM_TICK_NS);
 	}
@@ -1567,16 +1515,20 @@ void audioMusicFadeTo(AudioMusicSlot slot, float target, float seconds)
 	LightLock_Unlock(&s_musicLock);
 }
 
-void audioSetMusicDuckLevel(float gain)
+void audioSetMixLevels(float music, float speech)
 {
+	if (!s_ready) { s_mixMusic = clamp01(music); s_mixSpeech = clamp01(speech); return; }
+	music = clamp01(music);
+	speech = clamp01(speech);
 	LightLock_Lock(&s_musicLock);
-	s_duckLevel = clamp01(gain);
+	if (music != s_mixMusic || speech != s_mixSpeech) {
+		s_mixMusic = music;
+		s_mixSpeech = speech;
+		for (int i = 0; i < AUDIO_MUSIC_SLOTS; i++)
+			if (s_music[i].active && (busIsMusic(s_music[i].bus) || s_music[i].bus == AUDIO_BUS_SPEECH))
+				musicApplyMix(&s_music[i]);
+	}
 	LightLock_Unlock(&s_musicLock);
-}
-
-float audioMusicDuck(void)
-{
-	return s_duck;
 }
 
 float audioMusicPosition(AudioMusicSlot slot)

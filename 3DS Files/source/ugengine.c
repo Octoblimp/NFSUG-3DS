@@ -12,6 +12,7 @@
 #include "audio.h"
 #include "dbglog.h"
 #include "drivecam.h"
+#include "fespeech.h"
 #include "mixmgr.h"
 #include "rideinfo.h"
 #include "trackpath.h"
@@ -19,6 +20,7 @@
 
 // EAXMixMgr::AdjustVolume (mixmgr.c): every sound's volume through its car channel's level.
 static bool s_postRace;
+static void mix_streams(void);
 static int mixv(int vol, int ch) { return mixmgr_car(vol < 0 ? 0 : vol > 0x7fff ? 0x7fff : vol, ch); }
 // The tuner classes' AdjustVolume (EAXTunerCar, EAXSkids, EAXTurbo, EAXRoadNoise; the AI engines,
 // shifting and nitrous through the same virtual) also give 0 in the race coordinator's PostRace (8).
@@ -2128,6 +2130,7 @@ void ugengine_update(float dt) {
 		x_accel(dt);
 		x_mix(nrpm, gear);
 		mixmgr_update(dt);
+		mix_streams();
 		x_dyn(nrpm, gear, dt);
 		if (s_x.chatBank) x_chatter(nrpm, rot, dt);
 		// UpdateEngineVol 0x8013f4bc.
@@ -2303,8 +2306,16 @@ void ugengine_fe(const char* gameDir, const u8* cti, float dt) {
 			fe_end(0, c);  // the garage left: the idle stops
 	s_fd.shown = cti != NULL;
 	fe_update(dt);
+	fespeech_mix();
 	mixmgr_update(dt);
+	mix_streams();
 	aemsUpdate(dt);
+}
+
+// The global channels the streams read (EAXS_MusicStream / EAXS_SpeechStream's AdjustVolume).
+static void mix_streams(void) {
+	audioSetMixLevels(mixmgr_global(0x7fff, MIX_G_MUSIC) / 32767.0f,
+	                  mixmgr_global(0x7fff, MIX_G_SPEECH) / 32767.0f);
 }
 
 void ugengine_mute(bool mute) {
@@ -2315,6 +2326,7 @@ void ugengine_mute(bool mute) {
 	else
 		mixmgr_end_global(MIX_PAUSE);
 	mixmgr_update(0.0f);
+	mix_streams();
 	// The traffic's horns and drive-bys are on the SFX bus, which the pause menu's own sounds use:
 	// pausing ends each (EndCarHonk, as the honk's time running out) and starts none until the
 	// race goes on (user, 2026-11-25: the horns kept sounding over the pause menu).

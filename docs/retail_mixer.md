@@ -92,6 +92,11 @@ The race types set the global FE channel (5) to 0.
   for the global mixer. The port has one mixer.
 - **StartingRace 0x80133fac** sets the race type: drift 1, drag 2, otherwise 3.
 - **LoadAemsFrontEnd** sets type 8.
+- **Speech (type 9).** PlaySpeechStream 0x80131168 sets it (SetGlobalMixType(9, −1), so its own
+  0.75 s fade-in) when the speech setting (EAXSound settings +4) is over 0.2 (DAT_8027ebfc).
+  UpdateGlobalMixes 0x80131110, from EAXSound::Update, ends it when the global type (mixer +0x3aa4) is
+  9 and IsSpeechDone. Type 9 has the music at 9800 and the speech at 32767; type 8 has them at 22500
+  and 0, so the line fades in from silence as the music drops.
 
 ## MixUpdate 0x801427f4
 
@@ -159,7 +164,11 @@ UpdateMasterVolume runs AdjustVolDuckForMusic and AmpForMusic. They depend on EA
   - the nitrous and tunnel mixes;
   - MixUpdate's types 10 and 11;
   - pause (`ugengine_mute`), which sets and ends type 8;
-  - the jump camera's type 7 (`ugengine_jump_zone`, from jumpcam.c's zone).
+  - the jump camera's type 7 (`ugengine_jump_zone`, from jumpcam.c's zone);
+  - global channels 1 and 6 for the streams (`audioSetMixLevels`): the music buses play at channel
+    1's level and the speech stream at channel 6's.
+- **fespeech.c** sets type 9 when a line starts and ends it when the line is done
+  (`fespeech_mix`, each front-end frame).
 - **ambstream.c** sets the bed slots' pan to channel 2 and multiplies the point source by
   channel 3. These replace the old by-ear scales.
 - **fesound.c** plays at channel 5's level.
@@ -169,8 +178,7 @@ UpdateMasterVolume runs AdjustVolDuckForMusic and AmpForMusic. They depend on EA
   post-race flag.
 - **Not ported:**
   - car channel 5;
-  - type 9 (speech);
   - the duck and amp for music;
   - the +0x34c and +0x338 gates of the collision envelope;
   - the AdjustVolume mutes for loading and pause. The callers' own mutes stand in for them.
-- The music keeps audio.c's fixed levels, which are channel 1's for types 3 and 8.
+- The movie voice is not a speech stream and keeps the speech bus alone.
