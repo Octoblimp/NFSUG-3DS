@@ -257,6 +257,28 @@ static void record_wheel_slip(PsychoDriver* pd, float dt) {
 	ai_pid_record(&pd->slip, sum, dt, false, false);
 }
 
+// PORT (#108): the derivative the steering damps on, averaged over the time retail's five samples
+// cover. Retail records a PidError once a 60 Hz tick, so its Average of five spans 1/12 s; the port
+// records once a drawn frame (20..30 a second), where five span 0.17..0.25 s. That lag on the
+// damping rocked the racers side to side on straights (NFSU2-3DS #550 measured it). The newest
+// samples that fit PD_DERIV_SEC are averaged instead, at least one.
+#define PD_DERIV_SEC (5.0f / 60.0f)
+static float deriv_recent(const AiAverage* a, float dt) {
+	if (a->count == 0)
+		return 0.0f;
+	int n = dt > 0.0f ? (int)(PD_DERIV_SEC / dt + 0.5f) : a->count;
+	if (n < 1)
+		n = 1;
+	if (n > a->count)
+		n = a->count;
+	float sum = 0.0f;
+	for (int i = 0, j = a->idx; i < n; i++) {
+		j = j > 0 ? j - 1 : a->n - 1;
+		sum += a->data[j];
+	}
+	return sum / (float)n;
+}
+
 // TractionControlAllowed 0x80064f38.
 static bool traction_control_allowed(const PsychoDriver* pd, const PsychoWorld* w) {
 	if (pd->startLine != 0 || pd->driverType == 3)
@@ -414,7 +436,7 @@ void pd_drive(PsychoDriver* pd, const PsychoWorld* w, float dt) {
 		const float blend = ai_graph_value(kBodyBlend, 2, fabsf(pd->steer0.p - pd->steer1.p));
 		const float ib = 1.0f - blend;
 		float I = blend * ai_pid_integral(&pd->steer0) + ib * ai_pid_integral(&pd->steer1);
-		float D = blend * pd->steer0.deriv.avg + ib * pd->steer1.deriv.avg;
+		float D = blend * deriv_recent(&pd->steer0.deriv, dt) + ib * deriv_recent(&pd->steer1.deriv, dt);
 		const float im = 6.0f * DEG_RAD;  // r13 - 0x5978
 		if (I - -im < 0.0f)
 			I = -im;
