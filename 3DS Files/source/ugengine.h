@@ -73,6 +73,10 @@ void ugengine_collision(int witness, float start, float impulseSum, float scrape
 // is loose, `rolled` its once-only WATER_DRUM roll flag.
 void ugengine_collision_smoke(int witness, float start, float dv, const float point[3], int smoke, int category,
                               bool awake, bool* rolled);
+// TrolleySoundObject::Update for the running trolleys (worldobj_sounding "TrolleySoundObject"):
+// their positions and velocities, and the racers' positions (the bell's cars), each frame.
+void ugengine_trolleys(int n, const float pos[][3], const float vel[][3], int nCars, const float cars[][3],
+                       float dt);
 // AI racer `slot` (0..3)'s engine (EAXAITunerCar::Initialize): loads its class / level's banks when
 // the player's are not the same. Then each frame its RPM, max RPM, throttle 0..1 and position.
 void ugengine_ai_start(const char* gameDir, int slot, const u8* cti, const u8* spec);

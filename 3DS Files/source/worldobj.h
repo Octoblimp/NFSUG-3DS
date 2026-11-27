@@ -32,5 +32,8 @@ void worldobj_draw(const C3D_Mtx* vp, const float eye[3]);
 // Track 1004's plane (XO_PlaneA_1b_01) where it is now; false with no plane. PlaneSoundObject
 // 0x8014cacc / SoundObject::Update 0x8014be5c follow it for the flyover (ambstream_set_plane).
 bool worldobj_plane_pos(float out[3]);
+// The objects whose WorldObjectInfo +0x6c SoundHash is bStringHash(soundName) (e.g.
+// "TrolleySoundObject"): their positions and velocities (m/s) this frame. Returns how many.
+int worldobj_sounding(const char* soundName, float pos[][3], float vel[][3], int max);
 // For the log: objects loaded / drawn last frame.
 void worldobj_stats(int* loaded, int* drawn);

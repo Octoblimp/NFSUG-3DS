@@ -92,6 +92,7 @@ static void fx_stop(void);
 static void world_stop(void);
 static void traffic_stop(void);
 static void amb_stop(void);
+static void trolley_stop(void);
 static void amb_start(const char* gameDir, int track, bool reverse);
 
 bool ugengine_running(void) { return s_e.inst != NULL; }
@@ -746,6 +747,7 @@ static void world_stop(void) {
 	for (int k = 0; k < UG_AI_MAX; k++)
 		fx_release(&s_w.ai[k].inst);
 	traffic_stop();
+	trolley_stop();
 	amb_stop();
 	if (s_w.road) aemsUnload(s_w.road);
 	if (s_w.wind) aemsUnload(s_w.wind);
@@ -1600,6 +1602,120 @@ static void amb_objects_update(void) {
 		}
 		p[4] = 1;
 		aemsSetMemberData(*in, p);
+	}
+}
+
+// ---- TrolleySoundObject (ctor 0x8014bf40, Update 0x8014bffc) ----
+// CreateSoundObject 0x8014b28c makes one for a WorldObject whose SoundHash (WorldObjectInfo +0x6c)
+// is "TrolleySoundObject": the running trolley. ENV_<city>'s 1 is its engine loop (PlaySnd
+// 0x8014c514), 0 its bell (PlayBellSnd 0x8014c5e8), mixed by st3DMCTL_TrolleySndObj 0x802c2460
+// (+0x38 / +0x3c: 20..160 m).
+#define TROLLEY_MAX 4
+#define TROLLEY_SOUND_VOL 0x57e4  // r13-0x6e70 TrolleySoundVolume
+#define TROLLEY_BELL_VOL 0x5014   // r13-0x6e6c TrolleyBellSoundVolume
+#define TROLLEY_MASTER_VOL 0x7fff // r13-0x6e58 gfTrolleyMasterVolume
+#define TROLLEY_BELL_DIST 80.0f   // +0x204 (DAT_802800ec)
+static struct {
+	AemsInst eng[TROLLEY_MAX], bell[TROLLEY_MAX];
+	float fade[TROLLEY_MAX];      // +0x268 the bell's cInterpLine (+0x2ec its value)
+	bool fading[TROLLEY_MAX];     // +0x2f4
+	int bells;
+} s_trl;
+
+static void trolley_stop(void) {
+	for (int i = 0; i < TROLLEY_MAX; i++) {
+		fx_release(&s_trl.eng[i]);
+		fx_release(&s_trl.bell[i]);
+	}
+	memset(&s_trl, 0, sizeof s_trl);
+}
+
+// The 3D mixer's Doppler factor for a moving source (PORT: c = 343 m/s, listener the player's car).
+static float trolley_doppler(const float p[3], const float v[3]) {
+	const float d[3] = { p[0] - s_w.pos[0], p[1] - s_w.pos[1], p[2] - s_w.pos[2] };
+	const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+	if (l < 1e-3f)
+		return 1.0f;
+	const float vl = (s_w.vel[0] * d[0] + s_w.vel[1] * d[1] + s_w.vel[2] * d[2]) / l;
+	const float vs = (v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / l;
+	const float f = (343.0f + vl) / (343.0f + vs);
+	return f < 0.5f ? 0.5f : f > 2.0f ? 2.0f : f;
+}
+
+void ugengine_trolleys(int n, const float pos[][3], const float vel[][3], int nCars, const float cars[][3],
+                       float dt) {
+	if (!s_w.on || !s_am.city)
+		return;
+	if (n > TROLLEY_MAX)
+		n = TROLLEY_MAX;
+	for (int i = n; i < TROLLEY_MAX; i++) {
+		fx_release(&s_trl.eng[i]);
+		fx_release(&s_trl.bell[i]);
+	}
+	for (int i = 0; i < n; i++) {
+		const float* p = pos[i];
+		// SoundObject::Update 0x8014be5c: the 3D mix (+0x58 volume, +0x54 azimuth, +0xc0 Doppler);
+		// silent, the sounds end (EndSnd).
+		const int mv = (int)(amb_mix(p, 20.0f, 160.0f) * 32767.0f);
+		if (mv < 1) {
+			fx_release(&s_trl.eng[i]);
+			fx_release(&s_trl.bell[i]);
+			s_trl.fading[i] = false;
+			continue;
+		}
+		const int az = clampi(world_azim(p), 0, 0xffff);
+		const int pitch = clampi((int)(trolley_doppler(p, vel[i]) * 4097.0f), 0, 0x1fa0);
+		if (!s_trl.eng[i]) {
+			int32_t q[5] = { 1, 0, 0xfff, 0, 1 };
+			s_trl.eng[i] = aemsCreate(aemsClass("ENV_STATIC_LVL"), q);
+		}
+		if (s_trl.eng[i]) {
+			// PORT: EAXMixMgr::AdjustVolume (SND_CHANNEL_TYPE_CAR 9) is not applied.
+			const int v = (mv * TROLLEY_SOUND_VOL >> 15) * TROLLEY_MASTER_VOL >> 15;
+			int32_t q[5] = { 1, clampi(v, 0, 0x7fff), pitch, az, 1 };
+			aemsSetMemberData(s_trl.eng[i], q);
+		}
+		// The bell: a racer within 80 m and inside 45 degrees of where the trolley heads (the
+		// heading in x / y; bSin(45 deg + pi / 2) the cone's cosine).
+		float h[2] = { vel[i][0], vel[i][1] };
+		const float hl = sqrtf(h[0] * h[0] + h[1] * h[1]);
+		bool ahead = false;
+		if (hl > 1e-4f) {
+			h[0] /= hl;
+			h[1] /= hl;
+			for (int c = 0; c < nCars; c++) {
+				const float d[2] = { cars[c][0] - p[0], cars[c][1] - p[1] };
+				const float dl = sqrtf(d[0] * d[0] + d[1] * d[1]);
+				if (dl > TROLLEY_BELL_DIST || dl < 1e-4f)
+					continue;
+				const float dd = (d[0] * h[0] + d[1] * h[1]) / dl;
+				if (dd > 0.0f && dd > 0.70710678f) {
+					ahead = true;
+					if (!s_trl.bell[i]) {  // PlayBellSnd
+						int32_t q[5] = { 0, 0, 0xfff, 0, 1 };
+						s_trl.bell[i] = aemsCreate(aemsClass("ENV_STATIC_LVL"), q);
+						s_trl.fade[i] = 1.0f;
+						s_trl.fading[i] = false;
+						s_trl.bells++;
+						elog("trolley %d: the bell (a car %.0f m ahead)", i, (double)dl);
+					}
+				}
+			}
+		}
+		if (!ahead && s_trl.bell[i] && !s_trl.fading[i])
+			s_trl.fading[i] = true;  // cInterpLine 1 -> 0 over 200 (PORT: ms)
+		if (s_trl.fading[i]) {
+			s_trl.fade[i] -= dt / 0.2f;
+			if (s_trl.fade[i] <= 0.0f) {  // EndBellSnd
+				s_trl.fading[i] = false;
+				fx_release(&s_trl.bell[i]);
+			}
+		}
+		if (s_trl.bell[i]) {
+			const int v = (int)((float)(mv * TROLLEY_BELL_VOL >> 15) * s_trl.fade[i]);
+			int32_t q[5] = { 0, clampi(v, 0, 0x7fff), pitch, az, 1 };
+			aemsSetMemberData(s_trl.bell[i], q);
+		}
 	}
 }
 

@@ -2870,6 +2870,19 @@ void racescene_update(float dt, u32 held) {
 				carsim_position(&s_oppSim[i], op);
 				ugengine_ai_set(i - 1, carsim_rpm(&s_oppSim[i]), s_oppSim[i].info.max, s_oppSim[i].drvThr, op);
 			}
+		// TrolleySoundObject (#106): the running trolley's engine and bell.
+		{
+			float tp[4][3], tv[4][3], rc[RACE_MAX_CARS][3];
+			const int nt = worldobj_sounding("TrolleySoundObject", tp, tv, 4);
+			if (nt > 0) {
+				int nc = 0;
+				carsim_position(&s_sim, rc[nc++]);
+				for (int i = 1; i < s_numCars && nc < RACE_MAX_CARS; i++)
+					if (s_oppOn[i])
+						carsim_position(&s_oppSim[i], rc[nc++]);
+				ugengine_trolleys(nt, (const float(*)[3])tp, (const float(*)[3])tv, nc, (const float(*)[3])rc, dt);
+			}
+		}
 		// EAXS_AmbStereoStream / EAXS_AmbMonoStream: the zone's ambience (#97); PlaneSoundObject's
 		// flyover (#106).
 		{

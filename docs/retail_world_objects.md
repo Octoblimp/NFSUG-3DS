@@ -89,7 +89,20 @@ are TRACKB chunk 0x36003 (0x20 each: +4 type, +8 data, +0xC direction bits, +0x1
   -> EAXSound +0x8c = 1 (ProcessSpecialStreams' ID 4, the flyover).
 - `TrainSoundObject::Update` 0x8014d04c, track 1201 (0x4b1): inside the minimum distance ->
   EAXSound +0x80 = 1 and SetTrainObjectPositions (the engine and the last car).
-- `TrolleySoundObject` 0x8014bf40 / Update 0x8014bffc / PlayBellSnd 0x8014c5e8.
+- `TrolleySoundObject` 0x8014bf40 / Update 0x8014bffc / PlayBellSnd 0x8014c5e8. The WorldObject
+  ctor (0x8017f4b4) calls CreateSoundObject 0x8014b28c with the info's SoundHash (+0x6c), and
+  "TrolleySoundObject" gets one. In L1RA that is the running Trolley.
+  - The sounds are ENV_<city>'s (Csis ENV_STATIC) 1, the engine loop, and 0, the bell. Their
+    member data is {id, vol, pitch, azimuth, 1}.
+  - st3DMCTL_TrolleySndObj 0x802c2460 mixes them over 20..160 m (+0x38 / +0x3c); +0x58 / +0x5c
+    are 100 / 200.
+  - The pitch is the Doppler factor × 4097, capped at 0x1fa0.
+  - The volumes are +0x58 × TrolleySoundVolume 0x57e4 × gfTrolleyMasterVolume 0x7fff for the
+    engine, and × TrolleyBellSoundVolume 0x5014 × the bell's cInterpLine for the bell. Both go
+    through AdjustVolume with SND_CHANNEL_TYPE_CAR.
+  - The bell rings when a racer of pCurrentRace is within 80 m (+0x204) and inside 45 degrees
+    of the trolley's heading in x / y: the dot product is over bSin(45 deg + pi/2). Once no racer
+    is ahead, the bell fades out (cInterpLine 1 -> 0, 200) and EndBellSnd stops it.
 
 ## 6. The port
 
@@ -99,5 +112,10 @@ the race's TRACKB and runs sections 2..4. PORT: the train starts at its own spee
 enters the trigger (no arrival timing); triggers fire once as the car enters; no collision; drawn
 to 600 m. The plane's flyover (section 5) is ambstream.c's ID 4: `IsInsideMinDistance 0x80145b8c`
 compares the listener's distance to the plane (SoundObject::Update 0x8014be5c follows the
-WorldObject) with st3DMCTL_PlaneSndObj_0 0x802c2610 +0x58, 150 m. The trolley and train sound
-objects are not hooked yet.
+WorldObject) with st3DMCTL_PlaneSndObj_0 0x802c2610 +0x58, 150 m. The trolley's sound object is
+ugengine_trolleys (worldobj_sounding gives its position and velocity), with these differences:
+- the velocity is taken by difference;
+- AdjustVolume is not applied;
+- the bell's fade is read as 200 ms.
+
+The train's sound object is the stream manager's (#98).

@@ -57,6 +57,9 @@ typedef struct {
 	float place[4][3]; // WorldObjectInfo +0x10: rows x, y, z, position
 	float frame, end, speed;
 	u32 flags;
+	u32 sound;         // +0x6c SoundHash (CreateSoundObject 0x8014b28c's type name)
+	float pos[3], vel[3];  // GetPosition / GetVelocity (PORT: by difference), sounding ones only
+	bool posSet;
 } WoObj;
 
 typedef struct {
@@ -194,6 +197,7 @@ static void walk(const u8* d, u32 lo, u32 hi, int depth) {
 				memset(o, 0, sizeof *o);
 				o->type = rd32(q);
 				o->name = rd32(q + 4);
+				o->sound = rd32(q + 0x6c);
 				o->model = mi;
 				for (int k = 0; k < 4; k++)
 					for (int c = 0; c < 3; c++)
@@ -282,6 +286,8 @@ static void play_type(u32 type, u32 name) {
 			s_w.obj[i].flags &= ~AC_FROZEN;
 }
 
+static void object_rows(const WoObj* o, float w[4][3]);
+
 void worldobj_update(float dt, const float player[3]) {
 	if (!s_w.nObj)
 		return;
@@ -324,6 +330,34 @@ void worldobj_update(float dt, const float player[3]) {
 				o->frame = o->frame + step < 0.0f ? 0.0f : o->frame + step;
 		}
 	}
+	// The sounding objects' position and velocity (their SoundObject's 3D mix and the trolley's
+	// bell read WorldObject::GetPosition / GetVelocity).
+	for (int i = 0; i < s_w.nObj; i++) {
+		WoObj* o = &s_w.obj[i];
+		if (!o->sound)
+			continue;
+		float w[4][3];
+		object_rows(o, w);
+		for (int c = 0; c < 3; c++) {
+			const float v = o->posSet && dt > 0.0f ? (w[3][c] - o->pos[c]) / dt : 0.0f;
+			// a looping anim's wrap is a jump, not a speed
+			o->vel[c] = __builtin_fabsf(v) < 60.0f ? v : o->vel[c];
+			o->pos[c] = w[3][c];
+		}
+		o->posSet = true;
+	}
+}
+
+int worldobj_sounding(const char* soundName, float pos[][3], float vel[][3], int max) {
+	const u32 h = bstring_hash(soundName);
+	int n = 0;
+	for (int i = 0; i < s_w.nObj && n < max; i++)
+		if (s_w.obj[i].sound == h && s_w.obj[i].posSet) {
+			memcpy(pos[n], s_w.obj[i].pos, 12);
+			memcpy(vel[n], s_w.obj[i].vel, 12);
+			n++;
+		}
+	return n;
 }
 
 static void sample(const WoAnim* a, float f, float out[4]) {
