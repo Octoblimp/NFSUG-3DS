@@ -1842,7 +1842,26 @@ bool racescene_loading(void) {
 }
 
 bool racescene_finish_loading(void) {
-	return s_ready && s_endOn && s_rcState == RC_LOADING && s_rcNext == RC_POST_RACE;
+	return s_ready && s_rcState == RC_LOADING && s_rcNext == RC_POST_RACE;
+}
+
+// PORT (the user, 2026-11-26: a finished race goes to the loading screen and frees what only the
+// race used, then the ending NIS and the post-race screens).
+// Under the finish's loading screen: the traffic cars' models (MakeAllTrafficCarsDisappear hid
+// them; their sim and collision stay until racescene_free) and the live effects. The track, the
+// racers' cars, the sky and the world objects stay: the ending NIS and the results draw them.
+void racescene_finish_release(void) {
+	if (!s_ready)
+		return;
+	int n = 0;
+	for (int i = 0; i < TRAFFIC_MAX; i++)
+		if (s_tCar[i]) {
+			carrender_free(s_tCar[i]);
+			s_tCar[i] = NULL;
+			n++;
+		}
+	particles_kill_all();
+	rlog("finish: %d traffic model(s) and the live effects freed", n);
 }
 
 void racescene_free(void) {

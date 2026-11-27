@@ -19110,7 +19110,17 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		// #104: the finish's loading state pushes it again while the ending NIS's area streams in
 		// (RCStateLoadingCallback's message 1 into the post-race state). The results' song comes
 		// with the post-race screens (below), not from ld_close.
+		// PORT (the user, 2026-11-26): the finish always goes through the loading screen, which frees
+		// what only the race used: the HUD (its screen, track map and their textures), the traffic
+		// models and the live effects. The post-race screens upload what they draw.
 		if (!s_ld.up && !post && racescene_finish_loading()) {
+			s_linLast = 0;
+			hud_close();
+			texcache_free(&g_tex);
+			fontatlas_free_all();
+			lin_step("race finish: the HUD and its textures freed");
+			racescene_finish_release();
+			lin_step("race finish: traffic models and live effects freed");
 			ld_open(GFS_RACING);
 			ulog("RaceCoordinator: loading screen for the ending NIS");
 		}

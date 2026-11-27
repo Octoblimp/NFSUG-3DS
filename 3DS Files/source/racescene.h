@@ -44,6 +44,8 @@ bool racescene_loading(void);
 // #104: the finish's loading state before the post-race screens while the ending NIS's area
 // streams in (RCStateLoadingCallback's Loading.fng).
 bool racescene_finish_loading(void);
+// Under the finish's loading screen: frees the traffic cars' models and the live effects.
+void racescene_finish_release(void);
 // PORT (#105): the last frame's update, paging, world draw, cars draw and race sounds ms.
 void racescene_frame_ms(float out[5]);
 // PORT, a test hook (nfsug_config.txt DebugFinishRace): `secs` > 0 after GO the race ends as
