@@ -13,7 +13,10 @@
  *   - Retail's smokeables have witnesses with the track's polygons; here each is held up by the
  *     topology's plane under its CG (its hull's points below it get a bounce and friction impulse)
  *     and does not meet walls or other smokeables.
- *   - No Break (no child art in this data), no emitters, no ApplyWindResistance (two models).
+ *   - No Break (no child art in this data), no ApplyWindResistance (two models).
+ *   - The emitters (info +0x84 the anchor group, +0x88 the break group): the break group's start
+ *     at the first Awaken and follow the body while it is awake (ServiceEmitters); the anchor
+ *     group's start where it stood when its anchor breaks (ActivateAnchorEmitters).
  *   - DeleteFarAwaySmokeableCollisionBodies: a loose smokeable asleep 300 m from the player goes,
  *     and its instance stays hidden for the race (as retail's, unless info +0xc0 respawns it).
  */
@@ -29,6 +32,7 @@
 #include "collision.h"
 #include "dbglog.h"
 #include "model3d.h"
+#include "particles.h"
 #include "trackworld.h"
 
 #define INFO_TAG 0x00034026u
@@ -77,6 +81,7 @@ typedef struct {
 	int terrain;              // MatchTerrainType(+0xd4)
 	int category;             // MatchSmokeableCategory(+0xdc), +0xd8
 	float friction;           // +0xe0
+	u32 anchorFx, breakFx;    // +0x84 / +0x88: emitter groups (SpawnSmokeables' afxGetEmitters)
 	const CollPolytope* hull; // FindGJKPolytope(+0x80, +0xb0), NULL: the box
 	float hullMinZ;           // its bounding box's (BuildBoundingVolumes, +0xe4..)
 	CollPolytope box;
@@ -109,6 +114,12 @@ typedef struct {
 	float lift;               // +0x15c
 	float created;
 	float groundSince;        // -1 off the ground
+	// The Smokeable's emitter lists (+0x484 anchor, +0x48c break) and their flags (+0x494: 1
+	// started, 2 its velocity set; +0x495 the break group started).
+	int anchorId[6], breakId[6];
+	int nAnchor, nBreak;
+	int anchorState;
+	bool breakOn, anchored;
 } SmSlot;
 
 static struct {
@@ -311,6 +322,8 @@ static void walk(const u8* d, u32 lo, u32 hi, int depth) {
 				in->terrain = match_terrain(rd32(q + 0xd4));
 				in->category = match_category(rd32(q + 0xdc));
 				in->friction = rdf(q + 0xe0);
+				in->anchorFx = rd32(q + 0x84);
+				in->breakFx = rd32(q + 0x88);
 				s_s.nInfo++;
 			}
 		} else if (id == SPAWNER_TAG) {
@@ -411,17 +424,37 @@ bool smokeable_load(const char* gameDir, const char* stream, const u8* trackb, u
 		for (int c = 0; c < 17 && o < (int)sizeof b - 8; c++)
 			o += snprintf(b + o, sizeof b - o, " %d", cats[c]);
 		slog("infos by SmokeableCategory (NONE .. TRASHCAN):%s", b);
+		int fx = 0;
+		for (int i = 0; i < s_s.nInfo; i++)
+			if (s_s.info[i].anchorFx || s_s.info[i].breakFx)
+				fx++, slog("info %s: emitter groups %08lX (anchor), %08lX (break)", s_s.info[i].name,
+				            (unsigned long)s_s.info[i].anchorFx, (unsigned long)s_s.info[i].breakFx);
+		slog("%d info(s) with emitters", fx);
 	}
 	return true;
 }
 
+static void slot_fx_stop(SmSlot* sl) {  // ~Smokeable: RemoveAutoEmitter for each started
+	for (int i = 0; i < sl->nAnchor; i++)
+		particles_detach(sl->anchorId[i]);
+	for (int i = 0; i < sl->nBreak; i++)
+		particles_detach(sl->breakId[i]);
+	sl->nAnchor = sl->nBreak = 0;
+	sl->anchorState = 0;
+	sl->breakOn = false;
+}
+
 static void slot_release(int k) {
+	slot_fx_stop(&s_s.slot[k]);
 	if (s_s.world)
 		coll_world_smoke_free(s_s.world, k);
 	s_s.slot[k].spawner = -1;
 }
 
 void smokeable_free(void) {
+	for (int k = 0; k < CW_MAX_SMOKE; k++)
+		if (s_s.slot[k].spawner >= 0)
+			slot_fx_stop(&s_s.slot[k]);
 	if (s_s.world)
 		for (int k = 0; k < CW_MAX_SMOKE; k++)
 			if (s_s.world->smoke[k].used)
@@ -507,6 +540,10 @@ static bool convert(CollWorld* w, int si) {
 	sl->lift = lift;
 	sl->created = w->clock;
 	sl->groundSince = -1.0f;
+	sl->nAnchor = sl->nBreak = 0;
+	sl->anchorState = 0;
+	sl->breakOn = false;
+	sl->anchored = in->threshold != 0.0f;
 	sp->state = SP_LIVE;
 	sp->slot = k;
 	s_s.converted++;
@@ -547,6 +584,7 @@ void smokeable_pre_step(CollWorld* w, const CwCarStep st[CW_MAX_CARS], float dt)
 	for (int k = 0; k < CW_MAX_SMOKE; k++)
 		if (s_s.slot[k].spawner >= 0 && !w->smoke[k].used) {
 			s_s.sp[s_s.slot[k].spawner].state = SP_VIRGIN;
+			slot_fx_stop(&s_s.slot[k]);
 			s_s.slot[k].spawner = -1;
 		}
 	for (int c = 0; c < CW_MAX_CARS; c++) {
@@ -711,6 +749,52 @@ static void move(CollWorld* w, int k, float dt) {
 	}
 }
 
+// The model's matrix (rows, position in row 3): Move's, the CG less offset R, z less the lift.
+static void model_matrix(const CwSmoke* s, const SmSlot* sl, float m[4][4]) {
+	float off[3];
+	row_mul(off, s->offset, s->R);
+	memset(m, 0, 16 * sizeof(float));
+	for (int r = 0; r < 3; r++)
+		memcpy(m[r], s->R[r], 3 * sizeof(float));
+	for (int c = 0; c < 3; c++)
+		m[3][c] = s->pos[c] - off[c];
+	m[3][2] -= sl->lift;
+	m[3][3] = 1.0f;
+}
+
+// Awaken's break group, ActivateAnchorEmitters' anchor group, and ServiceEmitters 0x801aa264.
+static void service_emitters(const CwSmoke* s, SmSlot* sl, const SmSpawner* sp, const SmInfo* in) {
+	float m[4][4];
+	if (!sl->breakOn && s->awokeAt >= 0.0f) {
+		// Awaken 0x801aaad4: the break group, once (+0x495).
+		sl->breakOn = true;
+		model_matrix(s, sl, m);
+		sl->nBreak = particles_attach(in->breakFx, m, sl->breakId, 6);
+	}
+	if (sl->anchored && sl->anchorState == 0 && s->threshold == 0.0f) {
+		// ConsiderImpulse past the anchor: ActivateAnchorEmitters 0x801aa598 at the placement
+		// (SetInitialPosition gave both lists the spawner's matrix).
+		float pm[4][4] = { { 0 } };
+		for (int r = 0; r < 4; r++)
+			memcpy(pm[r], sp->M[r], 3 * sizeof(float));
+		pm[3][3] = 1.0f;
+		sl->nAnchor = particles_attach(in->anchorFx, pm, sl->anchorId, 6);
+		sl->anchorState = 1;
+		if (sl->nAnchor || sl->nBreak)
+			slog("%s: %d anchor, %d break emitter(s) going", in->name, sl->nAnchor, sl->nBreak);
+	}
+	if (!s->awake)
+		return;
+	model_matrix(s, sl, m);
+	for (int i = 0; i < sl->nBreak; i++)
+		particles_attach_set(sl->breakId[i], m, s->v);
+	if (sl->anchorState == 1) {
+		for (int i = 0; i < sl->nAnchor; i++)
+			particles_attach_set(sl->anchorId[i], NULL, s->v);
+		sl->anchorState = 2;
+	}
+}
+
 void smokeable_update(CollWorld* w, float dt, const float player[3]) {
 	if (!s_s.nSp)
 		return;
@@ -723,6 +807,7 @@ void smokeable_update(CollWorld* w, float dt, const float player[3]) {
 		const SmSpawner* sp = &s_s.sp[sl->spawner];
 		const SmInfo* in = &s_s.info[sp->info];
 		move(w, k, dt);
+		service_emitters(s, sl, sp, in);
 		// CheckTimers 0x801aa3f4.
 		if (s->awokeAt < 0.0f) {
 			if (s->witnesses <= 0 && w->clock - sl->created > SM_VIRGIN_AFTER) {

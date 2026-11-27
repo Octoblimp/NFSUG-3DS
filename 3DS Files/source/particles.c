@@ -22,6 +22,7 @@
 #define MAX_BINDINGS 160
 #define MAX_LIB      128
 #define MAX_AUTO     128
+#define MAX_ATTACH   64   // the smokeables' emitters (32 smokeables, up to 4 + 2 each in this data)
 
 // AcidEmitterData (0x220), as the file has it (little-endian on the PC data, as the 3DS reads it).
 typedef struct {
@@ -103,6 +104,8 @@ static Emitter s_auto[MAX_AUTO];
 static int s_nAuto;
 static Emitter s_copy[MAX_COPIES];
 static int s_nCopy;
+static Emitter s_att[MAX_ATTACH];          // particles_attach's: auto emitters with an owner
+static bool s_attUsed[MAX_ATTACH];
 static Binding s_bind[MAX_BINDINGS];
 static int s_nBind;
 static Group s_group[MAX_GROUPS];
@@ -308,6 +311,8 @@ static void free_parts_init(void) {
 
 void particles_kill_all(void) {
 	free_parts_init();
+	for (int i = 0; i < MAX_ATTACH; i++)
+		s_att[i].lastGroup = -1;
 	for (int i = 0; i < s_nAuto; i++)
 		s_auto[i].lastGroup = -1;
 	for (int i = 0; i < s_nCopy; i++)
@@ -357,6 +362,7 @@ void particles_free(void) {
 	s_pack = NULL;
 	s_loaded = false;
 	s_nAuto = s_nTrackData = s_nCopy = s_nBind = 0;
+	memset(s_attUsed, 0, sizeof s_attUsed);
 	free_parts_init();
 }
 
@@ -633,25 +639,88 @@ void particles_set_eye(const float eye[3]) {
 
 // ---- DoTimeStep ---------------------------------------------------------------------------------
 
+// DoTimeStep's auto-emitter step: ON emits; RemainingCycleTime counts down and flips ON / OFF, the
+// new state's varied cycle plus the leftover. A new state with no cycle (its base 0) gets 0, so it
+// stays (a one-shot burst: on for OnCycle, then off for good).
+static void auto_step(Emitter* e, float dt) {
+	if (e->state == ST_ON)
+		trigger(e, dt, -1);
+	if (e->cycle == 0.0f || e->state >= ST_DISABLED)
+		return;
+	const float left = e->cycle - dt;
+	if (left > 0.0f) {
+		e->cycle = left;
+		return;
+	}
+	e->state = e->state == ST_ON ? ST_OFF : ST_ON;
+	const float base = e->state == ST_ON ? e->d->onCycle : e->d->offCycle;
+	const float var = e->state == ST_ON ? e->d->onVar : e->d->offVar;
+	e->cycle = base != 0.0f ? vary(&e->seed, base, var) + left : 0.0f;
+	e->countdown = 0.0f;
+}
+
+// ---- attached emitters (a smokeable's) ----------------------------------------------------------
+
+int particles_attach(u32 group, const float world[4][4], int* ids, int max) {
+	if (!s_loaded || !group)
+		return 0;
+	int n = 0;
+	for (int i = 0; i < s_nLib && n < max; i++) {
+		if (s_libEm[i].d->groupHash != group)
+			continue;
+		int k = 0;
+		while (k < MAX_ATTACH && s_attUsed[k])
+			k++;
+		if (k >= MAX_ATTACH)
+			break;
+		// afxCopyEmitter (seed, countdown zeroed) with State 1; AddAutoEmitter: the seed from
+		// AcidRandomSeed, RemainingCycleTime the varied OnCycle.
+		Emitter* e = &s_att[k];
+		*e = s_libEm[i];
+		e->state = ST_ON;
+		e->lastGroup = -1;
+		e->lastCar = -1;
+		e->countdown = 0.0f;
+		s_seed = xs(s_seed);
+		e->seed = s_seed ? s_seed : 1;
+		e->cycle = vary(&e->seed, e->d->onCycle, e->d->onVar);
+		memcpy(e->world, world, sizeof e->world);
+		memset(e->inheritVel, 0, sizeof e->inheritVel);
+		s_attUsed[k] = true;
+		ids[n++] = k;
+	}
+	return n;
+}
+
+void particles_attach_set(int id, const float world[4][4], const float vel[3]) {
+	if (id < 0 || id >= MAX_ATTACH || !s_attUsed[id])
+		return;
+	if (world)
+		memcpy(s_att[id].world, world, sizeof s_att[id].world);
+	if (vel)
+		memcpy(s_att[id].inheritVel, vel, sizeof s_att[id].inheritVel);
+}
+
+void particles_detach(int id) {
+	if (id < 0 || id >= MAX_ATTACH || !s_attUsed[id])
+		return;
+	s_attUsed[id] = false;
+	// RemoveAutoEmitter: its particles live on; their group no longer matches a new emitter here.
+	for (int i = 0; i < MAX_GROUPS; i++)
+		if (s_group[i].used && s_group[i].e == &s_att[id])
+			s_group[i].e = NULL;
+	s_att[id].lastGroup = -1;
+}
+
 void particles_update(float dt) {
 	if (!s_loaded || dt <= 0.0f)
 		return;
 	const s32 ticks = (s32)(dt * 1024.0f);
-	for (int i = 0; i < s_nAuto; i++) {
-		Emitter* e = &s_auto[i];
-		if (e->state == ST_ON)
-			trigger(e, dt, -1);
-		if (e->cycle != 0.0f) {
-			e->cycle -= dt;
-			if (e->cycle <= 0.0f) {
-				e->state = e->state == ST_ON ? ST_OFF : ST_ON;
-				const float left = e->cycle;
-				e->cycle = (e->state == ST_ON ? vary(&e->seed, e->d->onCycle, e->d->onVar)
-				                              : vary(&e->seed, e->d->offCycle, e->d->offVar)) + left;
-				e->countdown = 0.0f;
-			}
-		}
-	}
+	for (int i = 0; i < s_nAuto; i++)
+		auto_step(&s_auto[i], dt);
+	for (int i = 0; i < MAX_ATTACH; i++)
+		if (s_attUsed[i])
+			auto_step(&s_att[i], dt);
 	for (int gi = 0; gi < MAX_GROUPS; gi++) {
 		Group* g = &s_group[gi];
 		if (!g->used)

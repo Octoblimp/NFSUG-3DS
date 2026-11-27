@@ -67,6 +67,15 @@ void particles_car_effect(int car, int effect, float intensity, int param, const
 // TerrainEffectEmitters::TriggerEffect: identity frame at `pos`, inheriting `vel` (NULL: none).
 void particles_terrain_effect(int effect, int terrain, float intensity, const float pos[3], const float* vel);
 
+// A smokeable's emitters (the Smokeable ctor's afxGetEmitters copies, AddAutoEmitter when they
+// start): `group`'s library emitters as ON auto emitters at `world` (rows; position in row 3),
+// stepped by particles_update until detached. Up to `max` ids into `ids`; returns how many.
+int particles_attach(u32 group, const float world[4][4], int* ids, int max);
+// ServiceEmitters: a new LocalWorld and / or InheritVelocity (NULL: kept).
+void particles_attach_set(int id, const float world[4][4], const float vel[3]);
+// RemoveAutoEmitter: the emitter stops (its particles live out their lives).
+void particles_detach(int id);
+
 // The interest point (the camera's position) for the emitters' far clip.
 void particles_set_eye(const float eye[3]);
 // DoTimeStep.

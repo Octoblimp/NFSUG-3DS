@@ -98,9 +98,34 @@ scenery group per section number. Its +8 model is among the instance's info's Na
   - The ground is the topology plane under the CG, with contact impulses per hull point; there are
     no track-polygon witnesses.
   - Conversion uses the car's position, its travel this frame and a 3 m reach.
-  - Not ported: Break, emitters, wind resistance.
+  - Not ported: Break, wind resistance.
   - DeleteFarAway: a loose smokeable asleep 300 m from the player is dropped, and its instance
     stays hidden.
+
+## Emitters
+
+Six infos carry emitter groups (+0x84 anchor, +0x88 break). SpawnSmokeables 0x801a82e4 looks
+them up with afxGetEmitters.
+
+| Info | Anchor group | Break group |
+|---|---|---|
+| CS_BBoardA_Lg, CS_BBoardA_Sm | BILLBOARD (bits and a puff) | none |
+| CS_GasPump | GASPUMPA (explosion, flame, smoke, sparks) | GASPUMPD |
+| ZCS_BarrelFireA | none | GASPUMPD |
+| ZCS_Barrel_FireA | GASPUMPD | GASPUMPD |
+| ZCS_WaterBarrel | BARREL_WATERA | BARREL_WATERB |
+
+- **The ctor 0x801a8e6c** copies each non-zero group (afxCopyEmitter, State 1) to +0x484
+  (anchor) and +0x48c (break). SetInitialPosition sets both lists' LocalWorld to the placement.
+- **Awaken 0x801aaad4** adds the break list as auto emitters once (+0x495).
+- **ConsiderImpulse**, past the anchor's threshold, runs Awaken and then ActivateAnchorEmitters
+  0x801aa598: the anchor list is added at the placement, and +0x494 = 1.
+- **ServiceEmitters 0x801aa264** (from Move, while awake): the break emitters get the model's
+  matrix as LocalWorld and its velocity to inherit; the anchor emitters get the velocity once
+  (+0x494 1 -> 2).
+- **The dtor** removes every list it started.
+- **The port** (smokeable.c `service_emitters`, particles.c `particles_attach`): the same, with up
+  to 6 emitters a list; slot release, the free and a lost slot detach them.
 
 ## Sounds (EAXCollision)
 

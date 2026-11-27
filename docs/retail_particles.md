@@ -173,7 +173,9 @@ Callers: `World::DoTimestep` 0x8001f600 (WorldEffects, game dt);
 1. ticks = dt*1024.
 2. Auto emitters, in list order until the first State >= 2: State 1 ->
    `TriggerEmitter(dt, sys, e, 0)`. RemainingCycleTime counts down; on expiry flip
-   ON<->OFF, new time = new state's varied cycle + leftover, countdown 0.
+   ON<->OFF, new time = new state's varied cycle + leftover, countdown 0. When the new
+   state's base cycle is 0 the time is 0 and the emitter never flips again (the port added the
+   leftover regardless until #107).
 3. If `TheGameFlowManager+0x1c` (0x803067ec) == 3 (guess: frontend, the editor
    case) the bases are rebuilt: `ColourBasis = hermite_basis(Keys/3, ColourMatrix)`;
    ExtraBasis from rows (Size[i], RelativeAngle[i]*182.04). Otherwise the baked
