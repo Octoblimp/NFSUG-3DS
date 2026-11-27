@@ -30,7 +30,7 @@ fading to it. An *envelope* swells or ducks one channel for a moment. Addresses 
   | 2 | nitrous |
   | 3 | turbo |
   | 4 | skids |
-  | 5 | unknown |
+  | 5 | none: no AdjustVolume call in the sound code (0x80130000..0x8015ffff, direct or virtual) passes 5 |
   | 6 | wind |
   | 7 | collisions, bottom-out |
   | 8 | road noise |
@@ -186,7 +186,6 @@ UpdateMasterVolume 0x8014f67c runs from ReInitMasterVolumes, on every volume cha
 - **racescene.c** sets the race type at the start, type 8 at the free, the race time, and the
   post-race flag.
 - **Not ported:**
-  - car channel 5;
   - the +0x34c and +0x338 gates of the collision envelope;
   - the AdjustVolume mutes for loading and pause. The callers' own mutes stand in for them.
 - The movie voice is not a speech stream and keeps the speech bus alone.
