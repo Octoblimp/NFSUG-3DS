@@ -959,7 +959,7 @@ static void road_update(void) {
 			}
 			if (id >= 0 && s_w.road) {
 				const int tv = (int)slope(mph, 12, 60, 20000, 32767) * road_trans_vol(id) >> 15;
-				int32_t p[6] = { id, tunerv(tv, MIX_CAR_ROAD), clampi((int)slope(mph, 12, 60, 3600, 4400), 0, 0x1fff), az, 1, 0 };
+				int32_t p[6] = { id, mixmgr_duck(tunerv(tv, MIX_CAR_ROAD)), clampi((int)slope(mph, 12, 60, 3600, 4400), 0, 0x1fff), az, 1, 0 };
 				fx_release(&s_w.roadTrans[s]);
 				s_w.roadTrans[s] = aemsCreate(aemsClass("FX_ROADNOISE"), p);
 			}
@@ -982,7 +982,7 @@ static void road_update(void) {
 			continue;
 		const int lv = ground[s] ? (int)vol * k_roadVol[loop[s]] >> 15 : 0;
 		const int rumble = terrain[s] == 8 || terrain[s] == 9;
-		int32_t p[6] = { loop[s], tunerv(lv, MIX_CAR_ROAD), clampi((int)pitch, 0, 0x1fff), az, 0, rumble };
+		int32_t p[6] = { loop[s], mixmgr_duck(tunerv(lv, MIX_CAR_ROAD)), clampi((int)pitch, 0, 0x1fff), az, 0, rumble };
 		if (!s_w.roadLoop[s])
 			s_w.roadLoop[s] = aemsCreate(aemsClass("FX_ROADNOISE"), p);
 		else
@@ -1064,7 +1064,7 @@ void ugengine_collision_smoke(int witness, float start, float dv, const float po
 	// sample), GetImpactVolume (GetImpactSmokableVolumes: 0x7fff for all, x nImpactVolumes[7]).
 	const int sample = smoke_sample(category);
 	const int vol = (int)(k_impVol[7] * g);
-	int32_t p[5] = { mixv(vol, MIX_CAR_IMPACT), 0x1000, az, clampi(sample, 0, 0x32), clampi(inten, 0, 0x7f) };
+	int32_t p[5] = { mixmgr_amp(mixv(vol, MIX_CAR_IMPACT)), 0x1000, az, clampi(sample, 0, 0x32), clampi(inten, 0, 0x7f) };
 	c->sample = sample;
 	if (vol > 0)
 		c->impact = aemsCreate(aemsClass("IMPACT_SMOKABLE"), p);
@@ -1114,7 +1114,7 @@ void ugengine_collision(int witness, float start, float impulseSum, float scrape
 		// x 127. PORT: the Slopes are runtime values, not read: 1.5 .. 20 here.
 		const int inten = (int)(slope(impulseSum, 1.5f, 20.0f, 0.0f, 1.0f) * 127.0f);
 		const int vol = (int)(k_impVol[type] * g);
-		int32_t p[5] = { mixv(vol, MIX_CAR_IMPACT), 0x1000, az, clampi(sample, 0, 0x32), clampi(inten, 0, 0x7f) };
+		int32_t p[5] = { mixmgr_amp(mixv(vol, MIX_CAR_IMPACT)), 0x1000, az, clampi(sample, 0, 0x32), clampi(inten, 0, 0x7f) };
 		c->sample = sample;
 		if (vol > 0)
 			c->impact = aemsCreate(aemsClass("IMPACT_WORLD"), p);
@@ -1524,7 +1524,7 @@ static void cyl_update(AmbCylinder* c) {
 			continue;
 		}
 		const int vol = ((c->slot[k].vol * 0x3fff) >> 15) * c->side >> 15;
-		int32_t p[5] = { c->slot[k].id, mixv(vol, MIX_CAR_WORLD), clampi(c->slot[k].pitch, 0, 0x1fa0),
+		int32_t p[5] = { c->slot[k].id, mixmgr_amp(mixv(vol, MIX_CAR_WORLD)), clampi(c->slot[k].pitch, 0, 0x1fa0),
 			             clampi(world_azim(c->slot[k].pos), 0, 0xffff), 0 };
 		aemsSetMemberData(*in, p);
 	}
@@ -1953,7 +1953,8 @@ static void wind_update(float dt) {
 		vol[k] = clampi((int)(ratio * 11000.0f / (1.0f + world_dist(src) / 20.0f)), 0, 0x7fff);
 		az[k] = clampi(world_azim(src), 0, 0xffff);
 	}
-	int32_t p[7] = { 0, mixv(vol[0], MIX_CAR_WIND), 0x1000, az[0], mixv(vol[1], MIX_CAR_WIND), az[1],
+	// UpdateCSISParams: AdjustVolume, then AdjustVolDuckForMusic on both.
+	int32_t p[7] = { 0, mixmgr_duck(mixv(vol[0], MIX_CAR_WIND)), 0x1000, az[0], mixmgr_duck(mixv(vol[1], MIX_CAR_WIND)), az[1],
 		             clampi((int)(ratio * 1040.0f), 0, 0x410) };
 	aemsSetMemberData(s_w.windInst, p);
 }
@@ -2033,7 +2034,7 @@ static void traffic_update(float dt) {
 				int32_t q[5];
 				q[0] = (int)(tr_rand() * 3.0f);
 				if (q[0] > 2) q[0] = 2;
-				q[1] = mixv((int)(0x3a98 + f * (0x6784 - 0x3a98)), MIX_CAR_WORLD);
+				q[1] = mixmgr_amp(mixv((int)(0x3a98 + f * (0x6784 - 0x3a98)), MIX_CAR_WORLD));
 				q[2] = clampi((int)(f * 1100.0f) + 0xd48, 0, 0x1fa0);
 				q[3] = clampi(world_azim(p), 0, 0xffff);
 				q[4] = 0;
@@ -2312,8 +2313,12 @@ void ugengine_fe(const char* gameDir, const u8* cti, float dt) {
 	aemsUpdate(dt);
 }
 
-// The global channels the streams read (EAXS_MusicStream / EAXS_SpeechStream's AdjustVolume).
+// The global channels the streams read (EAXS_MusicStream / EAXS_SpeechStream's AdjustVolume), and
+// the music's duck and amp.
 static void mix_streams(void) {
+	// UpdateMasterVolume 0x8014f67c's duck and amp from the Music Volume setting (retail on each
+	// volume change; every frame here, which comes to the same).
+	mixmgr_master_volume(audioGetBusVolume(AUDIO_BUS_IG_MUSIC));
 	audioSetMixLevels(mixmgr_global(0x7fff, MIX_G_MUSIC) / 32767.0f,
 	                  mixmgr_global(0x7fff, MIX_G_SPEECH) / 32767.0f);
 }

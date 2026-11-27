@@ -145,15 +145,22 @@ The AdjustVolume of EAXTunerCar, EAXSkids, EAXTurbo and EAXRoadNoise gives 0 whe
 coordinator's state is 8 (PostRace). Through the same virtual, this also silences the AI engines,
 the shifting and the nitrous.
 
-## The music's duck and amp (not ported)
+## The music's duck and amp
 
-UpdateMasterVolume runs AdjustVolDuckForMusic and AmpForMusic. They depend on EAXSound settings
-+8, which are zeroed in drift and drag races.
+UpdateMasterVolume 0x8014f67c runs from ReInitMasterVolumes, on every volume change
+(UpdateVolumes) and at the front-end and in-game bank loads.
 
-- **The duck** is `0x7fff − pow[0x1ff − idx]`. It applies to the road noise, the wind and the
-  ambience.
-- **The amp** is `vol × 0x2a0f >> 15 + 22000`. It applies to the impacts, the drive-bys and the
-  vertical cylinders.
+- **The setting.** +0x4530 is the Music Volume (cAudioSettings +8, the Options and pause menus'
+  ScrollMusicVol) × 32767. It is 0 in a drift or drag race (TheRaceParameters +0x60 / +0x64,
+  bIsDriftRace / bIsDragRace).
+- **The duck (+0x4528)** is `0x7fff − pow[0x1ff − idx]`, with idx = the setting × 512 / 32767,
+  clamped to 0..511. pow is g_nArrayQ15PowerTable 0x802c123c (32767 × cos(i / 511 × π/2)).
+  - It is 0 at full music and 0x7fff with no music. At the default 0.9 it is 402 (1.2%, −38 dB).
+  - AdjustVolDuckForMusic applies it, after the channel's AdjustVolume, to the road noise (both
+    layers), the wind (both sources) and the ambience (the stereo bed and the mono point source).
+- **The amp (+0x452c)** is `setting × 0x2a0f >> 15 + 22000`: 31689 at 0.9, 22000 with none.
+  - AdjustVolAmpForMusic applies it to the impacts (BeginImpact), the traffic's drive-bys
+    (UpdateDriveBy) and the vertical cylinders (the lampposts and pillars).
 
 ## The port
 
@@ -165,6 +172,8 @@ UpdateMasterVolume runs AdjustVolDuckForMusic and AmpForMusic. They depend on EA
   - MixUpdate's types 10 and 11;
   - pause (`ugengine_mute`), which sets and ends type 8;
   - the jump camera's type 7 (`ugengine_jump_zone`, from jumpcam.c's zone);
+  - the music's duck and amp (`mixmgr_master_volume` each frame, from the music bus's setting;
+    mixmgr_init's drift and drag types count as no music);
   - global channels 1 and 6 for the streams (`audioSetMixLevels`): the music buses play at channel
     1's level and the speech stream at channel 6's.
 - **fespeech.c** sets type 9 when a line starts and ends it when the line is done
@@ -178,7 +187,6 @@ UpdateMasterVolume runs AdjustVolDuckForMusic and AmpForMusic. They depend on EA
   post-race flag.
 - **Not ported:**
   - car channel 5;
-  - the duck and amp for music;
   - the +0x34c and +0x338 gates of the collision envelope;
   - the AdjustVolume mutes for loading and pause. The callers' own mutes stand in for them.
 - The movie voice is not a speech stream and keeps the speech bus alone.

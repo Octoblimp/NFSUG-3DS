@@ -83,3 +83,11 @@ void mixmgr_update(float dt);
 int mixmgr_car(int vol, int ch);
 int mixmgr_global(int vol, int ch);
 int mixmgr_type(void);
+// UpdateMasterVolume 0x8014f67c (ReInitMasterVolumes, on every volume change and bank load): the
+// Music Volume setting (0..1) sets the duck and the amp; a drift or drag race (the type mixmgr_init
+// was given) counts it as 0. Duck: 0x7fff - pow[0x1ff - music x 512] (0 at full music, 0x7fff
+// with none), on the road noise, the wind and the ambience. Amp: music x 0x2a0f + 22000, on the
+// impacts, the traffic's drive-bys and the lampposts / pillars.
+void mixmgr_master_volume(float music);
+int mixmgr_duck(int vol);  // AdjustVolDuckForMusic 0x8014ff5c
+int mixmgr_amp(int vol);   // AdjustVolAmpForMusic 0x8014ff74

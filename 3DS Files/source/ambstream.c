@@ -932,7 +932,8 @@ mix:;
 	// The 3D mix: the distance's roll-off and the azimuth from the listener facing the car.
 	const float dx = s_monoAt[0] - eye[0], dy = s_monoAt[1] - eye[1];
 	mix_point(eye, car, dx, dy, sqrtf(dx * dx + dy * dy), s_monoMin, s_monoMax,
-	          s_monoVol * (s_monoFade < 0.0f ? 0.0f : s_monoFade) * (mixmgr_global(0x7fff, MIX_G_AMB_MONO) / 32767.0f));
+	          s_monoVol * (s_monoFade < 0.0f ? 0.0f : s_monoFade) *
+	              (mixmgr_duck(mixmgr_global(0x7fff, MIX_G_AMB_MONO)) / 32767.0f));  // and AdjustVolDuckForMusic
 }
 
 // PlaySpecialStream 0x801512d4: the special bank's stream for `id` on the point source's slot
@@ -1045,8 +1046,8 @@ void ambstream_update(float dt, int section, const float eye[3], const float car
 	if (!s_racing || s_paused)
 		return;
 	// EAXS_AmbStereoStream's AdjustVolume: the mix's channel 2 on both bed slots (their pan, which a
-	// start resets).
-	const float bed = mixmgr_global(0x7fff, MIX_G_AMB_STEREO) / 32767.0f;
+	// start resets), then AdjustVolDuckForMusic.
+	const float bed = mixmgr_duck(mixmgr_global(0x7fff, MIX_G_AMB_STEREO)) / 32767.0f;
 	audioMusicSetPan(AUDIO_MUSIC_AMB_A, bed, bed);
 	audioMusicSetPan(AUDIO_MUSIC_AMB_B, bed, bed);
 	if (s_specialOn && (audioMusicFinished(AUDIO_MUSIC_AMB_MONO) || audioMusicFailed(AUDIO_MUSIC_AMB_MONO))) {
