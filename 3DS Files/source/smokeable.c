@@ -75,6 +75,7 @@ typedef struct {
 	float threshold;          // +0xc4
 	float bounce;             // +0xcc
 	int terrain;              // MatchTerrainType(+0xd4)
+	int category;             // MatchSmokeableCategory(+0xdc), +0xd8
 	float friction;           // +0xe0
 	const CollPolytope* hull; // FindGJKPolytope(+0x80, +0xb0), NULL: the box
 	float hullMinZ;           // its bounding box's (BuildBoundingVolumes, +0xe4..)
@@ -143,6 +144,18 @@ static u32 bstring_hash(const char* s) {
 	u32 h = 0xffffffffu;
 	while (*s) h = h * 33u + (u8)*s++;
 	return h;
+}
+
+// MatchSmokeableCategory 0x801a7120 over SmokeableCategoryNameTable 0x802c6a78 (17 names; else 0).
+static int match_category(u32 h) {
+	static const char* const k_names[17] = {
+		"NONE", "GARBAGE_BAG", "SHOPPING_CART", "METAL_FENCE", "TRAFFIC_CONE", "WATER_DRUM", "OIL_DRUM",
+		"PARKING_METER", "ROAD_SIGN_METAL", "ROAD_SIGN_WOOD", "MARKET_STALL", "SANDWICH_BOARD",
+		"SAW_HORSE", "METAL_SMALL", "METAL_BIG", "WOODBOX", "TRASHCAN"};
+	for (int i = 0; i < 17; i++)
+		if (bstring_hash(k_names[i]) == h)
+			return i;
+	return 0;
 }
 
 // MatchTerrainType 0x801a2764 over TerrainTypeInfoTable 0x802c5964's names.
@@ -296,6 +309,7 @@ static void walk(const u8* d, u32 lo, u32 hi, int depth) {
 				in->threshold = rdf(q + 0xc4);
 				in->bounce = rdf(q + 0xcc);
 				in->terrain = match_terrain(rd32(q + 0xd4));
+				in->category = match_category(rd32(q + 0xdc));
 				in->friction = rdf(q + 0xe0);
 				s_s.nInfo++;
 			}
@@ -388,6 +402,16 @@ bool smokeable_load(const char* gameDir, const char* stream, const u8* trackb, u
 	slog("%s: %d models, %d instances; %d infos (%d hulls loaded, %d boxes), %d spawners (%d virgins, %d "
 	     "filtered, %d with no instance)",
 	     stream, s_s.nModel, s_s.nInst, s_s.nInfo, nh, boxes, s_s.nSp, virgins, filtered, noInst);
+	{
+		int cats[17] = {0};
+		for (int i = 0; i < s_s.nInfo; i++)
+			cats[s_s.info[i].category]++;
+		char b[160];
+		int o = 0;
+		for (int c = 0; c < 17 && o < (int)sizeof b - 8; c++)
+			o += snprintf(b + o, sizeof b - o, " %d", cats[c]);
+		slog("infos by SmokeableCategory (NONE .. TRASHCAN):%s", b);
+	}
 	return true;
 }
 
@@ -452,6 +476,8 @@ static bool convert(CollWorld* w, int si) {
 	s->bounce = in->bounce;
 	s->friction = in->friction;
 	s->terrain = in->terrain;
+	s->category = in->category;
+	s->rolled = false;
 	s->touchCar = -1000.0f;
 	s->awokeAt = -1.0f;
 	float minZ = in->hullMinZ;
@@ -725,7 +751,8 @@ void smokeable_update(CollWorld* w, float dt, const float player[3]) {
 		if (loose && !s_loose[k]) {
 			const SmSpawner* sp = &s_s.sp[s_s.slot[k].spawner];
 			s_s.knocked++;
-			slog("%s knocked loose at (%.1f, %.1f, %.1f), v %.1f m/s", s_s.info[sp->info].name,
+			slog("%s (category %d) knocked loose at (%.1f, %.1f, %.1f), v %.1f m/s", s_s.info[sp->info].name,
+			     s_s.info[sp->info].category,
 			     (double)w->smoke[k].pos[0], (double)w->smoke[k].pos[1], (double)w->smoke[k].pos[2],
 			     (double)sqrtf(dot(w->smoke[k].v, w->smoke[k].v)));
 		}

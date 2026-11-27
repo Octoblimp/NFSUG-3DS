@@ -216,6 +216,8 @@ typedef struct {
 	float offset[3];            // info +0xb0: the CG from the model's origin, model frame
 	float bounce, friction;     // info +0xcc / +0xe0
 	int terrain;                // info +0xd0 (the effects' TerrainType)
+	int category;               // info +0xd8 (MatchSmokeableCategory: the sounds' SmokeableCategory)
+	bool rolled;                // +0x49c a WATER_DRUM's roll sound has played (stSmokableCollision)
 	int witnesses, collisions;  // +0x18 / +0x1a
 	float touchCar;             // +0x154 the last time a car touched it (IsTouchingACar), clock
 	float awokeAt;              // +0x150 the first Awaken (-1 never), clock
@@ -307,9 +309,10 @@ bool coll_world_car_touches_wall(const CollWorld* w, int slot);
 // in use or HasExpired 0x8006e89c says so. *a / *b: car slots, or -1 for a track body; *wall:
 // Collision::IsWallInvolved 0x8006dd0c; *near: GJKWitness::IsColliding 0x8007bdec's answer;
 // *dist the GJK distance (+0x08); *collision whether it has a Collision (+0x250), with its
-// +0x48 impulse sum and +0x08 start (CollWorld clock seconds).
+// +0x48 impulse sum and +0x08 start (CollWorld clock seconds). *smoke: the Smokeable's slot in
+// w->smoke when one is a body (Collision::GetSmokeable 0x8006dcb0), else -1.
 typedef struct {
-	int a, b;
+	int a, b, smoke;
 	bool wall, near, collision;
 	float dist, impulseSum, start;
 } CwWitnessInfo;

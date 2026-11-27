@@ -101,3 +101,49 @@ scenery group per section number. Its +8 model is among the instance's info's Na
   - Not ported: Break, emitters, wind resistance.
   - DeleteFarAway: a loose smokeable asleep 300 m from the player is dropped, and its instance
     stays hidden.
+
+## Sounds (EAXCollision)
+
+- **GetCollisionSoundType 0x801464a8** returns 2 when IsSmokeableInvolved (a body of type 1).
+  CreatCollisionSample 0x8014709c then makes a stSmokableCollision (ShouldPlaySmokable is always 1),
+  mixed by st3DMCTL_SmokableCollisionObj.
+- **The category.** MemoryImageLoad 0x801a7264 sets info +0xd8 = MatchSmokeableCategory(+0xdc) over
+  SmokeableCategoryNameTable 0x802c6a78. It holds 17 names:
+  NONE, GARBAGE_BAG, SHOPPING_CART, METAL_FENCE, TRAFFIC_CONE, WATER_DRUM, OIL_DRUM, PARKING_METER,
+  ROAD_SIGN_METAL, ROAD_SIGN_WOOD, MARKET_STALL, SANDWICH_BOARD, SAW_HORSE, METAL_SMALL, METAL_BIG,
+  WOODBOX, TRASHCAN.
+- **The impact.** It is IMPACT_SMOKABLE in IG_GLOBAL/IMPACT_MB, and it plays no scrape
+  (ShouldBeginScrape is 0).
+  - GetSmokaebleImpactSndMapping 0x801465ac maps the category to a sample. Each counter is
+    pre-incremented round robin.
+
+    | Category | Samples |
+    |---|---|
+    | GARBAGE_BAG | 0..2 |
+    | TRAFFIC_CONE | 3..5 |
+    | OIL_DRUM | 6..7 |
+    | SAW_HORSE | 8..10 |
+    | SHOPPING_CART | 11..12 |
+    | NONE, PARKING_METER, ROAD_SIGN_METAL, METAL_SMALL, METAL_BIG (one shared counter) | 13..15 |
+    | ROAD_SIGN_WOOD, MARKET_STALL, SANDWICH_BOARD (one shared counter) | 16..18 |
+    | TRASHCAN | 19..21 |
+    | WATER_DRUM | 22..24 |
+    | WOODBOX | 25..27 |
+    | METAL_FENCE | 28 |
+
+  - The volume: GetImpactSmokableVolumes gives 0x7fff for every sample, multiplied by
+    nImpactVolumes[7] = 28500.
+  - The intensity (GenImpactIntensity 0x801491dc) is the impulse sum × the smokeable's
+    GetMassInverse, run through SmokeImpulseScale. UpdateTweaker 0x8014744c sets that slope to
+    0..1 over 0..3, and ImpactSlopeSensitivity[0] = 12 scales its top, so the input range is
+    0..36 m/s. The result is multiplied by 127.
+  - ShouldBeginImpact 0x80149088 starts the impact when the intensity is over 9 and no other
+    sound of the same smokeable has begun its impact.
+- **The WATER_DRUM roll.** BeginImpact__19stSmokableCollision 0x8014a620 plays FX_ROADNOISE
+  {3, vol r13-0x6e74, 0x1000, azimuth, 1, 0} once per smokeable (+0x49c). Update 0x8014a454
+  keeps its volume until it ends.
+- **Port (ugengine_collision_smoke).**
+  - The +0x34c flag bits are not traced: bit 0 always begins the impact, and bit 4 scales the
+    roll by BarrelImpulseScale.
+  - The roll's volume is 0x6000.
+  - +0x494 is taken to mean "loose".

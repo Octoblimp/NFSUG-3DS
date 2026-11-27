@@ -2020,6 +2020,7 @@ bool coll_world_witness_info(const CollWorld* w, int k, CwWitnessInfo* out) {
 		return false;
 	out->a = x->a < 0 ? -1 - x->a : -1;
 	out->b = x->b < 0 ? -1 - x->b : -1;
+	out->smoke = is_smoke(x->a) ? x->a - CW_SMOKE_BASE : is_smoke(x->b) ? x->b - CW_SMOKE_BASE : -1;
 	out->wall = (body_type(x->a) == 3 && body_wallish(cw, x->a)) || (body_type(x->b) == 3 && body_wallish(cw, x->b));
 	out->near = gjk_is_colliding(&x->gjk, NULL) != 0;
 	out->collision = x->collision;

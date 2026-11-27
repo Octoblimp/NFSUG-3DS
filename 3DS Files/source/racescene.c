@@ -2888,6 +2888,13 @@ void racescene_update(float dt, u32 held) {
 			const CwWitness* x = &cw->witness[k];
 			if (cw->clock - x->collLastImpulse > 0.25f)
 				continue;
+			if (wi.smoke >= 0) {  // GetCollisionSoundType 0x801464a8: 2, a smokeable
+				CwSmoke* sm = &s_big->coll.smoke[wi.smoke];
+				const float mi = sm->threshold != 0.0f ? 0.0f : sm->massInv;  // GetMassInverse
+				ugengine_collision_smoke(k, x->collStart, x->collImpulseSum * mi, x->collPoint, wi.smoke,
+				                         sm->category, sm->threshold == 0.0f, &sm->rolled);
+				continue;
+			}
 			ugengine_collision(k, x->collStart, x->collImpulseSum, x->collScrape, x->collPoint, x->collImpulse,
 			                   wi.a >= 0 && wi.b >= 0);
 		}

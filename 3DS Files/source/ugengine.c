@@ -661,6 +661,9 @@ typedef struct {
 	float start;          // the Collision's start: a new one in the same witness slot is another
 	bool seen, carHit, impactDone;
 	AemsInst impact, scrape;
+	AemsInst roll;        // stSmokableCollision +0x378: a WATER_DRUM's roll (FX_ROADNOISE 3)
+	int smoke;            // stSmokableCollision: the Smokeable's slot, -1 another kind
+	float point[3];       // where it began (the roll's 3D mix)
 	float fade;           // SetUpCollisionEnding's scrape fade (cInterpLine 1 -> 0), 1 = none
 	int sample;
 	int32_t scrapeP[5];  // the scrape's last member data
@@ -688,6 +691,7 @@ static struct {
 	// stSoundCollision / EAXCollision.
 	UgColl coll[UG_COLL_MAX];
 	int impCounter[4];    // r13-0x6f20 / -0x6f1c / -0x6f18 / -0x6f14 / -0x6f10's round robins
+	int smkCounter[11];   // GetSmokaebleImpactSndMapping's, r13-0x6f54 .. -0x6f2c
 	// EAXAITunerCar.
 	struct {
 		bool on;
@@ -737,6 +741,7 @@ static void world_stop(void) {
 	for (int k = 0; k < UG_COLL_MAX; k++) {
 		fx_release(&s_w.coll[k].impact);
 		fx_release(&s_w.coll[k].scrape);
+		fx_release(&s_w.coll[k].roll);
 	}
 	for (int k = 0; k < UG_AI_MAX; k++)
 		fx_release(&s_w.ai[k].inst);
@@ -929,31 +934,101 @@ static void road_update(void) {
 // nImpactVolumes 0x802c1ed0 by surface type.
 static const int k_impVol[8] = { 0x7fff, 20000, 22500, 20000, 0x7fff, 22500, 20000, 28500 };
 
+static bool coll_busy(const UgColl* c) {
+	return c->impact || c->scrape || c->roll || c->seen;
+}
+
+// EAXCollision::CreatCollisionSample 0x8014709c: the sound of the Collision (witness, start), made
+// on its first report. PORT: a free slot; the oldest is not stolen.
+static UgColl* coll_find(int witness, float start, int smoke) {
+	for (int k = 0; k < UG_COLL_MAX; k++) {
+		UgColl* c = &s_w.coll[k];
+		if (coll_busy(c) && c->witness == witness && c->start == start && c->fade >= 1.0f)
+			return c;
+	}
+	for (int k = 0; k < UG_COLL_MAX; k++) {
+		UgColl* c = &s_w.coll[k];
+		if (!coll_busy(c)) {
+			memset(c, 0, sizeof *c);
+			c->witness = witness;
+			c->start = start;
+			c->smoke = smoke;
+			c->fade = 1.0f;
+			return c;
+		}
+	}
+	return NULL;
+}
+
+// GetSmokaebleImpactSndMapping 0x801465ac: SmokeableCategory -> an IMPACT_SMOKABLE sample, each
+// category's round robin (pre-incremented, so the first is base + 1).
+static int smoke_sample(int cat) {
+	static const s8 k_base[17] = { 13, 0, 11, 28, 3, 22, 6, 13, 13, 16, 16, 16, 8, 13, 13, 25, 19 };
+	static const s8 k_n[17] = { 3, 3, 2, 1, 3, 3, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3 };
+	// The counter each uses: NONE / PARKING_METER / ROAD_SIGN_METAL / METAL_SMALL / METAL_BIG share
+	// the default's (-0x6f50), ROAD_SIGN_WOOD / MARKET_STALL / SANDWICH_BOARD -0x6f4c.
+	static const s8 k_ctr[17] = { 0, 1, 2, 3, 4, 5, 6, 0, 0, 7, 7, 7, 8, 0, 0, 9, 10 };
+	if (cat < 0 || cat >= 17)
+		return 8;
+	int* ctr = &s_w.smkCounter[k_ctr[cat]];
+	*ctr = (*ctr + 1) % k_n[cat];
+	return k_base[cat] + *ctr;
+}
+
+void ugengine_collision_smoke(int witness, float start, float dv, const float point[3], int smoke, int category,
+                              bool awake, bool* rolled) {
+	if (!s_w.on || !s_w.impact)
+		return;
+	UgColl* c = coll_find(witness, start, smoke);
+	if (!c)
+		return;
+	c->seen = true;
+	if (c->impactDone)
+		return;
+	// GenImpactIntensity 0x801491dc: the impulse sum x GetMassInverse (the speed it gave the
+	// smokeable) over SmokeImpulseScale (UpdateTweaker 0x8014744c: 0 .. 1 over 0 .. 3 m/s) with
+	// ImpactSlopeSensitivity[0] (12) on its top: 0 .. 36 m/s, x 127.
+	const int inten = (int)(slope(dv, 0.0f, 36.0f, 0.0f, 1.0f) * 127.0f);
+	// ShouldBeginImpact 0x80149088: over 9, and no other sound of the same smokeable has begun its
+	// impact (PORT: +0x34c bit 0's always-begin is not traced).
+	if (inten <= 9)
+		return;
+	for (int k = 0; k < UG_COLL_MAX; k++)
+		if (&s_w.coll[k] != c && coll_busy(&s_w.coll[k]) && s_w.coll[k].smoke == smoke && s_w.coll[k].impactDone)
+			return;
+	c->impactDone = true;
+	memcpy(c->point, point, sizeof c->point);
+	const int az = world_azim(point);
+	const float g = world_dist_gain(point);
+	// BeginImpact 0x80148e4c with the smokable's virtuals: SetImpactSampleIndex (the category's
+	// sample), GetImpactVolume (GetImpactSmokableVolumes: 0x7fff for all, x nImpactVolumes[7]).
+	const int sample = smoke_sample(category);
+	const int vol = (int)(k_impVol[7] * g);
+	int32_t p[5] = { clampi(vol, 0, 0x7fff), 0x1000, az, clampi(sample, 0, 0x32), clampi(inten, 0, 0x7f) };
+	c->sample = sample;
+	if (vol > 0)
+		c->impact = aemsCreate(aemsClass("IMPACT_SMOKABLE"), p);
+	elog("impact: smokeable %d, category %d, sample %d, dv %.1f, intensity %d, vol %d", smoke, category, sample,
+	     (double)dv, inten, vol);
+	// BeginImpact__19stSmokableCollision 0x8014a620: a WATER_DRUM, once per smokeable (+0x49c),
+	// rolls: FX_ROADNOISE sample 3 (one-shot). PORT: the volume r13-0x6e74 is 0x6000, not read, and
+	// BarrelImpulseScale's scaling (+0x34c bit 4) is not traced.
+	if (category == 5 && awake && rolled && !*rolled && s_w.road) {
+		*rolled = true;
+		int32_t r[6] = { 3, clampi((int)(0x6000 * g), 0, 0x7fff), 0x1000, az, 1, 0 };
+		fx_release(&c->roll);
+		c->roll = aemsCreate(aemsClass("FX_ROADNOISE"), r);
+	}
+}
+
 void ugengine_collision(int witness, float start, float impulseSum, float scrape, const float point[3],
                         const float impulse[3], bool carHit) {
 	if (!s_w.on || (!s_w.impact && !s_w.scrape))
 		return;
-	UgColl* c = NULL;
-	for (int k = 0; k < UG_COLL_MAX; k++)
-		if (s_w.coll[k].impact || s_w.coll[k].scrape || s_w.coll[k].seen) {
-			if (s_w.coll[k].witness == witness && s_w.coll[k].start == start && s_w.coll[k].fade >= 1.0f) {
-				c = &s_w.coll[k];
-				break;
-			}
-		}
-	if (!c) {
-		// EAXCollision::CreatCollisionSample: a free slot (PORT: the oldest is not stolen).
-		for (int k = 0; k < UG_COLL_MAX && !c; k++)
-			if (!s_w.coll[k].impact && !s_w.coll[k].scrape && !s_w.coll[k].seen)
-				c = &s_w.coll[k];
-		if (!c)
-			return;
-		memset(c, 0, sizeof *c);
-		c->witness = witness;
-		c->start = start;
-		c->carHit = carHit;
-		c->fade = 1.0f;
-	}
+	UgColl* c = coll_find(witness, start, -1);
+	if (!c)
+		return;
+	c->carHit = carHit;
 	c->seen = true;
 	const int az = world_azim(point);
 	const float g = world_dist_gain(point);
@@ -1004,6 +1079,17 @@ static void coll_update(float dt) {
 		UgColl* c = &s_w.coll[k];
 		if (c->impact && aemsRefCount(c->impact) < 2)
 			fx_release(&c->impact);
+		// Update__19stSmokableCollision 0x8014a454: the roll until it ends, its volume kept with
+		// AdjustVolume (the distance).
+		if (c->roll) {
+			if (aemsRefCount(c->roll) < 2)
+				fx_release(&c->roll);
+			else {
+				int32_t r[6] = { 3, clampi((int)(0x6000 * world_dist_gain(c->point)), 0, 0x7fff), 0x1000,
+				                 world_azim(c->point), 1, 0 };
+				aemsSetMemberData(c->roll, r);
+			}
+		}
 		// Not reported this frame: the Collision is over. SetUpCollisionEnding fades the scrape out
 		// (PORT: 0.25 s), then EndScrape.
 		if (!c->seen && c->scrape) {
