@@ -45,9 +45,10 @@
 // after an impulse probe the ground too). Each car slot owns its own TopoCoord (retail's Car
 // +0x518); racescene's probe coordinates are untouched.
 //
-// Body handles: a track body's index (>= 0) or a car's, CW_CAR_HANDLE(slot) = -1 - slot (CW_CAR
-// is slot 0). The witness and contact code asks them through body_* functions with retail's
-// virtual calls' meanings, so world objects and smokeables can become new handle kinds later.
+// Body handles: a track body's index (>= 0), a car's, CW_CAR_HANDLE(slot) = -1 - slot (CW_CAR
+// is slot 0), or a smokeable's, CW_SMOKE_HANDLE(i) (TASKS.md #107: the signs, posts and barrels
+// smokeable.c owns; see CwSmoke). The witness and contact code asks them through body_* functions
+// with retail's virtual calls' meanings.
 // Car::AddDamage / AnimateCollisionReaction, the collision effects / sounds and
 // CheckForWildCollision (but for its drag-race totalling) are not ported; the stats say what each
 // frame did.
@@ -66,6 +67,9 @@
 #define CW_MAX_CONTACTS  CW_MAX_WITNESSES
 #define CW_CAR_HANDLE(slot) (-1 - (slot))  // a car's body handle (else a track body's index)
 #define CW_CAR           CW_CAR_HANDLE(0)
+#define CW_MAX_SMOKE     32   // SmokeableSlotPool (SpawnSmokeables 0x801a82e4: 0x20 of 0x4a0)
+#define CW_SMOKE_BASE    100000
+#define CW_SMOKE_HANDLE(i) (CW_SMOKE_BASE + (i))
 
 // bMatrix4 as the witness keeps it: rows 0-2 the rotation, row 3 the translation.
 typedef struct {
@@ -128,7 +132,8 @@ typedef struct {
 typedef struct {
 	bool used;
 	int a, b;                   // +0x244 / +0x248 body handles (a: the car whose
-	                            // MaybeCreateWitnesses made it; b: a track body or another car)
+	                            // MaybeCreateWitnesses made it; b: a track body, another car or a
+	                            // smokeable)
 	CwGjk gjk;                  // +0x008
 	int resolved;               // +0x24c contacts resolved this frame
 	int normalCache;            // +0x260 FindWaferNormal's cached side (smokeables only)
@@ -190,8 +195,35 @@ typedef struct {
 	CwStats total;              // summed since it was set / reset
 } CwCar;
 
+// A Smokeable (0x4a0 bytes; ctor 0x801a8e6c) as a collision body, type 1: a DynamicCollisionBody
+// with a RigidBody (its CG at `pos`). smokeable.c makes and moves it (ConvertToSmokeable,
+// Smokeable::Move); collworld gives the cars witnesses with it and asks it the virtuals below.
+// PORT: it moves outside the cars' step (Interpolate / Backup see it where it is) and has no
+// witnesses of its own with the track (smokeable.c keeps it on the ground).
+typedef struct {
+	bool used;
+	bool awake;                 // +0x496 (Awaken 0x801aaad4 / PutToSleep 0x801aaa94)
+	const CollPolytope* prim;   // +0xc: FindGJKPolytope(info +0x80, info +0xb0), else `own`
+	CollPolytope own;           // GJKBoxPoly(-1.5 .. 1.5, DAT_80288b60 / b64)
+	float pos[3];               // RigidBody +0x18 (the CG)
+	float R[3][3];              // +0x28 (rows: the body's axes)
+	float v[3], w[3];           // +0x8c / +0xac the velocities (world)
+	float massInv;              // +0x134
+	float invI[3][3];           // the body frame's inverse inertia (info +0x30's, inverted)
+	float bbMin[2], bbMax[2];   // +0x20 / +0x28 (UpdatePosition: pos -+ radiusXY)
+	float radiusXY;
+	float threshold;            // +0x144 the anchor (info +0xc4); 0 once broken loose
+	float offset[3];            // info +0xb0: the CG from the model's origin, model frame
+	float bounce, friction;     // info +0xcc / +0xe0
+	int terrain;                // info +0xd0 (the effects' TerrainType)
+	int witnesses, collisions;  // +0x18 / +0x1a
+	float touchCar;             // +0x154 the last time a car touched it (IsTouchingACar), clock
+	float awokeAt;              // +0x150 the first Awaken (-1 never), clock
+} CwSmoke;
+
 typedef struct CollWorldS {
 	CwCar car[CW_MAX_CARS];
+	CwSmoke smoke[CW_MAX_SMOKE];     // smokeable.c's (handles CW_SMOKE_HANDLE(i))
 	CwTrackBody body[CW_MAX_BODIES];
 	CwWitness witness[CW_MAX_WITNESSES];
 	int order[CW_MAX_WITNESSES];     // the witness list, oldest first
@@ -252,6 +284,13 @@ void coll_world_reset_car(CollWorld* w, int slot);
 // One frame of every car in `step` (indexed by slot) with collisions; see the top of this file.
 // A slot with no body or no hull that has a sim still moves, without collisions.
 void coll_world_multi_step(CollWorld* w, const CwCarStep step[CW_MAX_CARS], float dt);
+// NFSUG-3DS (#107): smokeable `i` (0..CW_MAX_SMOKE-1) gone: its witnesses and Collisions dropped,
+// the slot free.
+void coll_world_smoke_free(CollWorld* w, int i);
+// RigidBody::ApplyImpulse for a smokeable: `j` at `r` (from its CG, world).
+void coll_smoke_apply_impulse(CwSmoke* s, const float j[3], const float r[3]);
+// Its world inverse inertia (RigidBody +0x138: R^T invI R, as the impulses apply it).
+void coll_smoke_world_inv_inertia(const CwSmoke* s, float o[3][3]);
 // NFSUG-3DS: car `slot`'s CollisionBody +0x1a (its live Collisions) and the largest of those
 // Collisions' +0x48 impulse sums: what TrafficController::CheckForMajorCollisions 0x8018faac reads
 // (traffic_set_collisions). 0 / 0 for an empty or bad slot.

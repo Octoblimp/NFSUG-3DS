@@ -69,6 +69,17 @@ its box is in view and the camera's distance to the box's nearest point, times L
 (lo, hi]. The nearest point keeps every instance at retail's detail or finer.
 Not yet: the 0x100 env offset; the 0x1000 view's models.
 
+The smokeables (TASKS.md #107, docs/retail_smokeables.md)
+- A SmokeableSpawner (TRACKB chunk 0x34027, 0x70 each: +4 s16 section, +6 s16 instance) names a
+  scenery instance that its VirginSmokeable draws while it stands and hides (ExcludeFlags 0x10)
+  once a car knocks it loose (SetSceneryVisibility 0x801a8c28); a spawner FilterSmokeablePerTrack
+  drops is hidden for the whole race (SmokeableNotifySceneryLoader 0x801a8420).
+- PORT: the sections are packed once for every race of the stream, but each race has its own
+  spawners (L1RA: 1,113 instances are some race's, none every race's). So every instance that is
+  a spawner in any race of the stream is left out here, and tools/smoke_pack.py packs them
+  (TRACKS/<stream>/SMOKE.BIN) for smokeable.c to draw: as a virgin or a smokeable in the races
+  that spawn it, as plain scenery in the rest.
+
 The wet road (docs/retail_wet_road.md, TASKS.md #56)
 - The reflection view (eView 4, the player's camera, cull flag 0x800) draws SceneryInfo
   NameHash[4] when P >= FarClipSize[4] (+0x20), the instance's matrix with its [10] (m22)
@@ -368,10 +379,34 @@ class Part:
         self.groups = {}   # (run, texHash, flags) -> [indices]
 
 
-def bake_section(groups, solids, missing, pick=None):
+SPAWNER_TAG = 0x00034027
+SPAWNER_SIZE = 0x70
+
+
+def smokeable_spawners(trackb):
+    """TRACKB's SmokeableSpawners (chunk 0x34027, 16-aligned): [(section, instance, record)]."""
+    out = []
+
+    def walk(lo, hi):
+        for c, p, s in sp.kids(trackb, lo, hi):
+            if p + s > hi:
+                break
+            if c & 0x80000000:
+                walk(p, p + s)
+            elif c == SPAWNER_TAG:
+                q = (p + 15) & ~15
+                for i in range((p + s - q) // SPAWNER_SIZE):
+                    r = trackb[q + i * SPAWNER_SIZE:q + (i + 1) * SPAWNER_SIZE]
+                    sec, idx = struct.unpack_from("<hh", r, 4)
+                    out.append((sec, idx, r))
+    walk(0, len(trackb))
+    return out
+
+
+def bake_section(groups, solids, missing, pick=None, skip=()):
     """The section's placed geometry as a list of Parts (each within u16 indices), grouped by
     (run, cell, lo, hi) (see the docstring). `pick`: one model for every distance instead (the
-    sky)."""
+    sky). `skip`: the instance indices left out (the smokeables, tools/smoke_pack.py)."""
     items = []
     last = len(LADDER) - 1
 
@@ -383,8 +418,8 @@ def bake_section(groups, solids, missing, pick=None):
             return False
         return True
     for infos, insts in groups:
-        for idx, fl, pos, rot, ctr in insts:
-            if idx < 0 or idx >= len(infos):
+        for ii, (idx, fl, pos, rot, ctr) in enumerate(insts):
+            if idx < 0 or idx >= len(infos) or ii in skip:
                 continue
             if pick:
                 h = pick(infos[idx])
@@ -641,11 +676,20 @@ def main():
              if want is None or st in want or s0 in want]
     print("%d solids, %d sections with scenery, packing %d" % (len(solids), len(scenery), len(names)))
 
+    # The smokeables' instances: every race's spawners, by section number (see the docstring).
+    smoke = {}
+    for r in races:
+        for sec, idx, _rec in smokeable_spawners(races[r]):
+            smoke.setdefault(sec, set()).add(idx)
+    print("%d smokeable instances left for smoke_pack.py" % sum(len(v) for v in smoke.values()))
+
     missing = {}
     baked = {}
     need = set()
     for n in names:
-        parts = bake_section(scenery[n][1], solids, missing)
+        hn, groups = scenery[n]
+        skip = smoke.get(hn, ()) if len(groups) == 1 else ()
+        parts = bake_section(groups, solids, missing, skip=skip)
         baked[n] = parts
         for pt in parts:
             need.update(k[1] for k in pt.groups if k[1])

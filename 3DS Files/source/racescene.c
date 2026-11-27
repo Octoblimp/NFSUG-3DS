@@ -90,6 +90,7 @@
 #include "display.h"
 #include "particles.h"
 #include "worldobj.h"
+#include "smokeable.h"
 #include "testinput.h" // last: routes the hid calls through the test hook
 
 #define CAM_ASPECT (400.0f / 240.0f)
@@ -1369,6 +1370,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		if (GFX(PARTICLESYSTEMS) > 0)
 			particles_load(gameDir, tb, tbLen);  // #100: TRACKB's auto emitters, the textures
 		worldobj_load(gameDir, stream, tb, tbLen, ev->direction != 0);  // #106: the cohort-0 world objects
+		smokeable_load(gameDir, stream, tb, tbLen, ev->track, ev->direction != 0);  // #107: the signs, posts, cones
 	}
 	// TrackStreamer::Service 0x800440c8 -> NotifySkyLoader once the sky's section is in.
 	// eInitEnvMap: the env views (10..15) around the player's car. StuffSky draws the
@@ -1850,6 +1852,7 @@ void racescene_free(void) {
 	carshadow_free();
 	particles_free();  // KillAllActiveEffects (CleanupAfterRace), then the textures
 	worldobj_free();
+	smokeable_free();  // before trackworld_free: its hulls are in the TRACKB
 	s_collOn = false;
 	if (s_bodyOn)
 		coll_car_body_free(&s_body);
@@ -2361,7 +2364,9 @@ static void cars_step(float dt, const CarSimInput* pin, bool opp) {
 		traffic_steps(st);  // car slots RACE_MAX_CARS.. by each traffic car's mover
 	drafts_update(st);
 	const u64 t0 = svcGetSystemTick();
+	smokeable_pre_step(&s_big->coll, st, dt);  // ConvertToSmokeable: the virgins the cars reach
 	coll_world_multi_step(&s_big->coll, st, dt);
+	smokeable_update(&s_big->coll, dt, s_sim.pos);  // Smokeable::Move
 	s_prof.sim += svcGetSystemTick() - t0;
 	// PORT: the log takes the first frame of each run of car-vs-car contact frames.
 	static bool s_hitWas;
@@ -3108,6 +3113,7 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	model3d_set_wet(s_wetTarget && refl > 0 ? &s_wetTex : NULL, s_wetST);
 	trackworld_draw(&vp);
 	worldobj_draw(&vp, eye);
+	smokeable_draw(&vp, eye);
 	model3d_set_wet(NULL, NULL);
 	s_fWorld = svcGetSystemTick() - t0;
 	s_prof.world += s_fWorld;
@@ -3136,6 +3142,9 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 		int wl, wd;
 		worldobj_stats(&wl, &wd);
 		rlog("world objects: %d, %d drawn last frame", wl, wd);
+		int sn, sl, sk, sd;
+		smokeable_stats(&sn, &sl, &sk, &sd);
+		rlog("smokeables: %d spawners, %d live, %d knocked loose, %d drawn", sn, sl, sk, sd);
 		rlog("wet road: %lu batch draw(s), %lu reflected flare(s) in 300 frames",
 			(unsigned long)model3d_wet_take(), (unsigned long)flares_reflect_take());
 		rlog("world light flares: %lu submitted in 300 frames (section %d)", (unsigned long)worldflares_take(),

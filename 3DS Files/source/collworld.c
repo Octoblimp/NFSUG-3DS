@@ -7,7 +7,8 @@
 // Speed.elf addresses.
 //
 // Not yet (each also marked where it would go):
-//   * world objects (WorldObjectCollisionBody), smokeables and traffic: no such bodies.
+//   * world objects (WorldObjectCollisionBody): no such bodies. Smokeables (#107) collide with
+//     the cars only (smokeable.c keeps them on the ground) and do not Break.
 //   * Car::IsPoofed in CarCollisionBody::IsBlinking; FinishMovement's replay events
 //     (Collision::IsTwoCarCollision 0x8006dad8).
 //   * CarCollisionBody::AddDamage 0x80072828 (CarDamage, Player::ImpactDamage) and
@@ -606,7 +607,16 @@ static int gjk_is_colliding(const CwGjk* g, int* col) {
 
 // ---- the bodies: retail's CollisionBody virtuals for a car and a track body --------------------
 //
-// A handle is a track body's index (>= 0) or a car slot's, CW_CAR_HANDLE(slot) = -1 - slot.
+// A handle is a track body's index (0 .. CW_MAX_BODIES-1), a car slot's, CW_CAR_HANDLE(slot) =
+// -1 - slot, or a smokeable's, CW_SMOKE_HANDLE(i).
+
+static bool is_smoke(int h) {
+	return h >= CW_SMOKE_BASE;
+}
+
+static bool is_track(int h) {
+	return h >= 0 && h < CW_SMOKE_BASE;
+}
 
 static CwTrackBody* tbody(CollWorld* w, int h) {
 	return &w->body[h];
@@ -616,17 +626,23 @@ static CwCar* hcar(CollWorld* w, int h) {
 	return &w->car[-1 - h];
 }
 
-static int body_type(int h) {  // CollisionBody +0x14: 0 car, 3 track polygon
-	return h < 0 ? 0 : 3;
+static CwSmoke* hsmoke(CollWorld* w, int h) {
+	return &w->smoke[h - CW_SMOKE_BASE];
+}
+
+static int body_type(int h) {  // CollisionBody +0x14: 0 car, 1 smokeable, 3 track polygon
+	return h < 0 ? 0 : is_smoke(h) ? 1 : 3;
 }
 
 static bool body_dynamic(int h) {  // +0x15
-	return h < 0;
+	return h < 0 || is_smoke(h);
 }
 
 static void body_pos(CollWorld* w, int h, float o[3]) {
 	if (h < 0)  // CarCollisionBody::GetPosition 0x8007263c: RigidBody +0x18
 		memcpy(o, hcar(w, h)->sim->pos, 3 * sizeof(float));
+	else if (is_smoke(h))  // DynamicCollisionBody: the RigidBody's
+		memcpy(o, hsmoke(w, h)->pos, 3 * sizeof(float));
 	else  // TrackPolygonCollisionBody::GetPosition 0x80072e04: ZeroVector
 		memcpy(o, k_zero, 3 * sizeof(float));
 }
@@ -634,8 +650,75 @@ static void body_pos(CollWorld* w, int h, float o[3]) {
 static void body_rot(CollWorld* w, int h, float R[3][3]) {
 	if (h < 0)  // GetRotation 0x800726a8: RigidBody +0x28
 		memcpy(R, hcar(w, h)->sim->R, 9 * sizeof(float));
+	else if (is_smoke(h))
+		memcpy(R, hsmoke(w, h)->R, 9 * sizeof(float));
 	else
 		memcpy(R, k_identity, 9 * sizeof(float));
+}
+
+// RigidBody +0x138 for a smokeable: the body-frame inverse inertia turned to world (row vectors:
+// a world vector x goes to x R^T invI R).
+void coll_smoke_world_inv_inertia(const CwSmoke* s, float o[3][3]) {
+	float t[3][3];
+	for (int i = 0; i < 3; i++)
+		for (int k = 0; k < 3; k++)
+			t[i][k] = s->invI[i][0] * s->R[0][k] + s->invI[i][1] * s->R[1][k] + s->invI[i][2] * s->R[2][k];
+	for (int i = 0; i < 3; i++)
+		for (int k = 0; k < 3; k++)
+			o[i][k] = s->R[0][i] * t[0][k] + s->R[1][i] * t[1][k] + s->R[2][i] * t[2][k];
+}
+
+// RigidBody::ApplyImpulse: the velocity by J / m, the spin by the world inverse inertia times
+// r x J.
+void coll_smoke_apply_impulse(CwSmoke* s, const float j[3], const float r[3]) {
+	float L[3], M[3][3];
+	cross3(L, r, j);
+	coll_smoke_world_inv_inertia(s, M);
+	for (int k = 0; k < 3; k++) {
+		s->v[k] += j[k] * s->massInv;
+		s->w[k] += L[0] * M[0][k] + L[1] * M[1][k] + L[2] * M[2][k];
+	}
+}
+
+// Smokeable::Awaken 0x801aaad4: in physics mode, awake, +0x150 stamped the first time. (The
+// anchor emitters' AddAutoEmitter: not yet.)
+static void smoke_awaken(CollWorld* w, CwSmoke* s) {
+	s->awake = true;
+	if (s->awokeAt < 0.0f)
+		s->awokeAt = w->clock;
+}
+
+// Smokeable::ConsiderImpulse 0x801aa5f8, with `j` the impulse the contact would give it and `r`
+// its arm from the CG. Asleep and anchored (+0x144 over 0): the impulse's moment about the
+// model's origin, |(r + offset) x J|, or |J| if larger, under the anchor holds it (1.0: it acts as
+// a wall); over it the anchor breaks -- awake, +0x144 = 0, an opposite impulse scaled thr / |J|
+// at the origin (-offset) -- and the contact's impulse is scaled the same. Not anchored: Awaken.
+// The break strength (+0x148, info +0xc8) needs child art (DoesChildArtExist): no Break here.
+static float smoke_consider(CollWorld* w, int h, const float j[3], const float r[3]) {
+	CwSmoke* s = hsmoke(w, h);
+	if (s->awake)
+		return 1.0f;  // DAT_80288bec
+	if (s->threshold == 0.0f) {  // DAT_80288bf0
+		smoke_awaken(w, s);
+		return 1.0f;
+	}
+	const float ro[3] = {r[0] + s->offset[0], r[1] + s->offset[1], r[2] + s->offset[2]};
+	float m[3];
+	cross3(m, ro, j);
+	float mag = len3(m);
+	const float jl = len3(j);
+	if (mag < jl)
+		mag = jl;
+	if (mag < s->threshold)
+		return 1.0f;
+	const float sc = s->threshold / mag;
+	const float jj[3] = {-j[0] * sc, -j[1] * sc, -j[2] * sc};
+	const float at[3] = {-s->offset[0], -s->offset[1], -s->offset[2]};
+	smoke_awaken(w, s);
+	s->threshold = 0.0f;
+	coll_smoke_apply_impulse(s, jj, at);  // Smokeable::ApplyImpulse (awake now)
+	// Not yet: ActivateAnchorEmitters.
+	return sc;
 }
 
 // GetCurrentVelocities: DynamicCollisionBody 0x8007162c (RigidBody +0x8c / +0xac), static
@@ -644,6 +727,9 @@ static void body_velocities(CollWorld* w, int h, float v[3], float wv[3]) {
 	if (h < 0) {
 		carsim_rb_velocity(hcar(w, h)->sim, v);
 		carsim_angular_velocity(hcar(w, h)->sim, wv);
+	} else if (is_smoke(h)) {
+		memcpy(v, hsmoke(w, h)->v, 3 * sizeof(float));
+		memcpy(wv, hsmoke(w, h)->w, 3 * sizeof(float));
 	} else {
 		memcpy(v, k_zero, 3 * sizeof(float));
 		memcpy(wv, k_zero, 3 * sizeof(float));
@@ -653,6 +739,10 @@ static void body_velocities(CollWorld* w, int h, float v[3], float wv[3]) {
 // GetMassInverse: CarCollisionBody 0x800724f8 caps RigidBody +0x134 at 0.540541 (0x8026f53c);
 // static 0 (0x8026f788).
 static float body_mass_inv(CollWorld* w, int h) {
+	if (is_smoke(h)) {  // Smokeable::GetMassInverse 0x801ab218: 0 while anchored
+		const CwSmoke* s = hsmoke(w, h);
+		return s->threshold != 0.0f ? 0.0f : s->massInv;
+	}
 	if (h >= 0)
 		return 0.0f;
 	const float m = carsim_mass(hcar(w, h)->sim);
@@ -667,7 +757,11 @@ static float body_mass_inv(CollWorld* w, int h) {
 // GetInertiaTensorInverse: CarCollisionBody 0x8007252c (the body-frame tensor's rows x the
 // scale); StaticCollisionBody the zero matrix (0x80307ce8).
 static void body_inv_inertia(CollWorld* w, int h, float o[3][3]) {
-	if (h >= 0) {
+	if (is_smoke(h) && hsmoke(w, h)->threshold == 0.0f) {  // Smokeable 0x801ab238: +0x138
+		coll_smoke_world_inv_inertia(hsmoke(w, h), o);
+		return;
+	}
+	if (h >= 0) {  // static, or an anchored smokeable: ZeroMatrix
 		memset(o, 0, 9 * sizeof(float));
 		return;
 	}
@@ -677,7 +771,9 @@ static void body_inv_inertia(CollWorld* w, int h, float o[3][3]) {
 			o[r][k] *= CAR_INERTIA_SCALE;
 }
 
-static float body_bounciness(int h) {
+static float body_bounciness(CollWorld* w, int h) {
+	if (is_smoke(h))  // Smokeable::GetBounciness 0x801ab2a0: info +0xcc
+		return hsmoke(w, h)->bounce;
 	return h < 0 ? 0.1f /* 0x8026f7a0 */ : 0.1f /* 0x8026f78c */;
 }
 
@@ -687,29 +783,37 @@ static float body_bounciness(int h) {
 static float body_friction(CollWorld* w, int h) {
 	if (h < 0)
 		return 0.3f;
+	if (is_smoke(h))  // Smokeable::GetFriction 0x801ab2ac: info +0xe0
+		return hsmoke(w, h)->friction;
 	const uint8_t f = tbody(w, h)->poly.flags;
 	return (f & 2) || (f & 8) ? 0.3f : 0.6f;
 }
 
-// ConsiderImpulse: CarCollisionBody 0x80075a08 1.0 (0x8026f79c), static 1.0 (0x8026f794).
-static float body_consider(int h) {
-	(void)h;
-	return 1.0f;
+// ConsiderImpulse: CarCollisionBody 0x80075a08 1.0 (0x8026f79c), static 1.0 (0x8026f794),
+// Smokeable 0x801aa5f8 (smoke_consider).
+static float body_consider(CollWorld* w, int h, const float j[3], const float r[3]) {
+	return is_smoke(h) ? smoke_consider(w, h, j, r) : 1.0f;
 }
 
 // GetMaxBackupTime: DynamicCollisionBody 0x800759b0 (+0x70), static 1000 (0x8026f784).
+// PORT: a smokeable does not move in the cars' step, so it backs up as a static body does.
 static float body_max_backup(CollWorld* w, int h) {
 	return h < 0 ? hcar(w, h)->dt : 1000.0f;
 }
 
 // IsMoveable: CarCollisionBody 0x80075a14 (!Car::IsMovementDoused 0x8002a178), static false.
+// Smokeable::IsMoveable 0x801ab278: not anchored.
 static bool body_moveable(CollWorld* w, int h) {
+	if (is_smoke(h))
+		return hsmoke(w, h)->threshold == 0.0f;
 	return h < 0 && !carsim_movement_doused(hcar(w, h)->sim);
 }
 
 // AreCollisionsEnabled: the car 0x800724d4 (r13-0x7874 == 0 and !+0x19), static !+0x19.
 // PORT: a car slot not stepped this frame (or with no hull) has its collisions off.
 static bool body_enabled(CollWorld* w, int h) {
+	if (is_smoke(h))  // Smokeable::AreCollisionsEnabled 0x801ab208: !+0x19
+		return w->enabled && hsmoke(w, h)->used;
 	return w->enabled && (h >= 0 || hcar(w, h)->active);
 }
 
@@ -721,7 +825,7 @@ static bool body_blinking(CollWorld* w, int h) {
 
 // TrackPolygonCollisionBody::IsWallish 0x80072e48: |n.z| < 0.1 (0x8026f5f4).
 static bool body_wallish(CollWorld* w, int h) {
-	return h >= 0 && fabsf(tbody(w, h)->poly.n[2]) < 0.1f;
+	return is_track(h) && fabsf(tbody(w, h)->poly.n[2]) < 0.1f;
 }
 
 // CollisionBody +0x18 / +0x1a: the witness and Collision counts.
@@ -729,6 +833,9 @@ static void body_count(CollWorld* w, int h, int witnesses, int collisions) {
 	if (h < 0) {
 		hcar(w, h)->witnesses += witnesses;
 		hcar(w, h)->collisions += collisions;
+	} else if (is_smoke(h)) {
+		hsmoke(w, h)->witnesses += witnesses;
+		hsmoke(w, h)->collisions += collisions;
 	} else {
 		tbody(w, h)->witnesses += witnesses;
 		tbody(w, h)->collisions += collisions;
@@ -763,6 +870,11 @@ static void car_begin_move(CwCar* k, float dt) {
 // position and every rotation element linear between the snapshot and now (dt under 1e-6,
 // 0x8026f448: now).
 static void body_interpolate(CollWorld* w, int h, float t, float pos[3], float R[3][3]) {
+	if (is_smoke(h)) {  // PORT: where it is (it moves outside the step)
+		memcpy(pos, hsmoke(w, h)->pos, 3 * sizeof(float));
+		memcpy(R, hsmoke(w, h)->R, 9 * sizeof(float));
+		return;
+	}
 	if (h >= 0) {  // StaticCollisionBody::Interpolate 0x80075798
 		memcpy(pos, k_zero, 3 * sizeof(float));
 		memcpy(R, k_identity, 9 * sizeof(float));
@@ -805,6 +917,8 @@ static void body_backup(CollWorld* w, int h, float t) {
 static void body_set_position(CollWorld* w, int h, const float p[3]) {
 	if (h < 0)  // DynamicCollisionBody::SetPosition 0x80075950
 		carsim_set_position(hcar(w, h)->sim, p);
+	else if (is_smoke(h))
+		memcpy(hsmoke(w, h)->pos, p, 3 * sizeof(float));
 }
 
 static void body_recompute_aux(CollWorld* w, int h) {
@@ -815,6 +929,11 @@ static void body_recompute_aux(CollWorld* w, int h) {
 // CarCollisionBody::ApplyImpulse 0x800726f0: J scaled down for a body lighter than 1.85 t
 // (inverse mass over 0.540541, 0x8026f54c), into the rigid body with the inertia scale.
 static void body_apply_impulse(CollWorld* w, int h, const float j[3], const float r[3]) {
+	if (is_smoke(h)) {  // Smokeable::ApplyImpulse 0x801ab1cc: only while awake
+		if (hsmoke(w, h)->awake)
+			coll_smoke_apply_impulse(hsmoke(w, h), j, r);
+		return;
+	}
 	if (h >= 0)
 		return;  // StaticCollisionBody::ApplyImpulse: nothing
 	CwCar* k = hcar(w, h);
@@ -855,6 +974,9 @@ static void body_box(CollWorld* w, int h, float mn[2], float mx[2]) {
 	if (h < 0) {
 		memcpy(mn, hcar(w, h)->bbMin, 2 * sizeof(float));
 		memcpy(mx, hcar(w, h)->bbMax, 2 * sizeof(float));
+	} else if (is_smoke(h)) {
+		memcpy(mn, hsmoke(w, h)->bbMin, 2 * sizeof(float));
+		memcpy(mx, hsmoke(w, h)->bbMax, 2 * sizeof(float));
 	} else {
 		memcpy(mn, tbody(w, h)->bbMin, 2 * sizeof(float));
 		memcpy(mx, tbody(w, h)->bbMax, 2 * sizeof(float));
@@ -865,6 +987,8 @@ static CwPrim body_prim(CollWorld* w, int h) {
 	CwPrim p = {NULL, NULL};
 	if (h < 0)
 		p.poly = hcar(w, h)->vol->prim;
+	else if (is_smoke(h))
+		p.poly = hsmoke(w, h)->prim;
 	else
 		p.wafer = &tbody(w, h)->wafer;
 	return p;
@@ -961,9 +1085,14 @@ static void collision_add_impulse(CollWorld* w, CwWitness* x, const float p[3], 
 		w->impulseHook(w->impulseCtx, w, (int)(x - w->witness));
 	// The sparks and smoke by terrain (TerrainEffectEmitters::TriggerEffect, particles.c): the
 	// scrape inherits the slower body's velocity.
+	// Smokeable::IsTouchingACar 0x801ab058 (read by ConsiderSleeping through +0x154).
+	if (is_smoke(x->b) && x->a < 0)
+		hsmoke(w, x->b)->touchCar = w->clock;
+	if (is_smoke(x->a) && x->b < 0)
+		hsmoke(w, x->a)->touchCar = w->clock;
 	if (w->fxHook) {
-		const int ta = x->a < 0 ? 28 : tbody(w, x->a)->poly.terrain;
-		const int tb = x->b < 0 ? 28 : tbody(w, x->b)->poly.terrain;
+		const int ta = x->a < 0 ? 28 : is_smoke(x->a) ? hsmoke(w, x->a)->terrain : tbody(w, x->a)->poly.terrain;
+		const int tb = x->b < 0 ? 28 : is_smoke(x->b) ? hsmoke(w, x->b)->terrain : tbody(w, x->b)->poly.terrain;
 		float va[3], vb[3], wv[3];
 		body_velocities(w, x->a, va, wv);
 		body_velocities(w, x->b, vb, wv);
@@ -1037,10 +1166,22 @@ static void contact_crowbar(CollWorld* w, CwContact* ct, float t) {
 		find_wafer_normal(w, x, n, ct->b, ct->a);
 		for (int k = 0; k < 3; k++)
 			n[k] = -n[k];
+	} else if (body_type(ct->b) == 1 || body_type(ct->a) == 1) {
+		// Two dynamic bodies, one a smokeable: the other's velocity direction (A's as it is, B's
+		// reversed), so the car backs out the way it came; the positions' B - A if it is still.
+		const int other = body_type(ct->b) == 1 ? ct->a : ct->b;
+		float v[3], wv[3];
+		body_velocities(w, other, v, wv);
+		if (other == ct->b)
+			for (int k = 0; k < 3; k++)
+				v[k] = -v[k];
+		if (len3(v) > 1e-3f)
+			memcpy(n, v, sizeof v);
+		else
+			sub3(n, pB, pA);
+		normalize3(n);
 	} else {
-		// Two dynamic bodies. A smokeable or world object (type 1 / 2) on either side would take
-		// the other's velocity direction (not yet: no such bodies); two cars take the
-		// interpolated positions' B - A, normalised (bNormalize).
+		// Two cars: the interpolated positions' B - A, normalised (bNormalize).
 		sub3(n, pB, pA);
 		normalize3(n);
 	}
@@ -1213,7 +1354,7 @@ static void contact_impulse(CollWorld* w, CwContact* ct) {
 			vt[k] = rel[k] + n[k] * -vn;
 		if (0.0f <= vn)  // 0x8026f710
 			return;
-		float e = body_bounciness(A) < body_bounciness(B) ? body_bounciness(B) : body_bounciness(A);
+		float e = body_bounciness(w, A) < body_bounciness(w, B) ? body_bounciness(w, B) : body_bounciness(w, A);
 		if (car_side_wall_contact(w, A, rA, B, rB))
 			e *= 0.5f;  // 0x8026f714
 		const float imA = body_mass_inv(w, A), imB = body_mass_inv(w, B);
@@ -1227,8 +1368,9 @@ static void contact_impulse(CollWorld* w, CwContact* ct) {
 		if (j < jmin)
 			j = jmin;
 		// J = n x j; ConsiderImpulse(J, rB) on B, (-J, rA) on A.
-		float sB = body_consider(B);  // (J, rB)
-		float sA = body_consider(A);  // (-J, rA)
+		const float Jn[3] = {n[0] * j, n[1] * j, n[2] * j}, Jm[3] = {-Jn[0], -Jn[1], -Jn[2]};
+		float sB = body_consider(w, B, Jn, rB);
+		float sA = body_consider(w, A, Jm, rA);
 		if (sA == -57575.0f || sB == -57575.0f)  // 0x8026f71c
 			return;
 		bool stop = true;
@@ -1301,7 +1443,8 @@ static void contact_impulse(CollWorld* w, CwContact* ct) {
 		}
 		collision_add_impulse(w, x, p, JA, vtl);
 		// Collision +0x10 (CheckForWildCollision, not yet) is 0: no z removal for a car on four
-		// wheels. IsCarSmokeableWallContact: no smokeables.
+		// wheels. IsCarSmokeableWallContact: a smokeable with witnesses of its own against walls
+		// (+0x124) -- none here.
 		body_apply_impulse(w, B, JB, rB);
 		body_apply_impulse(w, A, JA, rA);
 		if (s == 1.0f || stop)
@@ -1515,7 +1658,8 @@ static bool body_list_before(CollWorld* w, int a, int b) {
 	body_box(w, b, bmn, bmx);
 	if (amx[0] != bmx[0])
 		return amx[0] < bmx[0];
-	const int ia = a < 0 ? -1 - a : CW_MAX_CARS + a, ib = b < 0 ? -1 - b : CW_MAX_CARS + b;
+	const int ia = a < 0 ? -1 - a : is_smoke(a) ? CW_MAX_CARS + CW_MAX_BODIES + a - CW_SMOKE_BASE : CW_MAX_CARS + a;
+	const int ib = b < 0 ? -1 - b : is_smoke(b) ? CW_MAX_CARS + CW_MAX_BODIES + b - CW_SMOKE_BASE : CW_MAX_CARS + b;
 	return ia < ib;
 }
 
@@ -1530,10 +1674,12 @@ static void maybe_create_witnesses(CollWorld* w, int slot) {
 		return;
 	if (topo_ready())
 		create_track_bodies(w, k);
-	int cand[CW_MAX_BODIES + CW_MAX_CARS], n = 0;
-	for (int j = -CW_MAX_CARS; j < CW_MAX_BODIES; j++) {
-		const int h = j < 0 ? CW_CAR_HANDLE(-1 - j) : j;  // the other cars, then the track bodies
-		if (h == self || (h >= 0 && !w->body[h].used) || (h < 0 && !hcar(w, h)->used))
+	int cand[CW_MAX_BODIES + CW_MAX_CARS + CW_MAX_SMOKE], n = 0;
+	for (int j = -CW_MAX_CARS; j < CW_MAX_BODIES + CW_MAX_SMOKE; j++) {
+		// the other cars, then the track bodies, then the smokeables
+		const int h = j < 0 ? CW_CAR_HANDLE(-1 - j) : j < CW_MAX_BODIES ? j : CW_SMOKE_HANDLE(j - CW_MAX_BODIES);
+		if (h == self || (is_track(h) && !w->body[h].used) || (h < 0 && !hcar(w, h)->used) ||
+		    (is_smoke(h) && !hsmoke(w, h)->used))
 			continue;
 		float mn[2], mx[2];
 		body_box(w, h, mn, mx);
@@ -1581,7 +1727,7 @@ static int car_order(CollWorld* w, int out[CW_MAX_CARS]) {
 // The stats of a resolved contact.
 static void resolve_stats(CollWorld* w, const CwContact* ct) {
 	const bool twoCars = ct->a < 0 && ct->b < 0;
-	const int rec = ct->b >= 0 ? tbody(w, ct->b)->poly.rec : ct->a >= 0 ? tbody(w, ct->a)->poly.rec : -1;
+	const int rec = is_track(ct->b) ? tbody(w, ct->b)->poly.rec : is_track(ct->a) ? tbody(w, ct->a)->poly.rec : -1;
 	w->stats.lastT = ct->t;
 	w->stats.lastRec = rec;
 	w->stats.carHits += twoCars;
@@ -1636,7 +1782,8 @@ static void do_timestep_collisions(CollWorld* w) {
 			moved[nm++] = ct.b;
 		res++;
 		for (int m = 0; m < nm; m++)
-			maybe_create_witnesses(w, -1 - moved[m]);
+			if (moved[m] < 0)  // PORT: a smokeable makes no witnesses of its own
+				maybe_create_witnesses(w, -1 - moved[m]);
 		// Every witness of either body with fewer than 2 resolutions this frame is tested again --
 		// once per moved body it involves, so a car-vs-car witness twice (retail's nested loop; the
 		// second test queues the same contact, which the next resolution's RemoveContacts drops).
@@ -1697,6 +1844,19 @@ bool coll_world_set_car(CollWorld* w, int slot, CollCarBody* body) {
 	k->vol = body;
 	k->lastPenetration = k->lastBlinkPass = -1.0f;
 	return true;
+}
+
+void coll_world_smoke_free(CollWorld* w, int i) {
+	if (i < 0 || i >= CW_MAX_SMOKE)
+		return;
+	const int h = CW_SMOKE_HANDLE(i);
+	for (int k = w->nOrder - 1; k >= 0; k--) {
+		const int x = w->order[k];
+		if (w->witness[x].a == h || w->witness[x].b == h)
+			witness_destroy(w, x);
+	}
+	contact_remove(w, h);
+	memset(&w->smoke[i], 0, sizeof w->smoke[i]);
 }
 
 // PORT: every witness, Collision and track body dropped.
