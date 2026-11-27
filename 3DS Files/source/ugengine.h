@@ -85,3 +85,9 @@ void ugengine_ai_set(int slot, float rpm, float maxRpm, float throttle, const fl
 // Silences the engine bus (the pause menu), or gives it back; muting also ends the traffic's
 // horns and drive-bys and holds new ones until unmuted.
 void ugengine_mute(bool mute);
+
+// The race's clock in seconds (Race +0x14), for MixUpdate's stopped mix (mixmgr.h).
+void ugengine_race_time(float secs);
+// The race coordinator's PostRace (8): the tuner classes' AdjustVolume gives 0 (the engines, the
+// shifting, the nitrous, the turbo, the skids, the road noise).
+void ugengine_post_race(bool on);

@@ -70,9 +70,8 @@
  * stream's volume map (+0x298, LoadInGameSoundBanks' AddStream: pnAmbStereoVolumeMaps ->
  * 0x802c0e80, pnAmbMonoVolumeMaps -> 0x802c0efc) at the channel (+0x24c, the stream ID / mono
  * channel); +0x228 stays 0x7fff for these. k_stereoVol / k_monoVol are those maps.
- * PORT: EAXMixMgr::AdjustVolume's global envelopes (pause, race state, the channel types' ducks)
- * aren't modelled: the levels are scaled by AMB_BED_SCALE / AMB_MONO_SCALE (by ear; a 0x5a81 bed
- * plays at 0.55 as before), on the SFX bus.
+ * EAXMixMgr::AdjustVolume (mixmgr.c) scales them by the mix's global channels 2 (the stereo bed,
+ * as the bed slots' pan, each frame) and 3 (the point source), on the SFX bus.
  * PORT: the point source's roll-off is linear (full inside the pair's first distance, none past
  * its second; the horizontal distance from the camera), as ugengine.c's 3D mixer stand-in.
  */
@@ -88,10 +87,9 @@
 #include "audio.h"
 #include "dbglog.h"
 #include "drivecam.h"
+#include "mixmgr.h"
 #include "trackinfo.h"
 
-#define AMB_BED_SCALE  0.778f  // 0x5a81 (the usual zone bed) -> 0.55
-#define AMB_MONO_SCALE 0.9f
 #define BANK_MAX      400   // room for a bank's streams (320 in the stereo bank, 92 in the mono)
 #define STEREO_IDS    31
 #define MONO_CHANNELS 22
@@ -387,7 +385,7 @@ static const u16 k_monoVol[22] = {
 	0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x0a73,
 	0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x0a73};
 static float bed_gain(int id) {
-	return AMB_BED_SCALE * (float)k_stereoVol[id] / 32767.0f;
+	return (float)k_stereoVol[id] / 32767.0f;
 }
 static const u8 k_stereoCh[31] = {75, 4, 4, 6, 75, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6};  // gnStrmChannelMap_AmbStereo 0x802befc8
 // gbV3AmbientMonoPointPositions 0x803427e0 (x, y of each zone's four; filled by a static
@@ -912,7 +910,7 @@ static void mono_update(float dt, const float eye[3], const float car[3]) {
 		s_monoOn = true;
 		s_monoNext = s_mono.off2[stream];
 		s_monoFade = 0.0f;
-		s_monoVol = AMB_MONO_SCALE * (float)k_monoVol[ch] / 32767.0f;
+		s_monoVol = (float)k_monoVol[ch] / 32767.0f;
 		alog("point source: channel %d stream %d at (%.0f, %.0f), %.0f..%.0f m", ch, stream, s_monoAt[0], s_monoAt[1],
 		     s_monoMin, s_monoMax);
 	}
@@ -924,7 +922,7 @@ mix:;
 	// The 3D mix: the distance's roll-off and the azimuth from the listener facing the car.
 	const float dx = s_monoAt[0] - eye[0], dy = s_monoAt[1] - eye[1];
 	mix_point(eye, car, dx, dy, sqrtf(dx * dx + dy * dy), s_monoMin, s_monoMax,
-	          s_monoVol * (s_monoFade < 0.0f ? 0.0f : s_monoFade));
+	          s_monoVol * (s_monoFade < 0.0f ? 0.0f : s_monoFade) * (mixmgr_global(0x7fff, MIX_G_AMB_MONO) / 32767.0f));
 }
 
 // PlaySpecialStream 0x801512d4: the special bank's stream for `id` on the point source's slot
@@ -1007,6 +1005,11 @@ static void plane_update(const float eye[3], const float car[3]) {
 void ambstream_update(float dt, int section, const float eye[3], const float car[3], float speed) {
 	if (!s_racing || s_paused)
 		return;
+	// EAXS_AmbStereoStream's AdjustVolume: the mix's channel 2 on both bed slots (their pan, which a
+	// start resets).
+	const float bed = mixmgr_global(0x7fff, MIX_G_AMB_STEREO) / 32767.0f;
+	audioMusicSetPan(AUDIO_MUSIC_AMB_A, bed, bed);
+	audioMusicSetPan(AUDIO_MUSIC_AMB_B, bed, bed);
 	if (s_specialOn && (audioMusicFinished(AUDIO_MUSIC_AMB_MONO) || audioMusicFailed(AUDIO_MUSIC_AMB_MONO))) {
 		audioMusicStop(AUDIO_MUSIC_AMB_MONO);
 		s_specialOn = false;

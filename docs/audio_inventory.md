@@ -67,8 +67,8 @@ Ported in `ambstream.c` (2026-11-25); its header comment has the retail details:
 - The mono bank's streams are 2-channel too. Some of its records have two parts, the first a
   stub of 1..8 samples; the second part plays after the first.
 - Ported since: the pre-race / countdown streams (IDs 0, 4) and the post-race win / loss
-  streams (IDs 1, 2; #104). The stream levels come from pnAmbStereoVolumeMaps / pnAmbMonoVolumeMaps (scaled; the mix's
-  global envelopes aren't modelled). The transition streams (gnAmbStereoTransitionMap: E1 / E2 ->
+  streams (IDs 1, 2; #104). The stream levels come from pnAmbStereoVolumeMaps / pnAmbMonoVolumeMaps, times the mix's
+  global channels 2 / 3 (docs/retail_mixer.md). The transition streams (gnAmbStereoTransitionMap: E1 / E2 ->
   28, K2 -> 29, M3 -> 30) are dead in retail: nothing reads the ID ReMapAmbientStereoCodes stores.
   Not ported: the 3D roll-off (linear).
 
@@ -110,6 +110,6 @@ These are logged as PORT in the code (TASKS.md #75):
 - `WIND_00` only.
 - AI engines play only within 100 m, to save voices.
 - The bank index for upgrade levels 2..3 is a guess.
-- SetMixType(4) isn't ported.
-- The trolleys' and the drag train's sound objects (TrolleySoundObject, TrainSoundObject) are
-  not ported yet (#106).
+- The mixer (EAXMixMgr, docs/retail_mixer.md) is ported, apart from mix type 7, car channel 5,
+  speech's type 9 and the music's duck / amp (AdjustVolDuckForMusic / AmpForMusic).
+- The drag train's sound object (TrainSoundObject) is not ported yet (#106).

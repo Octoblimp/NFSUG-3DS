@@ -82,6 +82,7 @@
 #include "trackworld.h"
 #include "worldflares.h"
 #include "ugengine.h"
+#include "mixmgr.h"
 #include "ambstream.h"
 #include "traffic.h"
 #include "trafficinter.h"
@@ -1432,6 +1433,9 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	s_pfxRaceType = ev->raceType;
 	memset(s_smokeTime, 0, sizeof s_smokeTime);
 	player_car_init(ev, cars ? cars[0] : NULL);
+	// EAXSound::StartingRace 0x80133fac: the mixer's race type (bIsDriftRace 1, bIsDragRace 2, else 3).
+	mixmgr_init(ev->raceType == QR_DRIFT ? MIX_DRIFT : ev->raceType == QR_DRAG ? MIX_DRAG : MIX_RACE);
+	ugengine_post_race(false);
 	// EAXTunerCar::Initialize 0x8013aaf4 for the player's car (#75).
 	if (s_simOn)
 		if (ugengine_start(gameDir, ev->carTypeInfo, ev->carConfig + 0x2e0, 1.0f))
@@ -1845,6 +1849,8 @@ void racescene_free(void) {
 	nis_free();
 	s_nisOn = s_nisCamOn = s_endOn = false;
 	ugengine_stop();
+	ugengine_post_race(false);
+	mixmgr_init(MIX_PAUSE);  // back to the front end's mix (LoadAemsFrontEnd)
 	ambstream_stop();
 	flares_free();  // before carshadow_free: it borrows carshadow's pack
 	worldflares_free();
@@ -2912,6 +2918,8 @@ void racescene_update(float dt, u32 held) {
 			                   wi.a >= 0 && wi.b >= 0);
 		}
 	}
+	ugengine_race_time(race_ticks_to_seconds(s_race.raceTime));
+	ugengine_post_race(s_rcState == RC_POST_RACE);
 	ugengine_update(dt);
 	s_fSound = svcGetSystemTick() - tSound;
 	const int sec = trackworld_drivable_section();

@@ -10,11 +10,22 @@
 #include "audio.h"
 #include "dbglog.h"
 #include "eaxa.h"
+#include "mixmgr.h"
 
 #define TRIGGERS 18 // EAXCommon's triggers, 0..0x11
 
 static int s_clipOf[TRIGGERS]; // trigger -> bank clip (BNKl entry), -1: none
 static bool s_ok;
+
+// EAXCommon::Play's AdjustVolume: the mix's global channel 5 (the front end's and the pause
+// menu's 12500). PORT: the race types leave channel 5 at 0, which would silence the post-race
+// screens' sounds; those (a level of 0) play at the front end's 12500.
+static float fe_gain(void) {
+	int v = mixmgr_global(0x7fff, MIX_G_FE);
+	if (v <= 0)
+		v = 12500;
+	return v / 32767.0f;
+}
 
 static void slog(const char* fmt, ...) {
 	char b[200];
@@ -142,14 +153,14 @@ void fesound_event(int event) {
 	if (!s_ok || t < 0 || t >= TRIGGERS || s_clipOf[t] < 0)
 		return;
 	// PORT: the bank entries' own tags 0x06 (90) and 0x13 (127) are not read; every sound plays at
-	// full level on the SFX bus, centred.
-	audioSfxBankPlay(AUDIO_FEBANK_COMMON, s_clipOf[t], AUDIO_BUS_SFX, 1.0f, 0.0f);
+	// the mix's level on the SFX bus, centred.
+	audioSfxBankPlay(AUDIO_FEBANK_COMMON, s_clipOf[t], AUDIO_BUS_SFX, fe_gain(), 0.0f);
 }
 
 void fesound_trigger(int trigger) {
 	if (trigger >= 0 && trigger < TRIGGERS) {
 		if (s_ok && s_clipOf[trigger] >= 0)
-			audioSfxBankPlay(AUDIO_FEBANK_COMMON, s_clipOf[trigger], AUDIO_BUS_SFX, 1.0f, 0.0f);
+			audioSfxBankPlay(AUDIO_FEBANK_COMMON, s_clipOf[trigger], AUDIO_BUS_SFX, fe_gain(), 0.0f);
 		return;
 	}
 	static bool told;

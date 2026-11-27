@@ -12,9 +12,17 @@
 #include "audio.h"
 #include "dbglog.h"
 #include "drivecam.h"
+#include "mixmgr.h"
 #include "rideinfo.h"
 #include "trackpath.h"
 #include "trackworld.h"
+
+// EAXMixMgr::AdjustVolume (mixmgr.c): every sound's volume through its car channel's level.
+static bool s_postRace;
+static int mixv(int vol, int ch) { return mixmgr_car(vol < 0 ? 0 : vol > 0x7fff ? 0x7fff : vol, ch); }
+// The tuner classes' AdjustVolume (EAXTunerCar, EAXSkids, EAXTurbo, EAXRoadNoise; the AI engines,
+// shifting and nitrous through the same virtual) also give 0 in the race coordinator's PostRace (8).
+static int tunerv(int vol, int ch) { return s_postRace ? 0 : mixv(vol, ch); }
 
 static void elog(const char* fmt, ...) {
 	char b[256];
@@ -176,6 +184,7 @@ static struct {
 	AemsInst shiftDis, shiftEng, shiftPlay;
 	int gear;
 	float shiftT, shiftAt, shiftEngageAt, shiftRpm;  // +0x220's clock, +0x1ca4, the engage, +0x1c60
+	float lastShift;                  // MixUpdate: the last upshift engage (shiftT)
 	int shiftSample;                                 // +0x1ca0: 1 up, 2 down (0 = none pending)
 	// EAXNitrous (+0x10b0).
 	AemsInst nos;
@@ -232,6 +241,9 @@ static struct {
 	int pov;                   // the drive camera's POV type (2 bumper)
 	bool thrOn;                // +0x1e94
 	float relT;                // +0x1e98: when the throttle was let go
+	float pressT;              // +0x1e9c: when it was pressed (MixUpdate)
+	float stopT;               // MixUpdate's under-6-mph latch (+0x1ea0), 0 = clear
+	float raceTime;            // the race's clock (Race +0x14), ugengine_race_time
 	float gr[8];               // CarPhysicsInfo +0x1d0: the gear ratios (0 R, 1 N, 2 first)
 	// Dyn-load (+0x161c interp, +0x17c0 value, +0x17c8 offset, +0x17cc state).
 	Interp dyn;
@@ -287,8 +299,34 @@ static void x_accel(float dt) {
 	s_x.clock += dt;
 	const bool on = s_e.thr > 0.1f;
 	if (s_x.thrOn && !on) s_x.relT = s_x.clock;
+	if (!s_x.thrOn && on) s_x.pressT = s_x.clock;
 	s_x.thrOn = on;
 }
+
+// MixUpdate 0x801427f4's mix types: flat out (10) and stopped (11).
+static void x_mix(float nrpm, int gear) {
+	const float mph = s_fx.speed * 2.237f;
+	// Flat out: the throttle held (pressed after its last release) 6 s, 6 s since a shift, over 6000
+	// RPM in fifth or higher (gear 6; 0 R, 1 N), over 150 mph.
+	if (s_x.thrOn && s_x.pressT > s_x.relT && s_x.clock > s_x.pressT + 6.0f && s_fx.shiftT > s_fx.lastShift + 6.0f &&
+	    nrpm > 6000.0f && gear >= 6 && mph > 150.0f)
+		mixmgr_set(MIX_FLAT_OUT, -1.0f, false);
+	else
+		mixmgr_end(MIX_FLAT_OUT);
+	// Stopped: under 6 mph latches the time; 3 s on, with the race over 3 s old.
+	if (mph < 6.0f) {
+		if (s_x.stopT == 0.0f)
+			s_x.stopT = s_x.clock > 0.0f ? s_x.clock : 1e-6f;
+	} else
+		s_x.stopT = 0.0f;
+	if (s_x.stopT != 0.0f && s_x.clock > s_x.stopT + 3.0f && s_x.raceTime > 3.0f)
+		mixmgr_set(MIX_STOPPED, -1.0f, false);
+	else
+		mixmgr_end(MIX_STOPPED);
+}
+
+void ugengine_race_time(float secs) { s_x.raceTime = secs; }
+void ugengine_post_race(bool on) { s_postRace = on; }
 
 // GenerateRampUpTime 0x8013fb1c: settings +0x40 / |the gear's ratio| x 1000 (N: first's; under
 // 0.01: first's).
@@ -468,7 +506,7 @@ void ugengine_fx_set(int gear, bool nitro, float speed, float yaw, const float s
 // FX_SHIFTING_01 { sample, volume, pitch 0x1000, azimuth, disengage, flag }.
 static void shift_play(AemsInst* slot, int sample, int vol, int dis) {
 	fx_release(slot);
-	int32_t p[6] = { clampi(sample, 0, 2), clampi(vol, 0, 0x7fff), 0x1000, 0, dis, 0 };
+	int32_t p[6] = { clampi(sample, 0, 2), tunerv(vol, MIX_CAR_ENGINE), 0x1000, 0, dis, 0 };
 	*slot = aemsCreate(aemsClass("FX_SHIFTING_01"), p);
 }
 
@@ -509,6 +547,9 @@ static void fx_shift(float nrpm, float dt) {
 			shift_play(&s_fx.shiftEng, 0, shift_attack(s_fx.shiftRpm), 0);
 		// The same step's ShiftPauseInit and the post-shift swell: settings +0x20 -> 0 over +0x1c ms.
 		s_x.shiftEvent = 1;
+		s_fx.lastShift = s_fx.shiftT;
+		// UpdateGearShiftState 1: ReceiveTrigger(Env_ShiftAttack) on the engine's channel.
+		mixmgr_envelope(MIX_CAR_ENGINE, &mix_env_shift_attack, mix_env_shift_attack.v1, mix_env_shift_attack.v2);
 		interp_init(&s_x.swell, rdf(s_e.set + 0x20), 0.0f, rd16(s_e.set + 0x1c));
 	}
 	if (s_fx.shiftSample && s_fx.shiftT > s_fx.shiftAt) {
@@ -524,13 +565,15 @@ static void fx_shift(float nrpm, float dt) {
 // UpdateNitrous 0x8013c7fc / EAXNitrous Play 0x8013c4c4, Stop 0x8013c67c, Update 0x8013c718:
 // FX_NITROUS_01 { variant, volume (settings +6), pitch 0x1000, rotation, stop }.
 static void fx_nitrous(int rot) {
-	int32_t p[5] = { 0, clampi(rd16(s_e.set + 6), 0, 0x7fff), 0x1000, rot, 0 };
+	int32_t p[5] = { 0, tunerv(rd16(s_e.set + 6), MIX_CAR_NITROUS), 0x1000, rot, 0 };
 	if (!s_fx.nosOn && s_fx.nitro) {
 		fx_release(&s_fx.nos);
 		s_fx.nos = aemsCreate(aemsClass("FX_NITROUS_01"), p);
 		s_fx.nosOn = true;
 		s_fx.nosStopping = false;
+		mixmgr_set(MIX_NITROUS, -1.0f, false);
 	} else if (s_fx.nosOn && !s_fx.nitro) {
+		mixmgr_end(MIX_NITROUS);
 		p[4] = 1;
 		if (s_fx.nos) aemsSetMemberData(s_fx.nos, p);
 		s_fx.nosOn = false;
@@ -581,7 +624,7 @@ static void fx_turbo(float nrpm, int rot, float dt) {
 		vol = vol * k_q15[(int)t] >> 15;
 	} else
 		s_fx.capT = 0.0f;
-	int32_t p[6] = { 0, clampi(vol, 0, 0x7fff), clampi((int)(s_fx.ratio * 1024.0f), 0, 0x2000), 0, rot,
+	int32_t p[6] = { 0, tunerv(vol, MIX_CAR_TURBO), clampi((int)(s_fx.ratio * 1024.0f), 0, 0x2000), 0, rot,
 		             clampi((int)nrpm, 0, 10000) };
 	if (!s_fx.spool)
 		s_fx.spool = aemsCreate(aemsClass("FX_TURBO_01"), p);
@@ -601,7 +644,7 @@ static void fx_turbo(float nrpm, int rot, float dt) {
 				s_fx.rng = s_fx.rng * 1664525u + 1013904223u;
 				sample = 2 + (int)(s_fx.rng >> 31);
 			}
-			int32_t b[6] = { sample, clampi((int)(rd16(s_fx.turboSet + 4) * s_fx.ratio), 0, 0x7fff), 0xfff, 0,
+			int32_t b[6] = { sample, tunerv((int)(rd16(s_fx.turboSet + 4) * s_fx.ratio), MIX_CAR_TURBO), 0xfff, 0,
 				             rot, clampi((int)nrpm, 0, 10000) };
 			fx_release(&s_fx.blow);
 			s_fx.blow = aemsCreate(aemsClass("FX_TURBO_01"), b);
@@ -628,7 +671,7 @@ static void fx_skids(void) {
 		const int fwd = (int)(unit(s / 16.0f) * 1024.0f);
 		const int side = moving ? (int)(unit((ayaw - 0.05f) / 0.30f) * unit(l / 4.0f) * 1024.0f) : 0;
 		const int back = moving ? (int)(unit(l / 12.0f) * 1024.0f) : 0;
-		const int vol = 0x6000;  // PORT: MASTER_SKID_VOL x the r13 layer volumes, not read
+		const int vol = tunerv(0x6000, MIX_CAR_SKIDS);  // PORT: MASTER_SKID_VOL x the r13 layer volumes, not read
 		int32_t p[14] = { vol, vol, vol, clampi(fwd, 0, 0x400), clampi(side, 0, 0x400), clampi(back, 0, 0x3ff), 0,
 			              s_fx.drift, 0x1000, 0x1000, 0x1000, clampi((int)(ayaw * 57.2957763671875f), 0, 180),
 			              clampi((int)(s_fx.speed * 2.237f), 0, 1000), 0 };
@@ -906,7 +949,7 @@ static void road_update(void) {
 			}
 			if (id >= 0 && s_w.road) {
 				const int tv = (int)slope(mph, 12, 60, 20000, 32767) * road_trans_vol(id) >> 15;
-				int32_t p[6] = { id, clampi(tv, 0, 0x7fff), clampi((int)slope(mph, 12, 60, 3600, 4400), 0, 0x1fff), az, 1, 0 };
+				int32_t p[6] = { id, tunerv(tv, MIX_CAR_ROAD), clampi((int)slope(mph, 12, 60, 3600, 4400), 0, 0x1fff), az, 1, 0 };
 				fx_release(&s_w.roadTrans[s]);
 				s_w.roadTrans[s] = aemsCreate(aemsClass("FX_ROADNOISE"), p);
 			}
@@ -919,12 +962,17 @@ static void road_update(void) {
 		if (loop[s] != s_w.loop[s]) {
 			fx_release(&s_w.roadLoop[s]);
 			s_w.loop[s] = loop[s];
+			// SendEnvelopeToMixer: a new loop swells the road's channel, 40% over 1 s, back over 2 s.
+			if (loop[s] >= 0) {
+				static const MixEnvelope k_roadEnv = { 1, { 0, 1000, 2000, 0, 0 }, 40.0f, 0.0f };
+				mixmgr_envelope(MIX_CAR_ROAD, &k_roadEnv, k_roadEnv.v1, k_roadEnv.v2);
+			}
 		}
 		if (loop[s] < 0 || !s_w.road)
 			continue;
 		const int lv = ground[s] ? (int)vol * k_roadVol[loop[s]] >> 15 : 0;
 		const int rumble = terrain[s] == 8 || terrain[s] == 9;
-		int32_t p[6] = { loop[s], clampi(lv, 0, 0x7fff), clampi((int)pitch, 0, 0x1fff), az, 0, rumble };
+		int32_t p[6] = { loop[s], tunerv(lv, MIX_CAR_ROAD), clampi((int)pitch, 0, 0x1fff), az, 0, rumble };
 		if (!s_w.roadLoop[s])
 			s_w.roadLoop[s] = aemsCreate(aemsClass("FX_ROADNOISE"), p);
 		else
@@ -1006,7 +1054,7 @@ void ugengine_collision_smoke(int witness, float start, float dv, const float po
 	// sample), GetImpactVolume (GetImpactSmokableVolumes: 0x7fff for all, x nImpactVolumes[7]).
 	const int sample = smoke_sample(category);
 	const int vol = (int)(k_impVol[7] * g);
-	int32_t p[5] = { clampi(vol, 0, 0x7fff), 0x1000, az, clampi(sample, 0, 0x32), clampi(inten, 0, 0x7f) };
+	int32_t p[5] = { mixv(vol, MIX_CAR_IMPACT), 0x1000, az, clampi(sample, 0, 0x32), clampi(inten, 0, 0x7f) };
 	c->sample = sample;
 	if (vol > 0)
 		c->impact = aemsCreate(aemsClass("IMPACT_SMOKABLE"), p);
@@ -1017,7 +1065,7 @@ void ugengine_collision_smoke(int witness, float start, float dv, const float po
 	// BarrelImpulseScale's scaling (+0x34c bit 4) is not traced.
 	if (category == 5 && awake && rolled && !*rolled && s_w.road) {
 		*rolled = true;
-		int32_t r[6] = { 3, clampi((int)(0x6000 * g), 0, 0x7fff), 0x1000, az, 1, 0 };
+		int32_t r[6] = { 3, mixv((int)(0x6000 * g), MIX_CAR_IMPACT), 0x1000, az, 1, 0 };
 		fx_release(&c->roll);
 		c->roll = aemsCreate(aemsClass("FX_ROADNOISE"), r);
 	}
@@ -1056,10 +1104,19 @@ void ugengine_collision(int witness, float start, float impulseSum, float scrape
 		// x 127. PORT: the Slopes are runtime values, not read: 1.5 .. 20 here.
 		const int inten = (int)(slope(impulseSum, 1.5f, 20.0f, 0.0f, 1.0f) * 127.0f);
 		const int vol = (int)(k_impVol[type] * g);
-		int32_t p[5] = { clampi(vol, 0, 0x7fff), 0x1000, az, clampi(sample, 0, 0x32), clampi(inten, 0, 0x7f) };
+		int32_t p[5] = { mixv(vol, MIX_CAR_IMPACT), 0x1000, az, clampi(sample, 0, 0x32), clampi(inten, 0, 0x7f) };
 		c->sample = sample;
 		if (vol > 0)
 			c->impact = aemsCreate(aemsClass("IMPACT_WORLD"), p);
+		// BeginMixerEnvelope (ShouldBeginMixerEnvelope): a glancing hit (the sound's type 0 with a car,
+		// 4 with the world) of intensity 120 or more swells the impacts' channel and ducks the car's
+		// own. PORT: its +0x34c bit 0 and +0x338 >= 80 gates are not traced.
+		if (inten >= 120 && (type == 0 || type == 4)) {
+			mixmgr_envelope(MIX_CAR_IMPACT, &mix_env_fast_attack, 35.0f, mix_env_fast_attack.v2);
+			static const int k_duck[7] = { 1, 2, 3, 4, 5, 6, 8 };
+			for (int k = 0; k < 7; k++)
+				mixmgr_envelope(k_duck[k], &mix_env_duck, -50.0f, mix_env_duck.v2);
+		}
 		elog("impact: %s %s, sample %d, impulse %.1f, intensity %d, vol %d", carHit ? "car" : "world",
 		     headOn ? "head-on" : "glancing", sample, (double)impulseSum, inten, vol);
 	}
@@ -1067,7 +1124,7 @@ void ugengine_collision(int witness, float start, float impulseSum, float scrape
 	// intensity over 2 .. 20 m/s, the volume r13-0x6e78 (PORT: 0x6000, not read).
 	if (s_w.scrape && !carHit) {
 		const int inten = (int)(slope(scrape, 2.0f, 20.0f, 0.0f, 1.0f) * 127.0f);
-		int32_t p[5] = { clampi((int)(0x6000 * g), 0, 0x7fff), 0x1000, az, 0, clampi(inten, 0, 0x7f) };
+		int32_t p[5] = { mixv((int)(0x6000 * g), MIX_CAR_IMPACT), 0x1000, az, 0, clampi(inten, 0, 0x7f) };
 		memcpy(c->scrapeP, p, sizeof c->scrapeP);
 		if (!c->scrape && scrape >= 2.0f)
 			c->scrape = aemsCreate(aemsClass("SCRAPE_WORLD"), p);
@@ -1087,7 +1144,7 @@ static void coll_update(float dt) {
 			if (aemsRefCount(c->roll) < 2)
 				fx_release(&c->roll);
 			else {
-				int32_t r[6] = { 3, clampi((int)(0x6000 * world_dist_gain(c->point)), 0, 0x7fff), 0x1000,
+				int32_t r[6] = { 3, mixv((int)(0x6000 * world_dist_gain(c->point)), MIX_CAR_IMPACT), 0x1000,
 				                 world_azim(c->point), 1, 0 };
 				aemsSetMemberData(c->roll, r);
 			}
@@ -1195,8 +1252,8 @@ static void ai_update(float dt) {
 		p[2] = s_w.ai[i].level;
 		p[4] = p[5] = clampi((int)(nrpm * 0.1024f), 0, 0x400);
 		p[6] = p[7] = clampi((int)(s_w.ai[i].avgThr * 1024.0f * 0.01f), 0, 0x400);
-		p[8] = clampi(eng, 0, 0x7fff);
-		p[9] = clampi(exh, 0, 0x7fff);
+		p[8] = tunerv(eng, MIX_CAR_AI);
+		p[9] = tunerv(exh, MIX_CAR_AI);
 		p[16] = rot;
 		p[17] = clampi(world_azim(s_w.ai[i].pos), 0, 0x10000);
 		// (settings +0x52 + 16383) x the Doppler (+0xcc; PORT 1) - 0x3fff + the car's offset.
@@ -1440,7 +1497,7 @@ static void cyl_setup(AmbCylinder* c, bool pillar, int key, const float pos[3], 
 	c->slot[s].id = id;
 	if ((pillar ? (vol * c->side) >> 15 : vol) == 0 || (pillar && pitch == 0))
 		return;
-	int32_t p[5] = { id, pillar ? 0 : clampi(vol, 0, 0x7fff), clampi(pitch, 0, 0x1fa0), az, 0 };
+	int32_t p[5] = { id, pillar ? 0 : mixv(vol, MIX_CAR_WORLD), clampi(pitch, 0, 0x1fa0), az, 0 };
 	c->slot[s].inst = aemsCreate(aemsClass("ENV_STATIC"), p);
 	c->slot[s].used = c->slot[s].inst != NULL;
 	s_am.nSpheres++;
@@ -1457,7 +1514,7 @@ static void cyl_update(AmbCylinder* c) {
 			continue;
 		}
 		const int vol = ((c->slot[k].vol * 0x3fff) >> 15) * c->side >> 15;
-		int32_t p[5] = { c->slot[k].id, clampi(vol, 0, 0x7fff), clampi(c->slot[k].pitch, 0, 0x1fa0),
+		int32_t p[5] = { c->slot[k].id, mixv(vol, MIX_CAR_WORLD), clampi(c->slot[k].pitch, 0, 0x1fa0),
 			             clampi(world_azim(c->slot[k].pos), 0, 0xffff), 0 };
 		aemsSetMemberData(*in, p);
 	}
@@ -1595,10 +1652,10 @@ static void amb_objects_update(void) {
 		p[3] = clampi(world_azim(s_am.obj[i].pos), 0, 0xffff);
 		if (bridge) {
 			p[2] = clampi((int)(amb_doppler(s_am.obj[i].pos) * 4097.0f), 0, 0x1fa0);
-			p[1] = clampi((mv * BRIDGE_SOUND_VOL >> 15) * BRIDGE_MASTER_VOL >> 15, 0, 0x7fff);
+			p[1] = mixv((mv * BRIDGE_SOUND_VOL >> 15) * BRIDGE_MASTER_VOL >> 15, MIX_CAR_WORLD);
 		} else {
 			p[2] = 0x1001;
-			p[1] = clampi((mv * FOUNTAIN_SOUND_VOL >> 15) * FOUNTAIN_MASTER_VOL >> 15, 0, 0x7fff);
+			p[1] = mixv((mv * FOUNTAIN_SOUND_VOL >> 15) * FOUNTAIN_MASTER_VOL >> 15, MIX_CAR_WORLD);
 		}
 		p[4] = 1;
 		aemsSetMemberData(*in, p);
@@ -1670,9 +1727,8 @@ void ugengine_trolleys(int n, const float pos[][3], const float vel[][3], int nC
 			s_trl.eng[i] = aemsCreate(aemsClass("ENV_STATIC_LVL"), q);
 		}
 		if (s_trl.eng[i]) {
-			// PORT: EAXMixMgr::AdjustVolume (SND_CHANNEL_TYPE_CAR 9) is not applied.
 			const int v = (mv * TROLLEY_SOUND_VOL >> 15) * TROLLEY_MASTER_VOL >> 15;
-			int32_t q[5] = { 1, clampi(v, 0, 0x7fff), pitch, az, 1 };
+			int32_t q[5] = { 1, mixv(v, MIX_CAR_WORLD), pitch, az, 1 };
 			aemsSetMemberData(s_trl.eng[i], q);
 		}
 		// The bell: a racer within 80 m and inside 45 degrees of where the trolley heads (the
@@ -1713,7 +1769,7 @@ void ugengine_trolleys(int n, const float pos[][3], const float vel[][3], int nC
 		}
 		if (s_trl.bell[i]) {
 			const int v = (int)((float)(mv * TROLLEY_BELL_VOL >> 15) * s_trl.fade[i]);
-			int32_t q[5] = { 0, clampi(v, 0, 0x7fff), pitch, az, 1 };
+			int32_t q[5] = { 0, mixv(v, MIX_CAR_WORLD), pitch, az, 1 };
 			aemsSetMemberData(s_trl.bell[i], q);
 		}
 	}
@@ -1736,12 +1792,14 @@ static void tunnel_woosh(int id, int vol) {
 	fx_release(&s_am.woosh);  // DestroyTunnelWoosh
 	s_am.wooshInterp = 1.0f;
 	s_am.wooshId = id;
-	int32_t p[5] = { id, clampi(vol, 0, 0x7fff), 0x1000, 0, 0 };
+	int32_t p[5] = { id, mixv(vol, MIX_CAR_WORLD), 0x1000, 0, 0 };
 	s_am.woosh = aemsCreate(aemsClass("ENV_STATIC"), p);
 	s_am.nWoosh++;
 }
 
 static void refl_destroy(void) {
+	if (s_am.refl)
+		mixmgr_end(MIX_TUNNEL);  // DestroyReflection 0x8014179c: EndMixType(4)
 	fx_release(&s_am.reflInst);
 	s_am.refl = false;
 }
@@ -1767,7 +1825,8 @@ static void tunnel_update(const int32_t eng[19], float nrpm, float dt) {
 			if (tunnel_should_woosh())
 				tunnel_woosh(0xb, TUNNEL_WOOSH_VOL);  // PlayTunnelEntranceSnd
 			// InitializeReflection 0x80141830 / Create_Reflection 0x801415dc: another PLAYER_CAR,
-			// fading in over 500 ms. PORT: SetMixType(4) (the mixer's tunnel mix) is not ported.
+			// fading in over 500 ms; SetMixType(4), the tunnel's mix.
+			mixmgr_set(MIX_TUNNEL, -1.0f, false);
 			s_am.refl = true;
 			s_am.reflT = 0.0f;
 			int32_t p[19] = { 0 };
@@ -1806,7 +1865,7 @@ static void tunnel_update(const int32_t eng[19], float nrpm, float dt) {
 		if (aemsRefCount(s_am.woosh) < 2)
 			fx_release(&s_am.woosh);  // DestroyTunnelWoosh: the sample is done
 		else {
-			int32_t p[5] = { s_am.wooshId, clampi((int)(TUNNEL_WOOSH_VOL * s_am.wooshInterp), 0, 0x7fff), 0x1000,
+			int32_t p[5] = { s_am.wooshId, mixv((int)(TUNNEL_WOOSH_VOL * s_am.wooshInterp), MIX_CAR_WORLD), 0x1000,
 				             0, 0 };
 			aemsSetMemberData(s_am.woosh, p);
 		}
@@ -1884,7 +1943,8 @@ static void wind_update(float dt) {
 		vol[k] = clampi((int)(ratio * 11000.0f / (1.0f + world_dist(src) / 20.0f)), 0, 0x7fff);
 		az[k] = clampi(world_azim(src), 0, 0xffff);
 	}
-	int32_t p[7] = { 0, vol[0], 0x1000, az[0], vol[1], az[1], clampi((int)(ratio * 1040.0f), 0, 0x410) };
+	int32_t p[7] = { 0, mixv(vol[0], MIX_CAR_WIND), 0x1000, az[0], mixv(vol[1], MIX_CAR_WIND), az[1],
+		             clampi((int)(ratio * 1040.0f), 0, 0x410) };
 	aemsSetMemberData(s_w.windInst, p);
 }
 
@@ -1931,7 +1991,7 @@ static float tr_doppler(int i) {
 // r13-0x6e84 is TRAFFIC_HORN_VOLUME (0x6590; +0x2d0 as 1). PORT: the 3D mixer's distance adjust as
 // world_dist_gain.
 static void tr_horn_params(int i, int32_t p[5]) {
-	p[1] = clampi((int)(0x6590 * world_dist_gain(s_tr.car[i].pos)), 0, 0x7fff);
+	p[1] = mixv((int)(0x6590 * world_dist_gain(s_tr.car[i].pos)), MIX_CAR_WORLD);
 	p[2] = clampi((int)(tr_doppler(i) * 4096.0f), 0, 0x1fa0);
 	p[3] = clampi(world_azim(s_tr.car[i].pos), 0, 0xffff);
 	p[4] = 0;
@@ -1963,7 +2023,7 @@ static void traffic_update(float dt) {
 				int32_t q[5];
 				q[0] = (int)(tr_rand() * 3.0f);
 				if (q[0] > 2) q[0] = 2;
-				q[1] = clampi((int)(0x3a98 + f * (0x6784 - 0x3a98)), 0, 0x7fff);
+				q[1] = mixv((int)(0x3a98 + f * (0x6784 - 0x3a98)), MIX_CAR_WORLD);
 				q[2] = clampi((int)(f * 1100.0f) + 0xd48, 0, 0x1fa0);
 				q[3] = clampi(world_azim(p), 0, 0xffff);
 				q[4] = 0;
@@ -2058,6 +2118,8 @@ void ugengine_update(float dt) {
 		rot = clampi(rot, 0, 0x400);
 		const int gear = s_fx.newGear;
 		x_accel(dt);
+		x_mix(nrpm, gear);
+		mixmgr_update(dt);
 		x_dyn(nrpm, gear, dt);
 		if (s_x.chatBank) x_chatter(nrpm, rot, dt);
 		// UpdateEngineVol 0x8013f4bc.
@@ -2098,8 +2160,8 @@ void ugengine_update(float dt) {
 		p[2] = s_e.level;
 		p[4] = p[5] = clampi((int)(nrpm * 0.1024f), 0, 0x400);
 		p[6] = p[7] = clampi((int)(s_e.avgThr * 1024.0f * 0.01f), 0, 0x400);
-		p[8] = clampi((int)eng, 0, 0x7fff);
-		p[9] = clampi((int)exh, 0, 0x7fff);
+		p[8] = tunerv((int)eng, MIX_CAR_ENGINE);
+		p[9] = tunerv((int)exh, MIX_CAR_ENGINE);
 		p[16] = rot;
 		p[17] = 0;  // the azimuth: the player's car is straight ahead of the listener
 		p[18] = clampi(rd16(s_e.set + 0x52), -0x3fff, 0x3fff);
@@ -2233,11 +2295,18 @@ void ugengine_fe(const char* gameDir, const u8* cti, float dt) {
 			fe_end(0, c);  // the garage left: the idle stops
 	s_fd.shown = cti != NULL;
 	fe_update(dt);
+	mixmgr_update(dt);
 	aemsUpdate(dt);
 }
 
 void ugengine_mute(bool mute) {
 	audioSetBusVolume(AUDIO_BUS_ENGINE, mute ? 0.0f : s_e.gain);
+	// EnterPauseMenu / ExitPauseMenu: SetGlobalMixType(8) / EndGlobalMixType(8).
+	if (mute)
+		mixmgr_set_global(MIX_PAUSE, -1.0f);
+	else
+		mixmgr_end_global(MIX_PAUSE);
+	mixmgr_update(0.0f);
 	// The traffic's horns and drive-bys are on the SFX bus, which the pause menu's own sounds use:
 	// pausing ends each (EndCarHonk, as the honk's time running out) and starts none until the
 	// race goes on (user, 2026-11-25: the horns kept sounding over the pause menu).
