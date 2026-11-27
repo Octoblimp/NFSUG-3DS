@@ -71,7 +71,7 @@ mixmgr.c `k_types` has the full table.
 | 3 | any other race | 1 | 1.5 / 1.5 |
 | 4 | tunnel (InitializeReflection .. DestroyReflection) | 5 | 0.1 / 0.3 |
 | 5 | nitrous (UpdateNitrous) | 10 | 0 / 0.5 |
-| 7 | MixUpdate: car +0x18 → +0x60 is 6 or 7 (unknown) | 50 | 0 / 0.2 |
+| 7 | the jump camera: MixUpdate, the player's zone (+0x60) 6 or 7 ([retail_jump_camera.md](retail_jump_camera.md)) | 50 | 0 / 0.2 |
 | 8 | the front end and the pause menu | 100 | 0 / 0 |
 | 9 | speech (PlaySpeechStream, speech volume over 0.2) | 101 | 0.75 / 1.0 |
 | 10 | flat out | 3 | 5 / 0.5 |
@@ -106,7 +106,7 @@ Each update sets or ends types 10, 11 and 7:
   - speed × 2.237 over 150 mph.
 - **Type 11 (stopped).** Under 6 mph latches the time, and over 6 mph clears the latch. The type is
   set when the latch is more than 3 s old and the race time (Race +0x14 × 0.00025) is over 3 s.
-- **Type 7.** Set when car +0x18 → +0x60 is 6 or 7. The port does not have it.
+- **Type 7.** Set when car +0x18 (the Player) → +0x60, the zone, is 6 or 7: the jump camera.
 
 ## Envelopes (ReceiveTrigger 0x8014fdb8)
 
@@ -158,7 +158,8 @@ UpdateMasterVolume runs AdjustVolDuckForMusic and AmpForMusic. They depend on EA
   - the shift, road and collision envelopes;
   - the nitrous and tunnel mixes;
   - MixUpdate's types 10 and 11;
-  - pause (`ugengine_mute`), which sets and ends type 8.
+  - pause (`ugengine_mute`), which sets and ends type 8;
+  - the jump camera's type 7 (`ugengine_jump_zone`, from jumpcam.c's zone).
 - **ambstream.c** sets the bed slots' pan to channel 2 and multiplies the point source by
   channel 3. These replace the old by-ear scales.
 - **fesound.c** plays at channel 5's level.
@@ -167,7 +168,6 @@ UpdateMasterVolume runs AdjustVolDuckForMusic and AmpForMusic. They depend on EA
 - **racescene.c** sets the race type at the start, type 8 at the free, the race time, and the
   post-race flag.
 - **Not ported:**
-  - type 7;
   - car channel 5;
   - type 9 (speech);
   - the duck and amp for music;

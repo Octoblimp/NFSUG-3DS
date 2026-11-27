@@ -91,3 +91,6 @@ void ugengine_race_time(float secs);
 // The race coordinator's PostRace (8): the tuner classes' AdjustVolume gives 0 (the engines, the
 // shifting, the nitrous, the turbo, the skids, the road noise).
 void ugengine_post_race(bool on);
+// MixUpdate 0x801427f4: mix type 7 while the player's zone (Player +0x60) is 6 or 7, the jump
+// camera (jumpcam.c).
+void ugengine_jump_zone(int zone);

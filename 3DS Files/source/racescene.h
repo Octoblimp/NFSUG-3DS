@@ -60,6 +60,8 @@ void racescene_debug_nis(int section);
 // The intro NIS before the countdown (#104): on for a fresh race, off for a restart (retail
 // restarts in place). Before racescene_load.
 void racescene_set_intro_nis(bool on);
+// The Jump Cameras slider (TheRaceParameters +0x122, 0 off .. 255): jumpcam.c's thresholds.
+void racescene_set_jump_cam(int slider);
 void racescene_debug_countdown_step(float secs);
 // RaceCoordinator's post-race state (8): the race has finished and its loading wait has run.
 bool racescene_post_race(void);

@@ -92,6 +92,7 @@
 #include "particles.h"
 #include "worldobj.h"
 #include "smokeable.h"
+#include "jumpcam.h"
 #include "testinput.h" // last: routes the hid calls through the test hook
 
 #define CAM_ASPECT (400.0f / 240.0f)
@@ -184,6 +185,7 @@ static void drift_lap_pos_cb(void* ctx, int lap, int pos) {
 	drift_set_lap_pos(lap, pos);
 }
 static bool s_drag;
+static int s_jumpSlider = 0x80, s_track;  // TheRaceParameters +0x122 (the Jump Cameras slider), the track
 // The catch-up rubber band's player side (aidriver.c decide_boost_factor): the options, and
 // Player::UpdateGameState 0x80031370's speed ratio (Player +0xa8 Average(10), +0xac the 1 s timer).
 static bool s_catchUpOpt;  // TheRaceParameters +0x128
@@ -1540,6 +1542,8 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	s_nisOn = s_nisSkip = s_nisCamOn = false;
 	snprintf(s_nisDir, sizeof s_nisDir, "%s", gameDir);
 	s_nisTrack = ev->track;
+	s_track = ev->track;
+	jumpcam_reset();
 	s_nisMarker = ev->dragLength;
 	s_endOn = false;
 	if (s_introWanted && s_simOn && !s_drag && nis_load(gameDir)) {
@@ -1810,6 +1814,39 @@ void racescene_debug_finish_after(float secs) {
 
 void racescene_set_intro_nis(bool on) {
 	s_introWanted = on;
+}
+
+void racescene_set_jump_cam(int slider) {
+	s_jumpSlider = slider;
+}
+
+// Car::FinishMovement's jump camera (jumpcam.c), on last frame's car. Returns the world's
+// timestep: World::GetTimestep's dt x the time scale (0.4 in zones 6 and 7).
+static float jump_cam_step(float dt) {
+	if (!s_simOn)
+		return dt;
+	JumpCamCar c;
+	memset(&c, 0, sizeof c);
+	carsim_position(&s_sim, c.pos);
+	carsim_velocity(&s_sim, c.vel);
+	c.speed = carsim_speed(&s_sim);
+	c.wheelsOnGround = carsim_wheels_on_ground(&s_sim);
+	c.restHeight = carsim_rest_height(&s_sim);
+	c.downforce = s_sim.info.mass > 0.0f ? 0.3f * c.speed * (s_sim.info.a1 + s_sim.info.a2) / s_sim.info.mass : 0.0f;
+	c.drag = s_drag;
+	c.slider = s_jumpSlider;
+	// RequestZone: the coordinator Racing (4), no NIS (one player here). PORT: nor with the debug
+	// camera on.
+	c.allowed = s_rcState == RC_RACE_IN_PROGRESS && !s_nisOn && !s_debugCam;
+	c.track = s_track;
+	c.route = s_routeOn ? tr_location_route(&s_route) : NULL;
+	c.point = s_routeOn ? tr_location_point(&s_route) : NULL;
+	const int was = jumpcam_zone();
+	const float sdt = jumpcam_update(&c, dt);
+	const int zone = jumpcam_zone();
+	if (zone != was)
+		ugengine_jump_zone(zone);  // MixUpdate: mix type 7 in zones 6 and 7
+	return sdt;
 }
 
 void racescene_debug_countdown_step(float secs) {  // PORT test hook
@@ -2786,6 +2823,7 @@ static float drift_finish_cb(void* ctx) {
 void racescene_update(float dt, u32 held) {
 	if (!s_ready)
 		return;
+	dt = jump_cam_step(dt);
 	const u32 down = hidKeysDown();
 	if ((down & KEY_SELECT) && s_simOn) {
 		s_debugCam = !s_debugCam;
@@ -2830,8 +2868,12 @@ void racescene_update(float dt, u32 held) {
 		cam_input(held);
 		cam_update(dt);
 		memcpy(eye, s_cam.eye, sizeof(eye));
-	} else
+	} else {
 		drivecam_eye(&s_dcam, eye);
+		float look[3], cp[3];
+		carsim_position(&s_sim, cp);
+		jumpcam_view(cp, eye, look);  // ChangeCameraMover 0xf / 0x10 in zones 6 and 7
+	}
 	// AnimationControllerCameraMover::Update: the intro NIS's cut, while one plays.
 	s_nisCamOn = s_nisOn && nis_camera(s_nisEye, s_nisLook, s_nisUp, &s_nisFov);
 	if (s_nisCamOn && (int)(nis_time() * 2.0f) != (int)((nis_time() - dt) * 2.0f)) {
@@ -3071,6 +3113,10 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	} else {
 		drivecam_look(&s_dcam, eye, look, up);
 		fov = drivecam_fov(&s_dcam);
+		float cp[3];
+		carsim_position(&s_sim, cp);
+		if (jumpcam_view(cp, eye, look))  // the TrackCarCameraMover of zones 6 and 7: world up
+			up[0] = up[1] = 0.0f, up[2] = 1.0f;
 	}
 	C3D_Mtx proj, view, vp;
 	C3D_Mtx monoProj, monoVp;

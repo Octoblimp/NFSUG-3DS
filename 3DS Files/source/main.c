@@ -113,6 +113,7 @@ static int g_dbgCareerWin;
 // Test hook DebugCareerEvent=N: the first career race from the map runs event N instead (logged).
 static int g_dbgCareerEvent;
 static int g_dbgAutoDrive;  // PORT test hook: DebugAutoDrive=1 (racescene_debug_auto_drive)
+static int g_dbgJumpCam = -1;  // PORT test hook: DebugJumpCam= forces the Jump Cameras slider (0..255)
 static int g_dbgChyronEvery; // PORT test hook: DebugChyronEvery=N: the chyron again every N s
 static int g_dbgChyronSong = -1; // PORT test hook: DebugChyronSong=N: every chyron shows song N
 // PORT, a test hook: "DebugTraffic=N" (1..3) makes a quick race's traffic density N whatever the
@@ -283,6 +284,8 @@ static void load_config(int argc, char** argv) {
 			g_dbgCareerEvent = atoi(line + 17);
 		} else if (!strncasecmp(line, "DebugTradeIn=", 13)) {
 			g_dbgTradeIn = atoi(line + 13);
+		} else if (!strncasecmp(line, "DebugJumpCam=", 13)) {
+			g_dbgJumpCam = atoi(line + 13);
 		} else if (!strncasecmp(line, "DebugAutoDrive=", 15)) {
 			g_dbgAutoDrive = atoi(line + 15);
 		} else if (!strncasecmp(line, "DebugChyronEvery=", 17)) {
@@ -18978,6 +18981,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	racescene_debug_nis(g_dbgNis);
 	ld_frame();
 	racescene_set_intro_nis(!restart);  // InitForRace: the PreRace state on a fresh race
+	racescene_set_jump_cam(g_dbgJumpCam >= 0 ? g_dbgJumpCam : g_optJumpCam);  // ScrollJumpCamera 0x800cc84c: TheRaceParameters +0x122
 	const bool loaded = start_quick_race(g_gameDir, ev, cars);
 	carbuild_free(&car);
 	for (int i = 0; i < ev->numOpponents && i < OPP_MAX; i++)

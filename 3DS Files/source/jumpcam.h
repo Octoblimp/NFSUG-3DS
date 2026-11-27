@@ -1,0 +1,40 @@
+/* NFSUG-3DS jumpcam.h -- new for UG1: the jump cameras, Player zones 6 and 7
+ * (docs/retail_jump_camera.md).
+ *
+ * Retail (SpeedPS.elf): Car::FinishMovement 0x80024f3c predicts a jump (AverageAir 0x80028f70)
+ * every 8th frame. When the jump is fast, high and long enough for the Jump Cameras slider
+ * (TheRaceParameters +0x122), Player::RequestZone 0x8002d2d0 enters zone 6. Zone 6 slows the world
+ * to 0.4 (World::SetTimeScale, at most 8 s of real time) and puts a TrackCarCameraMover
+ * (ChangeCameraMover 0xf) at the road's edge ahead. Halfway through the predicted air time the
+ * camera crosses to the other edge (zone 7, mover 0x10). Landing ends the zone
+ * (ClearZone 0x8002d82c). MixUpdate sets mix type 7 while the zone is 6 or 7.
+ */
+#pragma once
+#include <stdbool.h>
+
+#include "trackroute.h"
+
+// What FinishMovement and RequestZone read.
+typedef struct {
+	float pos[3];       // Car +0x5c
+	float vel[3];       // Car +0x6c
+	float speed;        // Car +0x3d0
+	int wheelsOnGround; // Car +0x3c8
+	float restHeight;   // PORT: carsim_rest_height (AverageAir averages the four wheels' bottoms)
+	float downforce;    // AverageAir: 0.3 x speed x (CarPhysicsInfo +0x264 + +0x268) / +0x110
+	bool drag;          // Car +0x38 == 1
+	int slider;         // TheRaceParameters +0x122: the Jump Cameras slider, 0 (off) .. 255
+	bool allowed;       // RequestZone: the race coordinator Racing (4), no NIS, one player
+	int track;          // TheRaceParameters: the track number (1001 / 1002 have an excluded spot)
+	const TrackRoute* route;     // PORT: the player's place on the routes (retail: its FuturePoints)
+	const TrackRoutePoint* point;
+} JumpCamCar;
+
+// Clears the zone and the time scale (a new race, or the race's end).
+void jumpcam_reset(void);
+// One frame of real time `dt`. Returns the world's timestep (World::GetTimestep: dt x the scale).
+float jumpcam_update(const JumpCamCar* c, float dt);
+// The zone: 0 none, 6 the jump camera, 7 its second shot.
+int jumpcam_zone(void);
+// The jump camera's eye and look (TrackCarCameraMover), when the zone is 6 or 7.
+bool jumpcam_view(const float carPos[3], float eye[3], float look[3]);

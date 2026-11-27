@@ -19,7 +19,7 @@ enum {
 	MIX_RACE = 3,     // any other race
 	MIX_TUNNEL = 4,   // InitializeReflection 0x80141830 .. DestroyReflection 0x8014179c
 	MIX_NITROUS = 5,  // UpdateNitrous 0x8013c7fc, while the nitrous plays
-	MIX_7 = 7,        // MixUpdate 0x801427f4: the car's +0x18 +0x60 is 6 or 7 (PORT: not ported)
+	MIX_7 = 7,        // MixUpdate 0x801427f4: the player's zone (+0x60) is 6 or 7, the jump camera
 	MIX_PAUSE = 8,    // the front end (LoadAemsFrontEnd) and the pause menu (EnterPauseMenu)
 	MIX_SPEECH = 9,   // PlaySpeechStream 0x80131168 until the speech ends
 	MIX_FLAT_OUT = 10,  // MixUpdate: over 150 mph in fifth or higher, the throttle held 6 s

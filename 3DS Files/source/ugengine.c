@@ -328,6 +328,14 @@ static void x_mix(float nrpm, int gear) {
 void ugengine_race_time(float secs) { s_x.raceTime = secs; }
 void ugengine_post_race(bool on) { s_postRace = on; }
 
+// MixUpdate's type 7: SetMixType(7, DAT_8027f518 -1: its own fade-in) / EndMixType(7).
+void ugengine_jump_zone(int zone) {
+	if (zone == 6 || zone == 7)
+		mixmgr_set(MIX_7, -1.0f, false);
+	else
+		mixmgr_end(MIX_7);
+}
+
 // GenerateRampUpTime 0x8013fb1c: settings +0x40 / |the gear's ratio| x 1000 (N: first's; under
 // 0.01: first's).
 static float dyn_ramp(int gear) {
