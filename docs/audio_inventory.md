@@ -111,8 +111,8 @@ These are logged as PORT in the code (TASKS.md #75):
 - `WIND_00` only.
 - AI engines play only within 100 m, to save voices.
 - The bank index for upgrade levels 2..3 is a guess.
-- The mixer (EAXMixMgr, docs/retail_mixer.md) is ported, apart from mix type 7, car channel 5,
-  speech's type 9 and the music's duck / amp (AdjustVolDuckForMusic / AmpForMusic).
+- The mixer (EAXMixMgr, docs/retail_mixer.md) is ported in full: the mix types (7 and speech's 9
+  included), the envelopes, and the music's duck / amp. Car channel 5 is unused in retail.
 - The drag train (TrainSoundObject 0x8014d04c): ID 3 waits until the nearest train object is within
   350 m (st3DMCTL_DragTrainSndObj +0x58) and is panned at it at its own level (+0x5c, 200 m, is under
   +0x58, so no roll-off is taken from it).
