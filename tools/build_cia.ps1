@@ -113,8 +113,8 @@ if ($python) {
 
 # The HOME Menu banner, its sound and the icon (3DS Files\meta\nfsug), from
 # the PC data. Without the PC files the committed copies are used.
-# UG1: make_banner.py (NFSU2-3DS's builds the CGFX banner from UG2 car data)
-# is not ported yet; until it is, the Makefile's flat meta/banner.png is used.
+# UG1: make_banner.py (from NFSU2-3DS's) spins Global/GlobalB.lzc's NFSU_LOGO
+# and plays an engine pull with the turbo's blow-off (TASKS.md #6).
 $makeBanner = Join-Path $PSScriptRoot "make_banner.py"
 if ($python -and (Test-Path $makeBanner)) {
     & $python.Source $makeBanner
