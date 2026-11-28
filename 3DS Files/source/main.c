@@ -115,6 +115,7 @@ static int g_dbgCareerWin;
 static int g_dbgCareerEvent;
 static int g_dbgAutoDrive;  // PORT test hook: DebugAutoDrive=1 (racescene_debug_auto_drive)
 static int g_dbgMotionBlur;  // PORT test hook: DebugMotionBlur=1 (racescene_debug_motion_blur)
+static int g_dbgLightStreaks;  // PORT test hook: DebugLightStreaks=1 (racescene_debug_light_streaks)
 static int g_dbgJumpCam = -1;  // PORT test hook: DebugJumpCam= forces the Jump Cameras slider (0..255)
 static int g_dbgChyronEvery; // PORT test hook: DebugChyronEvery=N: the chyron again every N s
 static int g_dbgChyronSong = -1; // PORT test hook: DebugChyronSong=N: every chyron shows song N
@@ -317,6 +318,9 @@ static void load_config(int argc, char** argv) {
 		} else if (!strncasecmp(line, "DebugMotionBlur=", 16)) {
 			g_dbgMotionBlur = atoi(line + 16);
 			ulog("config: DebugMotionBlur=%d (test hook: the motion blur on in races)", g_dbgMotionBlur);
+		} else if (!strncasecmp(line, "DebugLightStreaks=", 18)) {
+			g_dbgLightStreaks = atoi(line + 18);
+			ulog("config: DebugLightStreaks=%d (test hook: the light streaks on in races)", g_dbgLightStreaks);
 		} else if (!strncasecmp(line, "DebugStereo=", 12)) {
 			g_dbgStereo = (float)atof(line + 12);
 		} else if (!strncasecmp(line, "FullTrackMap=", 13)) {
@@ -18986,6 +18990,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	racescene_set_difficulty(qr_difficulty_info(g_globalB, g_globalBLen));
 	racescene_debug_auto_drive(g_dbgAutoDrive != 0);  // before the car is built (its test turbo / nitrous)
 	racescene_debug_motion_blur(g_dbgMotionBlur != 0);
+	racescene_debug_light_streaks(g_dbgLightStreaks != 0);
 	racescene_debug_nis(g_dbgNis);
 	ld_frame();
 	racescene_set_intro_nis(!restart);  // InitForRace: the PreRace state on a fresh race

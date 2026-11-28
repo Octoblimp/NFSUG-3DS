@@ -22,6 +22,12 @@ void smear_update(bool on, float dt, const float eye[3], const float right[3], c
 // slow, off, or no memory). Leaves `target` bound.
 bool smear_draw(C3D_RenderTarget* target);
 
+// The eye's frame (or any 240-wide RGBA8 target's) as a texture: the capture smear_draw() takes,
+// made here when `copied` is false. 256 x 512 RGBA8 (256 x 1024 for 800 rows), the target's 240
+// columns and its rows at the top, as smear.c maps it; `target` is left bound. NULL without
+// memory. The light trails (trails.c) composite through it.
+const C3D_Tex* smear_capture(C3D_RenderTarget* target, bool copied);
+
 // For the log: the last frame's speed factor (0..1), the nitrous ramp (0..NOStimer) and its
 // state (0 off, 1 rising, 2 falling, 3 full).
 void smear_debug(float* speedK, float* nosT, int* nosState);

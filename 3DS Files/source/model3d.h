@@ -59,6 +59,9 @@ typedef enum { MODEL3D_OPAQUE, MODEL3D_BLENDED } Model3DPass;
 // Binds the scene program and its fixed state; call before a run of model3d_draw calls. The
 // caller restores its own state afterwards (C2D_Prepare for citro2d).
 void model3d_begin(void);
+// model3d_begin's state again without its tick of the texture animations: after another pass
+// (trails.c's quad) has bound its own program and state mid-frame.
+void model3d_resume(void);
 // Draws one pass of `m` with `mvp` (projection x view x model).
 void model3d_draw(const Model3D* m, const C3D_Mtx* mvp, Model3DPass pass);
 // NFSUG-3DS (#67): the same for only the batches in [lo0, hi0) and [lo1, hi1) -- a track

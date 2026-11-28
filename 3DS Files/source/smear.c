@@ -274,6 +274,14 @@ static void capture(C3D_RenderTarget* target) {
 	C3D_FrameDrawOn(target);
 }
 
+const C3D_Tex* smear_capture(C3D_RenderTarget* target, bool copied) {
+	if (!target || !bindBuffer(target->frameBuf.height))
+		return NULL;
+	if (!copied)
+		capture(target);
+	return &s.tex;
+}
+
 bool smear_draw(C3D_RenderTarget* target) {
 	if (s.speedK < 1.0f / 255.0f || !target || !init() || !bindBuffer(target->frameBuf.height))
 		return false;

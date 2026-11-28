@@ -63,6 +63,7 @@
 #include "carshadow.h"
 #include "skids.h"
 #include "smear.h"
+#include "trails.h"
 #include "flares.h"
 #include "carsim.h"
 #include "collision.h"
@@ -152,6 +153,7 @@ static RaceStats s_stats;  // FEDatabase's cFinishedRaceStats (0x8033c510)
 static float s_playerRep;  // the player's DriverInfo +0x730 (racescene_set_player_reputation)
 static bool s_dbgAutoDrive;  // PORT test hook (racescene_debug_auto_drive)
 static bool s_dbgMotionBlur;  // PORT test hook (racescene_debug_motion_blur)
+static bool s_dbgLightStreaks;  // PORT test hook (racescene_debug_light_streaks)
 static int s_dbgNis;  // PORT test hook (racescene_debug_nis): the intro NIS scene, 0 picked
 static float s_dbgFinishSecs;  // PORT test hook (racescene_debug_finish_after)
 // The opponents' AIDriver / AICarController / PsychoDriver (aidriver.c, TASKS.md #62) and what
@@ -1350,6 +1352,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	s_debugCam = false;
 	s_frames = 0;
 	smear_set_log(smear_say);
+	trails_set_log(smear_say);
 	memset(&s_prof, 0, sizeof(s_prof));
 	CarRenderProf drop;  // the front end's car draws so far, not the race's
 	carrender_prof_take(&drop);
@@ -1818,6 +1821,10 @@ void racescene_debug_motion_blur(bool on) {
 	s_dbgMotionBlur = on;
 }
 
+void racescene_debug_light_streaks(bool on) {
+	s_dbgLightStreaks = on;
+}
+
 void racescene_debug_nis(int section) {
 	s_dbgNis = section;
 }
@@ -1929,6 +1936,7 @@ void racescene_free(void) {
 	flares_free();  // before carshadow_free: it borrows carshadow's pack
 	worldflares_free();
 	skids_free();
+	trails_free();
 	smear_free();
 	carshadow_free();
 	particles_free();  // KillAllActiveEffects (CleanupAfterRace), then the textures
@@ -3250,6 +3258,10 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	// this view and the main one (0x544f30, 0x570c70).
 	const int refl = GFX(ROADREFLECTION);
 	const bool glow = GFX(LIGHTGLOW) != 0;
+	// 0x409580: LIGHTSTREAKS with LIGHTGLOW on puts the main view's flare pass into the streak
+	// buffer (0x409b70, trails.c).
+	if (!second)
+		trails_frame(glow && (GFX(LIGHTSTREAKS) != 0 || s_dbgLightStreaks), s_smearDt);
 	if (s_wetTarget && refl > 0 && !second) {
 		C3D_Mtx vp = monoVp;
 		C3D_FrameDrawOn(s_wetTarget);
@@ -3371,6 +3383,12 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	memcpy(fv.right, r, sizeof(fv.right));
 	memcpy(fv.down, dn, sizeof(fv.down));
 	memcpy(fv.fwd, f, sizeof(fv.fwd));
+	// The PC's LIGHTSTREAKS (0x409580 / 0x409b70): the flare pass into the streak buffer, then
+	// the buffer added over the view (trails.c).
+	const int teye = second ? 1 : 0;
+	const bool streak = glow && trails_begin(top, teye);
+	if (streak)
+		model3d_resume();
 	// eDisplayFrame 0x80005078: eRenderWorldLightFlares(view, 0) in the player's view.
 	if (glow)
 		worldflares_draw(&fv);
@@ -3382,6 +3400,10 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 		const TrafficCar* tc = &s_big->tcar[i];
 		if (s_tCar[i] && tc->placed && traffic_movement(tc) != TRAFFIC_MOVE_NONE)
 			carrender_draw_flares(s_tCar[i], &fv, (const float (*)[3])s_tRot[i], s_tOrigin[i], true, tc->ai.pd.brake);
+	}
+	if (streak) {
+		trails_end(top, teye);
+		model3d_resume();
 	}
 	s_fCars = svcGetSystemTick() - t0;
 	s_prof.cars += s_fCars;

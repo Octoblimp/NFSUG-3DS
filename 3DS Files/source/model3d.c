@@ -695,6 +695,10 @@ static void sceneTev(void) {
 
 void model3d_begin(void) {
 	tickAnims();
+	model3d_resume();
+}
+
+void model3d_resume(void) {
 	sc_forget();
 	s_bound = BOUND_NONE;
 	bindScene();
