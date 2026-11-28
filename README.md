@@ -25,7 +25,9 @@ yet.
 
    (`E:` being the SD card; use `E:/3ds/NFSUG` for the `.3dsx`). It copies only the files the
    port reads and bakes the packs it makes from them. It never copies the PC game's `SAVE` or
-   `scripts` folders.
+   `scripts` folders. Without Python, the **NFSUG-3DS Data Setup** app does the same in a
+   window (built by `python tools/build_apps.py` into `PC Apps/NFSUG-3DS Tools/`; its
+   `nfsug-3ds setup --pc <PC game folder> --gamedir <SD>/NFSUG` is the command line).
 3. Put the SD card back and start the game from the HOME Menu.
 
 If the game crashes, a crash report needs the Luma3DS dump (`/luma/dumps/arm11/`) and

@@ -21,7 +21,12 @@ for now. LZ4/ETC1 staging (the NFSU2-3DS default) comes with the load-time measu
 usage:
     python tools/stage.py                         # to Azahar's sdmc:/3ds/NFSUG
     python tools/stage.py --gamedir E:/3ds/NFSUG  # to an SD card
+    python tools/stage.py --pc "D:/Games/NFS Underground"   # another PC copy
     python tools/stage.py --prune                 # also delete files the build no longer reads
+
+The PC apps (TASKS.md #9: tools/nfsug_app.py, tools/nfsug_gui.py, built by tools/build_apps.py)
+call stage() below. Frozen, a packer runs through the console program beside the exe
+(`nfsug-3ds -u <packer>.py args`), so no Python is needed.
 """
 import argparse
 import os
@@ -29,9 +34,36 @@ import shutil
 import subprocess
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PC = os.path.join(ROOT, "PC Files")
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(TOOLS)
+FROZEN = bool(getattr(sys, "frozen", False))
+# The repo's own PC copy; a built app has none to default to.
+PC = None if FROZEN else os.path.join(ROOT, "PC Files")
 NEVER = {"save", "scripts"}
+# What runs a packer: this Python, or in the built apps the console program beside the exe, which
+# takes `-u script.py args` as python.exe does (tools/nfsug_app.py).
+PYTHON = sys.executable
+if FROZEN:
+    PYTHON = os.path.join(os.path.dirname(sys.executable), "nfsug-3ds" + (".exe" if os.name == "nt" else ""))
+# The files a PC install must have for anything here to work (check_install).
+REQUIRED = ("SPEED.EXE", "GLOBAL/GLOBALA.BUN", "GLOBAL/GLOBALB.LZC", "FRONTEND/FRONTA.BUN", "TRACKS",
+            "CARS/TEXTURES.BIN", "SOUND")
+
+
+class Stopped(Exception):
+    """The window's Stop button."""
+
+
+def default_gamedir():
+    """Azahar's SD card, the .3dsx's folder (sdmc:/3ds/NFSUG)."""
+    if os.name == "nt" and os.environ.get("APPDATA"):
+        return os.path.join(os.environ["APPDATA"], "Azahar", "sdmc", "3ds", "NFSUG")
+    return os.path.join(os.path.expanduser("~"), ".local", "share", "azahar-emu", "sdmc", "3ds", "NFSUG")
+
+
+def check_install(pc):
+    """The REQUIRED files a PC game folder lacks (an empty list: it looks like UG1's)."""
+    return [r for r in REQUIRED if not find_ci(pc, r)]
 
 # (retail name on the SD, why) in the order the build loads them.
 FILES = [
@@ -127,28 +159,63 @@ def find_ci(base, rel):
     return cur
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    default = os.path.join(os.environ.get("APPDATA", ""), "Azahar", "sdmc", "3ds", "NFSUG")
-    ap.add_argument("--pc", default=PC)
-    ap.add_argument("--gamedir", default=default)
-    ap.add_argument("--prune", action="store_true")
-    a = ap.parse_args()
+def stage(pc, gamedir, prune=False, log=print, progress=None, stop=None):
+    """Makes the game data folder from the PC game. log(line) gets every line; progress(done,
+    total, what) each step; stop() returning True stops at the next step (raises Stopped)."""
+    sys.path.insert(0, TOOLS)
+    import toolbin
+    env = dict(os.environ, PATH=toolbin.path_with_bins(os.environ.get("PATH", "")),
+               PYTHONUNBUFFERED="1")
+    steps = [0, 6 + len(STREAMS) * 3 + 1]  # copy, 5 packers, 3 per stream, the sound banks
 
-    os.makedirs(a.gamedir, exist_ok=True)
+    def step(what):
+        if stop and stop():
+            raise Stopped()
+        if progress:
+            progress(steps[0], steps[1], what)
+        steps[0] += 1
+
+    def packer(name, args, fail):
+        """tools/<name> as `python -u`, its output line by line into log."""
+        if stop and stop():
+            raise Stopped()
+        pr = subprocess.Popen([PYTHON, "-u", os.path.join(TOOLS, name)] + args, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              errors="replace", cwd=TOOLS,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for line in pr.stdout:
+            log(line.rstrip())
+            if stop and stop():
+                pr.kill()
+                pr.wait()
+                raise Stopped()
+        if pr.wait():
+            log(fail)
+            return False
+        return True
+
+    def keep(*parts):
+        wanted.add(os.path.normcase(os.path.abspath(os.path.join(*parts))))
+
+    missing = check_install(pc) if pc and os.path.isdir(pc) else ["the folder"]
+    if missing:
+        log("not a Need for Speed Underground PC folder (%s missing): %s" % (", ".join(missing), pc))
+        return 1
+    os.makedirs(gamedir, exist_ok=True)
     wanted = set()
     copied = skipped = 0
+    step("copying the game files")
     for rel, why in FILES + CARS_FILES:
-        src = find_ci(a.pc, rel)
+        src = find_ci(pc, rel)
         if not src or not os.path.isfile(src):
-            print(f"MISSING  {rel}  ({why})")
+            log(f"MISSING  {rel}  ({why})")
             continue
         size = os.path.getsize(src)
         if size == 0:
-            print(f"empty    {rel}  (skipped: empty in retail)")
+            log(f"empty    {rel}  (skipped: empty in retail)")
             continue
-        dst = os.path.join(a.gamedir, *rel.split("/"))
-        wanted.add(os.path.normcase(os.path.abspath(dst)))
+        dst = os.path.join(gamedir, *rel.split("/"))
+        keep(dst)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         if os.path.isfile(dst) and os.path.getsize(dst) == size and \
                 os.path.getmtime(dst) >= os.path.getmtime(src):
@@ -156,95 +223,89 @@ def main():
             continue
         shutil.copy2(src, dst)
         copied += 1
-        print(f"copied   {rel}  {size:,} bytes")
-    print(f"{copied} copied, {skipped} up to date -> {a.gamedir}")
+        log(f"copied   {rel}  {size:,} bytes")
+    log(f"{copied} copied, {skipped} up to date -> {gamedir}")
 
     # The 3D backdrop (#93): scene_pack.py writes only what changed.
-    fe = os.path.join(a.gamedir, "FRONTEND")
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "scene_pack.py"), "--pc", a.pc,
-                        "--out-dir", fe])
-    if r.returncode:
-        print("scene_pack.py failed -- the main menu has no 3D backdrop")
+    fe = os.path.join(gamedir, "FRONTEND")
+    step("the main menu's backdrop")
+    packer("scene_pack.py", ["--pc", pc, "--out-dir", fe],
+           "scene_pack.py failed -- the main menu has no 3D backdrop")
     for fn in ("FE_ROAD.NFSC", "FE_ROAD_Y.NFSC", "FE_SKYDOME.NFSC", "FE_ROAD.FLR", "FE_FLARES.NFSC"):
-        wanted.add(os.path.normcase(os.path.abspath(os.path.join(fe, fn))))
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "lightmat_pack.py"), "--pc", a.pc,
-                        "--out", a.gamedir])
-    if r.returncode:
-        print("lightmat_pack.py failed -- the car is not drawn")
-    wanted.add(os.path.normcase(os.path.abspath(os.path.join(a.gamedir, "GLOBAL", "LIGHTMATS.nfsl"))))
+        keep(fe, fn)
+    step("the light materials")
+    packer("lightmat_pack.py", ["--pc", pc, "--out", gamedir],
+           "lightmat_pack.py failed -- the car is not drawn")
+    keep(gamedir, "GLOBAL", "LIGHTMATS.nfsl")
     # The race intro NIS scenes' camera cuts and car moves (#104).
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "nis_pack.py"), "--pc", a.pc,
-                        "--out", a.gamedir, "-q"])
-    if r.returncode:
-        print("nis_pack.py failed -- races start without their intro NIS")
-    wanted.add(os.path.normcase(os.path.abspath(os.path.join(a.gamedir, "GLOBAL", "NIS.BIN"))))
+    step("the race intro scenes")
+    packer("nis_pack.py", ["--pc", pc, "--out", gamedir, "-q"],
+           "nis_pack.py failed -- races start without their intro NIS")
+    keep(gamedir, "GLOBAL", "NIS.BIN")
     # The NIS scenes' people (#104, crowd.c).
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "crowd_pack.py"), "--pc", a.pc,
-                        "--out", a.gamedir, "-q"])
-    if r.returncode:
-        print("crowd_pack.py failed -- the NIS scenes play without their people")
-    wanted.add(os.path.normcase(os.path.abspath(os.path.join(a.gamedir, "GLOBAL", "NISCROWD.BIN"))))
+    step("the scenes' people")
+    packer("crowd_pack.py", ["--pc", pc, "--out", gamedir, "-q"],
+           "crowd_pack.py failed -- the NIS scenes play without their people")
+    keep(gamedir, "GLOBAL", "NISCROWD.BIN")
     # The particle effects' textures (#100, particles.c).
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "particle_pack.py"), "--pc", a.pc,
-                        "--out", a.gamedir])
-    if r.returncode:
-        print("particle_pack.py failed -- the races draw no particles")
-    wanted.add(os.path.normcase(os.path.abspath(os.path.join(a.gamedir, "GLOBAL", "PARTICLES.NFSC"))))
+    step("the particle effects")
+    packer("particle_pack.py", ["--pc", pc, "--out", gamedir],
+           "particle_pack.py failed -- the races draw no particles")
+    keep(gamedir, "GLOBAL", "PARTICLES.NFSC")
 
     # The races' worlds (#67): every TRACKB as it is (trackworld.c reads its VisibleSections) and
     # every TEX<race>TRACK.BIN as it is (GameFlowLoadingTrackSpecificPart4 0x80049a3c loads
     # "TRACKS\TEX%dTRACK.BIN": the race's TRACK<race>_MAP for the HUD's track map, its skies),
     # then each stream packed by track_pack.py into TRACKS/<stream>/ (a WORLD<race>.NFSX for each
     # of its races + one .nfsc a section). It skips a stream whose indices are newer than its inputs.
-    tracks = os.path.join(a.gamedir, "TRACKS")
-    tdir = find_ci(a.pc, "TRACKS")
+    tracks = os.path.join(gamedir, "TRACKS")
+    tdir = find_ci(pc, "TRACKS")
     for fn in sorted(os.listdir(tdir)) if tdir else []:
         u = fn.upper()
         if not ((u.startswith("TRACKB") and u.endswith(".LZC")) or
                 (u.startswith("TEX") and u.endswith("TRACK.BIN"))):
             continue
         src, dst = os.path.join(tdir, fn), os.path.join(tracks, fn.upper())
-        wanted.add(os.path.normcase(os.path.abspath(dst)))
+        keep(dst)
         os.makedirs(tracks, exist_ok=True)
         if not (os.path.isfile(dst) and os.path.getsize(dst) == os.path.getsize(src) and
                 os.path.getmtime(dst) >= os.path.getmtime(src)):
             shutil.copy2(src, dst)
-            print(f"copied   TRACKS/{fn.upper()}")
+            log(f"copied   TRACKS/{fn.upper()}")
     for stream in STREAMS:
         out = os.path.join(tracks, stream)
-        r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "track_pack.py"), "--pc", a.pc,
-                            "--out-dir", out, "--stream", stream])
-        if r.returncode:
-            print(f"track_pack.py failed -- {stream}'s races have no world")
+        step(f"the {stream} world")
+        if not packer("track_pack.py", ["--pc", pc, "--out-dir", out, "--stream", stream],
+                      f"track_pack.py failed -- {stream}'s races have no world"):
+            steps[0] += 2
             continue
         # The world objects' models and anims (tools/worldobj_pack.py, #106; worldobj.c).
-        r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "worldobj_pack.py"), "--pc", a.pc,
-                            "--out-dir", out, "--stream", stream])
-        if r.returncode:
-            print(f"worldobj_pack.py failed -- {stream}'s races draw no world objects")
-        elif os.path.isfile(os.path.join(out, "PROPS.BIN")):
-            wanted.add(os.path.normcase(os.path.abspath(os.path.join(out, "PROPS.BIN"))))
+        step(f"the {stream} world objects")
+        if packer("worldobj_pack.py", ["--pc", pc, "--out-dir", out, "--stream", stream],
+                  f"worldobj_pack.py failed -- {stream}'s races draw no world objects") and \
+                os.path.isfile(os.path.join(out, "PROPS.BIN")):
+            keep(out, "PROPS.BIN")
         # The smokeables' models and the instances track_pack.py leaves out (#107; smokeable.c).
-        r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "smoke_pack.py"), "--pc", a.pc,
-                            "--out-dir", out, "--stream", stream])
-        if r.returncode:
-            print(f"smoke_pack.py failed -- {stream}'s races draw no signs, posts or barrels")
-        elif os.path.isfile(os.path.join(out, "SMOKE.BIN")):
-            wanted.add(os.path.normcase(os.path.abspath(os.path.join(out, "SMOKE.BIN"))))
+        step(f"the {stream} signs and barriers")
+        if packer("smoke_pack.py", ["--pc", pc, "--out-dir", out, "--stream", stream],
+                  f"smoke_pack.py failed -- {stream}'s races draw no signs, posts or barrels") and \
+                os.path.isfile(os.path.join(out, "SMOKE.BIN")):
+            keep(out, "SMOKE.BIN")
         if os.path.isfile(os.path.join(out, "TEXANIM.BIN")):  # the texture animations (model3d.c)
-            wanted.add(os.path.normcase(os.path.abspath(os.path.join(out, "TEXANIM.BIN"))))
+            keep(out, "TEXANIM.BIN")
         for fn in sorted(os.listdir(out)):
             if fn.upper().startswith("WORLD") and fn.upper().endswith(".NFSX") and fn[5:-5].isdigit():
-                wanted.add(os.path.normcase(os.path.abspath(os.path.join(out, fn))))
+                keep(out, fn)
                 for stem in world_stems(os.path.join(out, fn)):
-                    wanted.add(os.path.normcase(os.path.abspath(os.path.join(out, stem + ".nfsc"))))
+                    keep(out, stem + ".nfsc")
 
     # The in-game sound banks (#75): every AEMS bank the cars and the race world play (the engines
     # SOUND/CAR_<class>/ENG_UG_<upgrade>, nitrous, skids, turbos, the world's, the garage's FE_MB) converted by
     # abk3ds.py into an .AEM beside its name (aems.c runs them). Skips a bank whose .AEM is newer
     # than both the .abk and abk3ds.py.
-    sdir = find_ci(a.pc, "SOUND")
-    abk3ds = os.path.join(ROOT, "tools", "abk3ds.py")
+    step("the sound banks")
+    sdir = find_ci(pc, "SOUND")
+    abk3ds = os.path.join(TOOLS, "abk3ds.py")
     banks = 0
     for sub in sorted(os.listdir(sdir)) if sdir else []:
         u = sub.upper()
@@ -256,34 +317,56 @@ def main():
                     continue
                 src = os.path.join(dp, fn)
                 rel = os.path.relpath(src, sdir).replace("\\", "/").upper()[:-4] + ".AEM"
-                dst = os.path.join(a.gamedir, "SOUND", *rel.split("/"))
-                wanted.add(os.path.normcase(os.path.abspath(dst)))
+                dst = os.path.join(gamedir, "SOUND", *rel.split("/"))
+                keep(dst)
                 banks += 1
                 if os.path.isfile(dst) and os.path.getmtime(dst) >= max(
                         os.path.getmtime(src), os.path.getmtime(abk3ds)):
                     continue
+                if stop and stop():
+                    raise Stopped()
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-                r = subprocess.run([sys.executable, abk3ds, src, "-o", dst],
-                                   capture_output=True, text=True)
+                r = subprocess.run([PYTHON, abk3ds, src, "-o", dst], env=env, cwd=TOOLS,
+                                   capture_output=True, text=True, errors="replace",
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 if r.returncode or not os.path.isfile(dst):
-                    print(f"abk3ds.py failed on SOUND/{rel}: {(r.stderr or r.stdout).strip()[-300:]}")
+                    log(f"abk3ds.py failed on SOUND/{rel}: {(r.stderr or r.stdout).strip()[-300:]}")
                     continue
-                print(f"packed   SOUND/{rel}  {os.path.getsize(dst):,} bytes")
-    print(f"{banks} sound bank(s) staged")
+                log(f"packed   SOUND/{rel}  {os.path.getsize(dst):,} bytes")
+    log(f"{banks} sound bank(s) staged")
 
     extra = []
-    for dp, _, fns in os.walk(a.gamedir):
+    for dp, dns, fns in os.walk(gamedir):
+        if os.path.normcase(os.path.abspath(dp)) == os.path.normcase(os.path.abspath(gamedir)):
+            dns[:] = [d for d in dns if d.lower() != "save"]  # the profiles: never pruned
         for fn in fns:
             p = os.path.normcase(os.path.abspath(os.path.join(dp, fn)))
             if p not in wanted and fn.lower() != "nfsug_config.txt":
                 extra.append(p)
     for p in extra:
-        if a.prune:
+        if prune:
             os.remove(p)
-            print(f"pruned   {p}")
+            log(f"pruned   {p}")
         else:
-            print(f"unused   {p}  (--prune deletes it)")
+            log(f"unused   {p}  (--prune deletes it)")
+    if progress:
+        progress(steps[1], steps[1], "done")
+    log("done: copy %s to the SD card (/NFSUG for the CIA, /3ds/NFSUG for the .3dsx)" % gamedir)
     return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Makes the 3DS port's game data from your PC copy.")
+    ap.add_argument("--pc", default=PC, required=PC is None,
+                    help="the PC game's folder (the one Speed.exe is in)")
+    ap.add_argument("--gamedir", default=default_gamedir(), help="the data folder to make")
+    ap.add_argument("--prune", action="store_true", help="also delete files the build no longer reads")
+    a = ap.parse_args(argv)
+    try:
+        return stage(a.pc, a.gamedir, a.prune)
+    except KeyboardInterrupt:
+        print("stopped")
+        return 1
 
 
 if __name__ == "__main__":
