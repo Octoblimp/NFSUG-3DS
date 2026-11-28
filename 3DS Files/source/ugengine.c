@@ -1043,13 +1043,22 @@ static void road_update(void) {
 		loop[1] = 6;
 	for (int s = 0; s < 2; s++) {
 		const int a = k_wheels[s][0], b = k_wheels[s][1];
-		// EAXTires::GenerateRoadNoise 0x80142f9c. PORT: the slip is the side's larger sliding
-		// slip; the traction share (+0x11c0's boost) is not ported.
-		float slip = __builtin_fabsf(s_fx.slip[a][0]);
-		if (__builtin_fabsf(s_fx.slip[b][0]) > slip) slip = __builtin_fabsf(s_fx.slip[b][0]);
-		float vol = road_graph(mph) * (1.0f + (slip * 0.01f < 0.15f ? slip * 0.01f : 0.15f)) * 1.1f;
+		// EAXTires::GenerateRoadNoise 0x801442a4: the side's slip (GetTireParameters: its wheels on
+		// the ground, x and y summed) as a length x 0.01, up to 0.15 more volume and 0.2 more pitch;
+		// the side's mean traction use x 0.15 (up to 0.15) more pitch. Retail's volumes differ by
+		// side: the right x 1.1, the left x the mean traction use x 0.1 (up to 0.1) more.
+		float sx = 0.0f, sy = 0.0f;
+		if (s_fx.tground[a]) sx += s_fx.slip[a][0], sy += s_fx.slip[a][1];
+		if (s_fx.tground[b]) sx += s_fx.slip[b][0], sy += s_fx.slip[b][1];
+		const float sl = __builtin_sqrtf(sx * sx + sy * sy) * 0.01f;
+		const float use = (s_fx.grip[a] + s_fx.grip[b]) * 0.5f;
+		float vol = (float)((int)road_graph(mph) * 0x7fff >> 15);
+		vol += vol * (sl < 0.15f ? sl : 0.15f);
+		vol += vol * (s ? 0.1f : (use * 0.1f < 0.1f ? use * 0.1f : 0.1f));
 		if (vol > 32000.0f) vol = 32000.0f;
-		float pitch = slope(mph, 0, 100, 1500, 4500) * (1.0f + (slip * 0.01f < 0.2f ? slip * 0.01f : 0.2f));
+		float pitch = slope(mph, 0, 100, 1500, 4500);  // RoadNoiseSpeedToPitch
+		pitch += pitch * (sl < 0.2f ? sl : 0.2f);
+		pitch += pitch * (use * 0.15f < 0.15f ? use * 0.15f : 0.15f);
 		if (pitch > 6000.0f) pitch = 6000.0f;
 		// The side sits beside the car (the 3D mixer's wheel positions): 1 m to its side.
 		const float hc = __builtin_cosf(s_w.heading * (6.2831853f / 65536.0f));
@@ -1094,7 +1103,10 @@ static void road_update(void) {
 			continue;
 		const int lv = ground[s] ? (int)vol * k_roadVol[loop[s]] >> 15 : 0;
 		const int rumble = terrain[s] == 8 || terrain[s] == 9;
-		int32_t p[6] = { loop[s], mixmgr_duck(tunerv(lv, MIX_CAR_ROAD)), clampi((int)pitch, 0, 0x1fff), az, 0, rumble };
+		// Update__12EAXRoadNoisef: after the duck, the bumper view (+0x284 == 2) x 8000 >> 15.
+		int dv = mixmgr_duck(tunerv(lv, MIX_CAR_ROAD));
+		if (s_x.pov == 2) dv = dv * 8000 >> 15;
+		int32_t p[6] = { loop[s], dv, clampi((int)pitch, 0, 0x1fff), az, 0, rumble };
 		if (!s_w.roadLoop[s])
 			s_w.roadLoop[s] = aemsCreate(aemsClass("FX_ROADNOISE"), p);
 		else

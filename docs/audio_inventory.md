@@ -123,7 +123,7 @@ These are logged as PORT in the code (TASKS.md #75):
   | Wall / Car / SmokeImpulseScale | 0 .. 1 over 0 .. 3 (x1 x ImpactSlopeSensitivity[+0x348, GetSurfaceType]: 12, 1, 1, 1, 17, 13, 1, 7) | ported (2026-11-28): car 0 / 1, world 2 / 4, smokeable 7 |
   | WallScrapeScale / SmokeScrapeScale | 0 .. 1 over 0 .. 40 / 5 .. 15 (x0 is ShouldBeginScrape's threshold) | the wall's ported (2026-11-28) with nScrapeVolume 0x36b0; smokeables have no scrape in the port |
   | Reg / DriftYawAngleToSideSkidTable | 0 .. 1 over 0.25 .. 0.4 / 0.31 .. 0.6 (re-set per car class) | ported (2026-11-28) with GenerateSkidNoise |
-  | RoadNoiseTransitionVol / Pitch, RoadNoiseSpeedToPitch | 20000 .. 32767 / 3600 .. 4400 over 12 .. 60; 1500 .. 4500 over 0 .. 100 | |
+  | RoadNoiseTransitionVol / Pitch, RoadNoiseSpeedToPitch | 20000 .. 32767 / 3600 .. 4400 over 12 .. 60; 1500 .. 4500 over 0 .. 100 | ported, with GenerateRoadNoise (2026-11-28) |
   | BarrelImpulseScale, JumpLandingIntensity, BreakingPitchVsSpeed, REFL_VELOCITY_ROLLOFF | 16000 .. 32767 / 15 .. 60; 0.4 .. 1 / 0.4 .. 1; 3000 .. 5000 / 30 .. 100; 0.15 .. 1 / 30 .. 170 | |
 
   The impact Slopes' x is Collision +0x48 (collworld.c's collImpulseSum, Collision::AddImpulse's
@@ -140,6 +140,11 @@ These are logged as PORT in the code (TASKS.md #75):
   Back: slip y (when slip x < 0) x gfTireBackSkidSensitiviy, clamped, averaged, mixed with the
   reversing speed share x the squeal (smooth 30 / 39); both only when max(e-brake, brake) > 0.15.
   Volumes: MASTER_SKID_VOL x SKID_FWD / BCK / SIDE_VOL >> 15, x 0x2d3b on terrains 8, 9, 14, 15, 22.
+- EAXTires::GenerateRoadNoise 0x801442a4 is ported (2026-11-28): per side, RoadNoiseVolumeCurve
+  at the MPH x (1 + min(|the side's on-ground slip| x 0.01, 0.15)), then the right x 1.1 and the
+  left x (1 + min(its mean traction use x 0.1, 0.1)), up to 32000; the pitch RoadNoiseSpeedToPitch
+  x (1 + min(|slip| x 0.01, 0.2)) x (1 + min(the mean traction use x 0.15, 0.15)), up to 6000.
+  Update__12EAXRoadNoisef takes the bumper view's loops to 8000 / 32768 after the music duck.
 - `WIND_00` only.
 - AI engines play only within 100 m, to save voices.
 - The bank index for upgrade levels 2..3 is a guess.
