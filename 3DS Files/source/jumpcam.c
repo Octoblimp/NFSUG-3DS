@@ -107,29 +107,20 @@ static void edge(const FuturePoint* p, bool right, int line, float out[3]) {
 }
 
 // The camera's place on that edge, raised EYE_UP (DAT_8026a8a4). PORT: where the road runs in a
-// cutting (the track 1006 shortcut, 6 m below the plaza beside it), retail's spot lies inside the
+// cutting (the track 1006 shortcut, below the plaza beside it), retail's spot lies inside the
 // cutting's wall, and "at least 1 m over the ground" lifts the eye onto the plaza, where the wall
-// hides the car. When the spot has no ground within 1 m over the eye (GetElevation's first pass
-// found nothing), it steps in toward the road 1 m at a time, then 2 m more clear of the wall, up to
-// the road's middle. Where retail's spot is open (every other jump seen), it is kept as is.
+// hides the car; a spot stepped in to the road's edge still has the kerb's bollards and planters
+// between it and the car (Azahar, 2026-11-28). So when retail's spot has no ground within 1 m over
+// the eye (GetElevation's first pass found nothing), the camera takes the road's middle at that
+// point: the car's own path, open to it. Where retail's spot is open (every other jump seen), it is
+// kept as is.
 static void roadside(const FuturePoint* p, bool right, int line, float out[3]) {
-	const float lo = fpt_get_min_l(p, line), hi = fpt_get_max_l(p, line), mid = (lo + hi) * 0.5f;
-	for (float off = EDGE;; off -= 1.0f) {
-		const float l = right ? hi + off : lo - off;
-		if (right ? l < mid : l > mid)
-			break;
-		fpt_get_position3(p, out, p->dist, l, line);
-		out[2] += EYE_UP;
-		if (ground(out) < out[2] + 1.0f) {
-			if (off < EDGE) {  // the wall lies within the last metre: 2 m more clear of it
-				const float l2 = right ? (l - 2.0f > mid ? l - 2.0f : mid) : (l + 2.0f < mid ? l + 2.0f : mid);
-				fpt_get_position3(p, out, p->dist, l2, line);
-				out[2] += EYE_UP;
-			}
-			return;
-		}
-	}
-	edge(p, right, line, out);  // nowhere open: retail's spot (the caller keeps it over the ground)
+	edge(p, right, line, out);
+	out[2] += EYE_UP;
+	if (ground(out) < out[2] + 1.0f)
+		return;
+	const float mid = (fpt_get_min_l(p, line) + fpt_get_max_l(p, line)) * 0.5f;
+	fpt_get_position3(p, out, p->dist, mid, line);
 	out[2] += EYE_UP;
 }
 
@@ -246,7 +237,7 @@ static void request_zone(const JumpCamCar* c, int zone) {  // RequestZone(zone, 
 		return;
 	s_j.zone = zone;
 	s_j.scale = s_hold ? 0.02f : TIME_SCALE;  // SetTimeScale(0.4, 8, PlayerClearZone); the test hook all but stops it
-	s_j.scaleLeft = s_hold ? 40.0f : TIME_SCALE_SECS;
+	s_j.scaleLeft = s_hold ? 1000.0f : TIME_SCALE_SECS;
 	if (zone == 6)
 		s_j.zoneT = s_j.simT;
 	else {

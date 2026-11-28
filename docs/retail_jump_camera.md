@@ -149,9 +149,9 @@ ends it.
     0x801afb9c (type 8 or 2) under CarController::SignPostDecision 0x8005bbe0 (the car's
     direction, not type 3), without the sticky decisions.
   - Where retail's spot 2 m past the edge has no ground within 1 m over the eye (it lies in a
-    cutting's wall, as on the track 1006 shortcut), the spot steps in toward the road 1 m at a
-    time, then 2 m more clear of the wall, up to the road's middle. Retail lifts it onto the
-    ground above, where the wall hides the car.
+    cutting's wall, as on the track 1006 shortcut), the camera takes the road's middle at that
+    point. Retail lifts it onto the ground above, where the wall hides the car; a spot just inside
+    the edge still had the kerb's bollards and planters in the way (Azahar).
   - Zone 7's zoom is held at 20° (retail narrows it toward 12.25° with the speed).
   - The start is the car's position less its rest height.
   - Not ported: the radial blur, ClearZoneSound, the drag car's SetDamageToZero and Player +0x48c. For a drag car, +0x4a8 is taken as the zone's start.
