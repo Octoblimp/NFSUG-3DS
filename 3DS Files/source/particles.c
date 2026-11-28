@@ -69,6 +69,7 @@ typedef struct {
 	float local[4][4];  // the file's LocalWorld
 	float world[4][4];  // this trigger's
 	float inheritVel[3];
+	int dontEmit;       // AcidEmitter +0x28: the draws are made, no particle
 } Emitter;
 
 typedef struct {
@@ -270,6 +271,16 @@ static void emitter_from_file(Emitter* e, const AcidEmitterFile* f, const AcidDa
 	memcpy(e->world, f->world, sizeof e->world);
 	e->lastGroup = -1;
 	e->lastCar = -1;
+	e->dontEmit = f->dontEmit;
+}
+
+// The PC's WorldLOD (Speed.exe 0x402d30, its TriggerEmitter): below 2, a toggle (0x78eb98) flips
+// at every particle an emitter without DontEmit makes, and only those at 0 are kept -- half.
+static int s_worldLod = 3;
+static u8 s_halfToggle;
+
+void particles_set_world_lod(int lod) {
+	s_worldLod = lod;
 }
 
 bool particles_init(const u8* globalB, u32 len) {
@@ -459,8 +470,13 @@ static void spawn(Emitter* e, int gi) {
 		for (int k = 0; k < 3; k++)
 			dir[k] = speed > 1e-6f ? vel[k] / speed : 0.0f;
 	}
-	if (gi < 0 || s_freePart < 0)
-		return;  // the pool is full: the draws are spent anyway (a guess)
+	// The draws are spent whether a particle comes of them or not (the PC's 0x402d30 makes them
+	// before DontEmit, the WorldLOD toggle and the pool are looked at).
+	if (e->dontEmit)
+		return;
+	s_halfToggle = s_worldLod < 2 ? (u8)(s_halfToggle ^ 1) : 0;
+	if (gi < 0 || s_freePart < 0 || s_halfToggle)
+		return;
 	const int pi = s_freePart;
 	Part* p = &s_part[pi];
 	s_freePart = p->next;

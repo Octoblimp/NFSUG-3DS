@@ -13,7 +13,8 @@
 // What reads them on the PC (the renderer, 0x409580 / 0x408f00 / 0x40a580):
 //   ENVMAP          0 none; 1..3 the env map's face schedule (0x702aac's periods 6, 4, 1)
 //   WORLDENVMAP     the world drawn into the env map's faces
-//   SHADOW          0 none; 1 the car's shadow; 2 also its light-cast part (0x56dc30)
+//   SHADOW          0x56dc30: 0 nothing; 1 the grid (shadow and neon layers); 2 also the hull
+//                   shadow pushed along the sun (carshadow.c)
 //   HEADLIGHTS      the headlights' projection on the world (0x4468a0)
 //   ROADREFLECTION  0 none; 1 the reflection view, flares only; 2 the world and the cars too
 //   MOTIONBLUR, LIGHTSTREAKS  the full-screen passes (0x40cd40 / 0x409b70)
@@ -21,8 +22,11 @@
 //   ANIMATEDTEXTURE the world's texture animations (0x545ea0)
 //   PARTICLESYSTEMS the particle systems (0x404110)
 //   CROWD           0: the HUD's countdown (DetermineHudFeatures 0x42e620)
-//   WorldLOD        < 2: something world-side every other frame (0x402d30, 0x78eb98)
-//   CarLOD          0: 0x734608 / 0x73460c set (the lower car detail)
+//   WorldLOD        < 2: every other particle dropped (0x402d30's toggle 0x78eb98; particles.c)
+//                   and 0x736128 = 2: DrawAScenery 0x445ec0 swaps a LOD-0 pick for the next
+//                   model loaded (PORT: not done, the packs bake no such geometry)
+//   CarLOD          0: 0x734608 / 0x73460c = 1, 0x56dc30's body / wheel LOD search starts at
+//                   1: no car at LOD A (carrender_set_min_lod)
 // CARLIGHTING, DAMAGE, FOG and DEPTHOFFIELD are read by nothing but the presets, the screens and
 // the file: they do nothing on the PC either.
 #pragma once
@@ -71,6 +75,8 @@ void display_first_run(DisplaySettings* d);
 // 0x41c680's half: "<pcprof_dir>/<name>.cfg" into g_display. With no file, g_display takes the
 // first-run pick (the PC's state for a new profile). True when the file was read.
 bool display_load(const char* name);
+// PORT test hook (main.c DebugGfx=KEY:value): one setting by its file key; false if none such.
+bool display_set_key(const char* key, s32 value);
 
 // 0x41c7a0's half: g_display out to "<name>.cfg", the lines it did not know after the keys.
 bool display_save(const char* name);

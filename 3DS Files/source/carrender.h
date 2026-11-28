@@ -49,6 +49,10 @@ void carrender_set_wheels(CarRender* cr, u16 steer, const float lift[4]);
 // NFSUG-3DS (Cars): frees the %s_SHADOWFE grid. Render in game draws %s_SHADOWIG's (the 0x80172d..
 // simple shadow; only traffic types have one), so a racer has none there.
 void carrender_drop_fe_shadow(CarRender* cr);
+// The shadow grid and the neon on (the default) or off: the PC's SHADOW 0 (0x56dc30), for the race.
+void carrender_set_grid(bool on);
+// The lowest LOD carrender_pick_lod may choose (0 = A): the PC's CarLOD 0 is 1 (0x40a580).
+void carrender_set_min_lod(int lod);
 void carrender_draw(const CarRender* cr, const C3D_Mtx* vp, const float rot[3][3], const float origin[3],
 	float groundZ, const float eye[3], const Model3DLight* light, const FlareView* fv, float seconds);
 

@@ -23,6 +23,20 @@
 
 #define MAX_WHEELS 4
 
+// The PC's SHADOW 0 (Speed.exe 0x56dc30 skips the grid, both layers, when it is 0).
+static bool s_gridOn = true;
+// The PC's CarLOD 0 (0x40a580 sets 0x734608 / 0x73460c to 1): 0x56dc30's body and wheel LOD
+// search starts at 1, so no car draws at LOD A.
+static int s_minLod;
+
+void carrender_set_min_lod(int lod) {
+	s_minLod = lod < 0 ? 0 : lod > 3 ? 3 : lod;
+}
+
+void carrender_set_grid(bool on) {
+	s_gridOn = on;
+}
+
 struct CarRender {
 	Model3D* car;
 	Model3D* wheel;
@@ -181,7 +195,7 @@ int carrender_pick_lod(CarRender* cr, float H, const float eye[3], const float f
 	}
 	// Render: CarBodyLodSwapSize (0x8028366c), capped at 3; 3 px or fewer is not drawn.
 	static const int swap[4] = { 120, 45, 20, 0 };
-	int lod = 0;
+	int lod = s_minLod;
 	while (lod < 3 && px < swap[lod])
 		lod++;
 	cr->lod = px <= 3 ? -1 : lod;
@@ -356,13 +370,13 @@ void carrender_draw(const CarRender* cr, const C3D_Mtx* vp, const float rot[3][3
 		}
 	s_prof.drawnAt[cr->lod]++;
 	u64 t = svcGetSystemTick(), t1;
-	if (cr->shadow) {
+	if (cr->shadow && s_gridOn) {
 		C3D_Mtx m;
 		grid_mvp(&m, vp, rot, origin, groundZ);
 		model3d_draw(cr->shadow, &m, MODEL3D_BLENDED);
 	}
 	u32 neonRgba;
-	if (cr->neon && neon_colour(cr, seconds, &neonRgba)) {
+	if (cr->neon && s_gridOn && neon_colour(cr, seconds, &neonRgba)) {
 		C3D_Mtx m;
 		grid_mvp(&m, vp, rot, origin, groundZ);
 		model3d_draw_tinted(cr->neon, &m, MODEL3D_BLENDED, neonRgba);

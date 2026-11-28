@@ -1932,6 +1932,8 @@ void racescene_finish_release(void) {
 }
 
 void racescene_free(void) {
+	carrender_set_grid(true);  // the front end's car keeps its grid
+	carrender_set_min_lod(0);
 	nis_free();
 	s_nisOn = s_nisCamOn = s_endOn = false;
 	ugengine_stop();
@@ -3199,6 +3201,9 @@ static void draw_env_face(void* ctx, const C3D_Mtx* vp, const float eye[3], cons
 void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	if (!s_ready)
 		return;
+	carrender_set_grid(GFX(SHADOW) != 0);  // SHADOW 0: no grid, no neon (0x56dc30)
+	carrender_set_min_lod(GFX(CARLOD) == 0 ? 1 : 0);  // CarLOD 0: never LOD A (0x40a580)
+	particles_set_world_lod(GFX(WORLDLOD));           // WorldLOD < 2: half the particles
 	// The debug camera: ComputeBankedUpVector with no bank, world up (0, 0, 1). The chase camera:
 	// DriveCameraMover's view matrix and its FOV (DriveCameraFovTable).
 	float eye[3], look[3], up[3] = { 0.0f, 0.0f, 1.0f };
@@ -3367,7 +3372,9 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 		if (!s_car[i] || car_blinked_out(i) || (i == 0 && hidePlayer))
 			continue;
 		const CollCarBody* b = i == 0 ? (s_bodyOn ? &s_body : NULL) : (s_oppCollOn[i] ? &s_oppBody[i] : NULL);
-		if (!b || (i > 0 && !s_oppOn[i]) || GFX(SHADOW) <= 0)  // SHADOW 0: none (0x56dc30)
+		// Speed.exe 0x56dc30 draws this hull shadow only at SHADOW 2 (1 < 0x700e7c); 1 keeps the
+		// grid and the neon (carrender_set_grid).
+		if (!b || (i > 0 && !s_oppOn[i]) || GFX(SHADOW) < 2)
 			continue;
 		float p[3];
 		carsim_position(i == 0 ? &s_sim : &s_oppSim[i], p);

@@ -78,6 +78,8 @@ void particles_detach(int id);
 
 // The interest point (the camera's position) for the emitters' far clip.
 void particles_set_eye(const float eye[3]);
+// The PC's WorldLOD setting (0..3): below 2 every other particle is dropped (0x402d30).
+void particles_set_world_lod(int lod);
 // DoTimeStep.
 void particles_update(float dt);
 // RenderEffects: `right` / `down` / `fwd` the camera's axes in the world.

@@ -117,6 +117,8 @@ static int g_dbgAutoDrive;  // PORT test hook: DebugAutoDrive=1 (racescene_debug
 static int g_dbgMotionBlur;  // PORT test hook: DebugMotionBlur=1 (racescene_debug_motion_blur)
 static int g_dbgLightStreaks;  // PORT test hook: DebugLightStreaks=1 (racescene_debug_light_streaks)
 static int g_dbgWorldEnvMap;   // PORT test hook: DebugWorldEnvMap=1 (racescene_debug_world_env_map)
+static char g_dbgGfx[8][24];   // PORT test hook: DebugGfx=KEY:value (a setting forced in races)
+static int g_dbgGfxN;
 static int g_dbgJumpCam = -1;  // PORT test hook: DebugJumpCam= forces the Jump Cameras slider (0..255)
 static int g_dbgChyronEvery; // PORT test hook: DebugChyronEvery=N: the chyron again every N s
 static int g_dbgChyronSong = -1; // PORT test hook: DebugChyronSong=N: every chyron shows song N
@@ -325,6 +327,12 @@ static void load_config(int argc, char** argv) {
 		} else if (!strncasecmp(line, "DebugWorldEnvMap=", 17)) {
 			g_dbgWorldEnvMap = atoi(line + 17);
 			ulog("config: DebugWorldEnvMap=%d (test hook: the world in the env faces in races)", g_dbgWorldEnvMap);
+		} else if (!strncasecmp(line, "DebugGfx=", 9)) {
+			if (g_dbgGfxN < 8) {
+				snprintf(g_dbgGfx[g_dbgGfxN], sizeof g_dbgGfx[0], "%s", line + 9);
+				ulog("config: DebugGfx=%s (test hook: a display setting forced in races)", g_dbgGfx[g_dbgGfxN]);
+				g_dbgGfxN++;
+			}
 		} else if (!strncasecmp(line, "DebugStereo=", 12)) {
 			g_dbgStereo = (float)atof(line + 12);
 		} else if (!strncasecmp(line, "FullTrackMap=", 13)) {
@@ -18996,6 +19004,16 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	racescene_debug_motion_blur(g_dbgMotionBlur != 0);
 	racescene_debug_light_streaks(g_dbgLightStreaks != 0);
 	racescene_debug_world_env_map(g_dbgWorldEnvMap != 0);
+	for (int i = 0; i < g_dbgGfxN; i++) {
+		char key[24];
+		snprintf(key, sizeof key, "%s", g_dbgGfx[i]);
+		char* c = strchr(key, ':');
+		if (!c)
+			continue;
+		*c = 0;
+		if (!display_set_key(key, atoi(c + 1)))
+			ulog("DebugGfx: no setting %s", key);
+	}
 	racescene_debug_nis(g_dbgNis);
 	ld_frame();
 	racescene_set_intro_nis(!restart);  // InitForRace: the PreRace state on a fresh race

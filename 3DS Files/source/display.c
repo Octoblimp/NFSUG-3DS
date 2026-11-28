@@ -126,6 +126,14 @@ static int key_index(const char* s, int n) {
 	return -1;
 }
 
+bool display_set_key(const char* key, s32 value) {
+	const int k = key_index(key, (int)strlen(key));
+	if (k < 0)
+		return false;
+	g_display.v[k] = value;
+	return true;
+}
+
 bool display_load(const char* name) {
 	char p[320];
 	cfg_path(name, p, sizeof(p));
