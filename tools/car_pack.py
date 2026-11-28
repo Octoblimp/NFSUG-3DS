@@ -31,8 +31,9 @@ Retail, by step (Speed.elf, the GameCube debug build, unless marked PC):
 - Smoothing: the ctor's eSmoothNormals pass is left out. On the PC (Speed.exe 0x53fd70 ->
   0x53fbc0) it sums and normalises each vertex's neighbours' normals and then drops the result;
   the GameCube's SetSmoothVertex (0x8001117c) is empty.
-- Car solids are lit, not baked: the vertex is 36 bytes (pos3, normal3, D3DCOLOR always
-  0xFF000000, uv2); subset +0x20 picks the solid's light material out of its 0x134013 list.
+- Car solids are lit, not baked: the vertex is 36 bytes (pos3, normal3, D3DCOLOR, uv2; the colour is
+  unused, mostly 0xFFFFFFFF or 0xFF000000); subset +0x20 picks the solid's light material out of its
+  0x134013 list (docs/formats/geometry_bin.md).
 - Textures: the replacement tables eModel::ApplyReplacementTextureTable (0x8015c3b0) applies --
   the car table (GetUsedCarTextureInfo 0x8018c6d4, SwitchSkin 0x801704bc) for most models, the
   decal zone tables (UpdateDecalTextures 0x801705b8) for slots 0x13..0x1d, the brakes' own two.
