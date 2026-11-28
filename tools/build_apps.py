@@ -3,14 +3,15 @@
 Builds the NFSUG-3DS PC app (TASKS.md #9) into one folder that needs no Python: PyInstaller
 (pip install pyinstaller) over tools/nfsug_app.py. Copied from NFSU2-3DS tools/build_apps.py,
 cut down to what UG1's packers use: numpy, dspenc and vgmstream-cli (no ffmpeg, tex3ds or
-unicorn), and the Data Setup only (no Mod Packer yet).
+unicorn).
 
     python tools/build_apps.py [--out "<folder>"] [--zip]
 
 The folder (default: <repo>/PC Apps/NFSUG-3DS Tools):
 
     NFSUG-3DS Data Setup(.exe)   the Data Setup window
-    nfsug-3ds(.exe)              the command line (`nfsug-3ds --help`); the window runs the
+    NFSUG-3DS Mod Packer(.exe)   the Mod Packer window
+    nfsug-3ds(.exe)              the command line (`nfsug-3ds --help`); the windows run the
                                  packers through it too
     bin/                         dspenc and vgmstream-cli (Windows), with their licences
     _internal/                   Python, numpy, and _internal/tools: the packers' own sources
@@ -35,10 +36,11 @@ ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
 import toolbin  # noqa: E402
 
-NAMES = {"cli": "nfsug-3ds", "setup": "NFSUG-3DS Data Setup"}
+NAMES = {"cli": "nfsug-3ds", "setup": "NFSUG-3DS Data Setup", "mods": "NFSUG-3DS Mod Packer"}
 DEFAULT_OUT = os.path.join(ROOT, "PC Apps", "NFSUG-3DS Tools")
 # The apps and every packer stage.py runs; their tools/ imports are followed from these.
-ENTRY = ["nfsug_app.py", "nfsug_gui.py", "nfsug_setup.pyw", "stage.py", "toolbin.py",
+ENTRY = ["nfsug_app.py", "nfsug_gui.py", "nfsug_setup.pyw", "nfsug_mods.pyw", "stage.py",
+         "toolbin.py", "mod_overlay.py",
          "scene_pack.py", "lightmat_pack.py", "nis_pack.py", "crowd_pack.py", "particle_pack.py",
          "track_pack.py", "worldobj_pack.py", "smoke_pack.py", "abk3ds.py"]
 SEARCH = [TOOLS, os.path.join(TOOLS, "eagl")]
@@ -83,7 +85,7 @@ def tool_files():
 def spec_text(icon, mods):
     app = os.path.join(TOOLS, "nfsug_app.py")
     exes = []
-    for key, console in (("cli", True), ("setup", False)):
+    for key, console in (("cli", True), ("setup", False), ("mods", False)):
         exes.append("""EXE(pyz, a.scripts, [], exclude_binaries=True, name=%r, console=%s,
     icon=%r, upx=False, debug=False, strip=False)""" % (NAMES[key], console, icon or "NONE"))
     return """# Written by tools/build_apps.py; not kept.
@@ -117,11 +119,11 @@ def copy_bins(dst):
     shutil.copytree(os.path.dirname(vg), os.path.join(b, "vgmstream"), dirs_exist_ok=True)
 
 
-README = """NFSUG-3DS PC app
-================
+README = """NFSUG-3DS PC apps
+=================
 
-Makes the files the 3DS port of Need for Speed Underground reads, from your
-own PC copy of the game. Nothing else needs installing.
+Two programs that make the files the 3DS port of Need for Speed Underground
+reads, from your own PC copy of the game. Nothing else needs installing.
 
   NFSUG-3DS Data Setup   Makes the game data folder from the PC game's folder
                          (the one Speed.exe is in). Copy the folder it makes
@@ -130,11 +132,19 @@ own PC copy of the game. Nothing else needs installing.
                          minutes; later runs only redo what changed. Your PC
                          saves and mods (SAVE, scripts) are never copied.
 
+  NFSUG-3DS Mod Packer   Turns a PC mod (a folder laid out like the game's,
+                         e.g. <mod>/CARS/SKYLINE/TEXTURES.BIN) into a 3DS mod
+                         in <game data>/mods/<name>; the game lays it over the
+                         stock files. Run Data Setup first. Every mod in mods/
+                         loads, in name order; a Mods=a,b line in
+                         nfsug_config.txt picks which (Mods=off: none).
+
 Command line -- the same work without a window:
 
   nfsug-3ds setup --pc "<PC game folder>" --gamedir "<SD>/NFSUG"
   nfsug-3ds setup --pc "<PC game folder>" --gamedir "<SD>/NFSUG" --prune
-  nfsug-3ds gui              opens the window from the command line
+  nfsug-3ds mods --mod "<mod folder>" --pc "<PC game folder>" --gamedir "<SD>/NFSUG"
+  nfsug-3ds gui setup        (or: gui mods) opens a window from the command line
   nfsug-3ds setup --help     every option
 
 bin/ holds the outside programs the sound packer uses: dspenc (the 3DS's

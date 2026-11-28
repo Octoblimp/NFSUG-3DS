@@ -45,6 +45,7 @@
 #include "ffn.h"
 #include "fontatlas.h"
 #include "gpuwatch.h"
+#include "modfs.h"
 #include "heapcfg.h"
 #include "fng.h"
 #include "jdlz.h"
@@ -93,11 +94,18 @@ static void ulog(const char* fmt, ...) {
 	dbglog_line("", b);
 }
 
+static void mlog(const char* s) {  // modfs's log callback
+	dbglog_line("", s);
+}
+
 // ---- SD config (PORT) ----------------------------------------------------------------------
 // nfsug_config.txt beside the .3dsx (or at the SD root for the CIA): "GameDir=/path".
 // Default: /3ds/NFSUG for the .3dsx, /NFSUG for the CIA (the user, 2026-11-12).
 
 static char g_gameDir[256];
+// Mods= (modfs.h): no line = every folder in GameDir/mods; "a,b" those, a first; "off" none.
+static char g_mods[256];
+static bool g_modsSet;
 // PORT, a test hook: "DebugProfileName=NAME" makes the profile screen's name entry take NAME
 // instead of opening the keyboard applet (tools/run_azahar_test_profile.ps1). Logged when used.
 static char g_dbgProfileName[PCPROF_NAME_MAX + 1];
@@ -268,6 +276,11 @@ static void load_config(int argc, char** argv) {
 				v[--n] = '\0';
 			if (n)
 				snprintf(g_gameDir, sizeof(g_gameDir), "%s", v);
+		} else if (!strncasecmp(line, "Mods=", 5)) {
+			char* v = line + 5;
+			trim(v);
+			snprintf(g_mods, sizeof(g_mods), "%s", v);
+			g_modsSet = true;
 		} else if (!strncasecmp(line, "DebugProfileName=", 17)) {
 			char* v = line + 17;
 			trim(v);
@@ -2441,6 +2454,7 @@ static void frame_end(void) {
 	gpuwatch_mark_queue();
 	gpuwatch_frame();
 	gpuwatch_stage("frame update");
+	modfs_report(mlog);  // "mods: <file> read from <mod>", once a file
 }
 
 static void frame_begin(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
@@ -18751,6 +18765,7 @@ static void ld_frame_flags(u8 flags, int line) {
 	gpuwatch_mark_queue();
 	gpuwatch_frame();
 	gpuwatch_stage("loading screen (a load under way)");
+	modfs_report(mlog);
 	s_ldLastFrame = svcGetSystemTick();  // a gap is the time the screen shows no new image
 	loadpump_mark(s_ldLastFrame - k0);
 }
@@ -22869,6 +22884,9 @@ int main(int argc, char** argv) {
 	texcache_init(&g_tex);
 
 	load_config(argc, argv);
+	// The data mods (modfs.h, #9): GameDir/mods/<name>/... over the stock files, indexed once
+	// before the first asset is read; the fopen / stat wraps do the rest.
+	modfs_init(g_gameDir, g_modsSet ? g_mods : NULL, mlog);
 	testinput_enable_if_present(); // PORT test hook: the Azahar scripts create /nfsug_keys.txt
 	// NDSP (audio.c, from NFSU2-3DS). Without sdmc:/3ds/dspfirm.cdc it stays off and every sound
 	// call is a no-op, so the game runs silent.

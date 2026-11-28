@@ -2,16 +2,18 @@
 """
 The NFSUG-3DS PC app's one entry point (TASKS.md #9), as Python or as the exes
 tools/build_apps.py makes (no Python needed for those). Copied from NFSU2-3DS
-tools/nfsu2_app.py; UG1 has the Data Setup only (no Mod Packer yet).
+tools/nfsu2_app.py.
 
-  nfsug-3ds setup [stage.py's options]   the game data, in the console
-  nfsug-3ds gui                          the Data Setup window
+  nfsug-3ds setup [stage.py's options]      the game data, in the console
+  nfsug-3ds mods --mod <folder> [options]   pack a PC mod, in the console
+  nfsug-3ds gui setup                       the Data Setup window
+  nfsug-3ds gui mods                        the Mod Packer window
 
-The built folder has two programs over one shared _internal folder: "NFSUG-3DS
-Data Setup" opens the window (no console), and nfsug-3ds is the command line
-above. Without the exes, the same from Python on any system:
-`python tools/nfsug_app.py setup --pc ...`, or the window through
-tools/nfsug_setup.pyw.
+The built folder has three programs over one shared _internal folder:
+"NFSUG-3DS Data Setup" and "NFSUG-3DS Mod Packer" open their window (no
+console), and nfsug-3ds is the command line above. Without the exes, the same
+from Python on any system: `python tools/nfsug_app.py setup --pc ...`, or the
+windows through tools/nfsug_setup.pyw and tools/nfsug_mods.pyw.
 
 `nfsug-3ds [-u] <script>.py args` runs one of the bundled packers the way
 python.exe would; stage.py starts its packers like that, so a frozen app needs
@@ -22,6 +24,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+WINDOWS = {"mods": "mods", "mod": "mods", "setup": "setup"}
 
 
 def tools_dir():
@@ -42,16 +45,16 @@ def run_script(path, args):
     return 0
 
 
-def gui():
+def gui(mode):
     sys.path.insert(0, tools_dir())
     import nfsug_gui
-    nfsug_gui.main()
+    nfsug_gui.main(mode)
     return 0
 
 
 def usage(code):
     prog = os.path.splitext(os.path.basename(sys.argv[0]))[0]
-    print(__doc__.replace("nfsug-3ds ", prog + " ", 2).strip())
+    print(__doc__.replace("nfsug-3ds ", prog + " ", 4).strip())
     return code
 
 
@@ -69,8 +72,11 @@ def main(argv):
             pass
     exe = os.path.splitext(os.path.basename(sys.executable if getattr(sys, "frozen", False)
                                             else sys.argv[0]))[0].lower()
-    if getattr(sys, "frozen", False) and not argv and "setup" in exe:
-        return gui()
+    if getattr(sys, "frozen", False) and not argv:
+        if "mod" in exe:
+            return gui("mods")
+        if "setup" in exe:
+            return gui("setup")
     a = list(argv)
     if a and a[0] == "-u":                      # as python.exe takes it
         a = a[1:]
@@ -80,9 +86,15 @@ def main(argv):
         return usage(0 if a else 2)
     cmd, rest = a[0].lower(), a[1:]
     if cmd == "gui":
-        return gui()
-    if cmd == "setup":
+        return gui(WINDOWS.get((rest or ["setup"])[0].lower(), "setup"))
+    if cmd in ("setup", "mods", "mod"):
         import stage
+        if cmd != "setup":
+            if "--mod" not in rest and rest and not rest[0].startswith("-"):
+                rest = ["--mod"] + rest         # `nfsug-3ds mods <folder>`
+            if "--mod" not in rest:
+                print("mods: name the mod's folder: %s mods --mod <folder> --pc <PC game folder>" % exe)
+                return 2
         return stage.main(rest)
     print("unknown command: %s" % a[0])
     return usage(2)

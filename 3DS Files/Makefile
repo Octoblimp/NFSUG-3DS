@@ -91,9 +91,10 @@ ASFLAGS	:=	-g $(ARCH)
 # over the stock files (source/modfs.h, TASKS.md #320).
 LDFLAGS	=	-specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) \
 		-Wl,--wrap=linearAlloc,--wrap=linearMemAlign,--wrap=linearFree,--wrap=linearSpaceFree,--wrap=fread \
-		-Wl,--wrap=C3D_FrameBegin,--wrap=C3D_FrameEnd,--wrap=C2D_SceneSize
-# UG1: the fopen/stat (modfs) wraps come back with that module, which is not copied yet
-# (TASKS.md #30-#36). The fread wrap came with loadpump (#95, the loading screen).
+		-Wl,--wrap=C3D_FrameBegin,--wrap=C3D_FrameEnd,--wrap=C2D_SceneSize \
+		-Wl,--wrap=fopen,--wrap=stat
+# UG1: the fread wrap came with loadpump (#95, the loading screen); fopen / stat with modfs
+# (2026-11-28, #30 / #9: GameDir/mods over the stock files, the config's Mods= line).
 
 LIBS	:= -lcitro2d -lcitro3d -lctru -lz -lm
 

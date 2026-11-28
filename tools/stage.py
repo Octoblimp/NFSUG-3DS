@@ -24,15 +24,24 @@ usage:
     python tools/stage.py --pc "D:/Games/NFS Underground"   # another PC copy
     python tools/stage.py --prune                 # also delete files the build no longer reads
 
+    python tools/stage.py --mod <PC mod folder> [--mod-name NAME]   # pack a PC mod (below)
+
+Mods (TASKS.md #9, the 3DS side is modfs.c): a PC mod is a folder laid out like the PC game's
+(<mod>/CARS/SKYLINE/TEXTURES.BIN). pack_mod lays it over the PC copy (tools/mod_overlay.py), runs
+only the steps its files feed (mod_plan) into a scratch folder, and keeps the outputs that differ
+from the stock game data in <gamedir>/mods/<name>, where the game reads them over the stock files.
+
 The PC apps (TASKS.md #9: tools/nfsug_app.py, tools/nfsug_gui.py, built by tools/build_apps.py)
-call stage() below. Frozen, a packer runs through the console program beside the exe
+call stage() and pack_mod() below. Frozen, a packer runs through the console program beside the exe
 (`nfsug-3ds -u <packer>.py args`), so no Python is needed.
 """
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
@@ -159,9 +168,52 @@ def find_ci(base, rel):
     return cur
 
 
-def stage(pc, gamedir, prune=False, log=print, progress=None, stop=None):
+SOUND_DIRS = ("NOS", "SKIDS", "TURBO", "IG_GLOBAL", "FE")  # beside SOUND/CAR_*: the banks staged
+
+
+def _is_bank(rel):
+    p = rel.split("/")
+    return (len(p) >= 3 and p[0] == "SOUND" and rel.endswith(".ABK") and
+            (p[1].startswith("CAR_") or p[1] in SOUND_DIRS))
+
+
+def mod_plan(rels):
+    """What a mod's files (retail paths, upper case, '/') feed: {"copy": the plain copies,
+    "banks": the sound banks, "global": the five front-end / NIS / particle packers, "streams":
+    the world streams to repack}, and the files nothing reads."""
+    plain = {r for r, _ in FILES + CARS_FILES}
+    plan = {"copy": set(), "banks": set(), "global": False, "streams": set()}
+    unused = []
+    for rel in rels:
+        p = rel.split("/")
+        hit = False
+        if rel in plain:
+            plan["copy"].add(rel)
+            hit = True
+        if _is_bank(rel):
+            plan["banks"].add(rel)
+            hit = True
+        if p[0] in ("GLOBAL", "FRONTEND", "TRACKS") and rel not in plain:
+            # scene_pack (FrontB, ROAD_SEGMENT), lightmat / particle (Global), nis / crowd (the
+            # NIS banks and the streams): rerun whole; collect() keeps only what changed.
+            plan["global"] = True
+            hit = True
+        if p[0] == "TRACKS" and len(p) == 2:
+            m = re.match(r"STREAM(L1R[A-Z])(_\d+)?\.BUN$", p[1])
+            if m and m.group(1) in STREAMS:
+                plan["streams"].add(m.group(1))
+            elif p[1].startswith("TRACKB") or (p[1].startswith("TEX") and p[1].endswith("TRACK.BIN")):
+                plan["copy"].add(rel)
+                plan["streams"].update(STREAMS)  # track_pack reads every TRACKB
+        if not hit:
+            unused.append(rel)
+    return plan, unused
+
+
+def stage(pc, gamedir, prune=False, log=print, progress=None, stop=None, only=None):
     """Makes the game data folder from the PC game. log(line) gets every line; progress(done,
-    total, what) each step; stop() returning True stops at the next step (raises Stopped)."""
+    total, what) each step; stop() returning True stops at the next step (raises Stopped).
+    only: a mod_plan() -- just those steps, and no unused-file report."""
     sys.path.insert(0, TOOLS)
     import toolbin
     env = dict(os.environ, PATH=toolbin.path_with_bins(os.environ.get("PATH", "")),
@@ -206,6 +258,8 @@ def stage(pc, gamedir, prune=False, log=print, progress=None, stop=None):
     copied = skipped = 0
     step("copying the game files")
     for rel, why in FILES + CARS_FILES:
+        if only is not None and rel not in only["copy"]:
+            continue
         src = find_ci(pc, rel)
         if not src or not os.path.isfile(src):
             log(f"MISSING  {rel}  ({why})")
@@ -228,28 +282,30 @@ def stage(pc, gamedir, prune=False, log=print, progress=None, stop=None):
 
     # The 3D backdrop (#93): scene_pack.py writes only what changed.
     fe = os.path.join(gamedir, "FRONTEND")
+    glob_on = only is None or only["global"]
     step("the main menu's backdrop")
-    packer("scene_pack.py", ["--pc", pc, "--out-dir", fe],
-           "scene_pack.py failed -- the main menu has no 3D backdrop")
+    if glob_on:
+        packer("scene_pack.py", ["--pc", pc, "--out-dir", fe],
+               "scene_pack.py failed -- the main menu has no 3D backdrop")
     for fn in ("FE_ROAD.NFSC", "FE_ROAD_Y.NFSC", "FE_SKYDOME.NFSC", "FE_ROAD.FLR", "FE_FLARES.NFSC"):
         keep(fe, fn)
     step("the light materials")
-    packer("lightmat_pack.py", ["--pc", pc, "--out", gamedir],
+    glob_on and packer("lightmat_pack.py", ["--pc", pc, "--out", gamedir],
            "lightmat_pack.py failed -- the car is not drawn")
     keep(gamedir, "GLOBAL", "LIGHTMATS.nfsl")
     # The race intro NIS scenes' camera cuts and car moves (#104).
     step("the race intro scenes")
-    packer("nis_pack.py", ["--pc", pc, "--out", gamedir, "-q"],
+    glob_on and packer("nis_pack.py", ["--pc", pc, "--out", gamedir, "-q"],
            "nis_pack.py failed -- races start without their intro NIS")
     keep(gamedir, "GLOBAL", "NIS.BIN")
     # The NIS scenes' people (#104, crowd.c).
     step("the scenes' people")
-    packer("crowd_pack.py", ["--pc", pc, "--out", gamedir, "-q"],
+    glob_on and packer("crowd_pack.py", ["--pc", pc, "--out", gamedir, "-q"],
            "crowd_pack.py failed -- the NIS scenes play without their people")
     keep(gamedir, "GLOBAL", "NISCROWD.BIN")
     # The particle effects' textures (#100, particles.c).
     step("the particle effects")
-    packer("particle_pack.py", ["--pc", pc, "--out", gamedir],
+    glob_on and packer("particle_pack.py", ["--pc", pc, "--out", gamedir],
            "particle_pack.py failed -- the races draw no particles")
     keep(gamedir, "GLOBAL", "PARTICLES.NFSC")
 
@@ -265,6 +321,8 @@ def stage(pc, gamedir, prune=False, log=print, progress=None, stop=None):
         if not ((u.startswith("TRACKB") and u.endswith(".LZC")) or
                 (u.startswith("TEX") and u.endswith("TRACK.BIN"))):
             continue
+        if only is not None and "TRACKS/" + u not in only["copy"]:
+            continue
         src, dst = os.path.join(tdir, fn), os.path.join(tracks, fn.upper())
         keep(dst)
         os.makedirs(tracks, exist_ok=True)
@@ -274,6 +332,9 @@ def stage(pc, gamedir, prune=False, log=print, progress=None, stop=None):
             log(f"copied   TRACKS/{fn.upper()}")
     for stream in STREAMS:
         out = os.path.join(tracks, stream)
+        if only is not None and stream not in only["streams"]:
+            steps[0] += 3
+            continue
         step(f"the {stream} world")
         if not packer("track_pack.py", ["--pc", pc, "--out-dir", out, "--stream", stream],
                       f"track_pack.py failed -- {stream}'s races have no world"):
@@ -317,6 +378,8 @@ def stage(pc, gamedir, prune=False, log=print, progress=None, stop=None):
                     continue
                 src = os.path.join(dp, fn)
                 rel = os.path.relpath(src, sdir).replace("\\", "/").upper()[:-4] + ".AEM"
+                if only is not None and "SOUND/" + rel[:-4] + ".ABK" not in only["banks"]:
+                    continue
                 dst = os.path.join(gamedir, "SOUND", *rel.split("/"))
                 keep(dst)
                 banks += 1
@@ -335,6 +398,10 @@ def stage(pc, gamedir, prune=False, log=print, progress=None, stop=None):
                 log(f"packed   SOUND/{rel}  {os.path.getsize(dst):,} bytes")
     log(f"{banks} sound bank(s) staged")
 
+    if only is not None:
+        if progress:
+            progress(steps[1], steps[1], "done")
+        return 0
     extra = []
     for dp, dns, fns in os.walk(gamedir):
         if os.path.normcase(os.path.abspath(dp)) == os.path.normcase(os.path.abspath(gamedir)):
@@ -355,14 +422,75 @@ def stage(pc, gamedir, prune=False, log=print, progress=None, stop=None):
     return 0
 
 
+def pack_mod(pc, gamedir, mod_dir, name=None, log=print, progress=None, stop=None):
+    """Packs a PC mod into <gamedir>/mods/<name> (the module's help). Returns (files written,
+    the mod's files the port does not read)."""
+    import mod_overlay
+    mod_dir = os.path.abspath(mod_dir)
+    if not os.path.isdir(mod_dir):
+        raise SystemExit("no mod folder: " + mod_dir)
+    name = name or os.path.basename(mod_dir.rstrip("\\/"))
+    if not re.match(r"^[A-Za-z0-9 _.-]{1,63}$", name):
+        raise SystemExit("a mod's name is letters, digits, space, '_', '.' and '-', at most 63: " + name)
+    missing = check_install(pc) if pc and os.path.isdir(pc) else ["the folder"]
+    if missing:
+        raise SystemExit("not a Need for Speed Underground PC folder (%s missing): %s"
+                         % (", ".join(missing), pc))
+    out = os.path.join(gamedir, "mods", name)
+    if os.path.isdir(out) and not os.path.isfile(os.path.join(out, "MODPACK.TXT")):
+        raise SystemExit("%s is there and was not made by this tool; pick another name" % out)
+    work = tempfile.mkdtemp(prefix="nfsug_mod_")
+    ov, staged, lst = os.path.join(work, "pc"), os.path.join(work, "out"), os.path.join(work, "modfiles.txt")
+    try:
+        log("mod: %s -> %s" % (os.path.basename(mod_dir), out))
+        mod_overlay.create(pc, mod_dir, ov, lst)
+        rels = []
+        for line in open(lst, encoding="utf-8"):
+            if "\t" in line:
+                rels.append(line.rstrip("\n").split("\t", 1)[1].replace("\\", "/").upper())
+        plan, unused = mod_plan(rels)
+        log("mod: %d file(s): %d copied as they are, %d sound bank(s), %s, %d world stream(s)" % (
+            len(rels), len(plan["copy"]), len(plan["banks"]),
+            "the front-end / NIS / particle packs" if plan["global"] else "no global packs",
+            len(plan["streams"])))
+        if len(unused) < len(rels):
+            stage(ov, staged, log=log, progress=progress, stop=stop, only=plan)
+        if os.path.isdir(out):
+            shutil.rmtree(out)  # a folder this tool made: packed again whole
+        n = 0
+        if os.path.isdir(staged):
+            n = mod_overlay.collect(staged, gamedir if os.path.isdir(gamedir) else None, out, mod_dir)
+            # The scratch folder's leftovers the game does not read.
+            for fn in ("nfsug_config.txt",):
+                if os.path.isfile(os.path.join(out, fn)):
+                    os.remove(os.path.join(out, fn))
+        for rel in unused:
+            log("mod: not read by the port: %s" % rel)
+        if unused:
+            log("mod: .asi plugins and Speed.exe patches are PC code the 3DS cannot run.")
+        log("mod: %d file(s) in %s" % (n, out) if n else
+            "mod: nothing to install -- the port reads none of this mod's files, or they match the stock data")
+        if n == 0 and os.path.isdir(out) and os.listdir(out) == ["MODPACK.TXT"]:
+            shutil.rmtree(out)
+        return n, unused
+    finally:
+        mod_overlay.remove(ov)
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Makes the 3DS port's game data from your PC copy.")
     ap.add_argument("--pc", default=PC, required=PC is None,
                     help="the PC game's folder (the one Speed.exe is in)")
     ap.add_argument("--gamedir", default=default_gamedir(), help="the data folder to make")
     ap.add_argument("--prune", action="store_true", help="also delete files the build no longer reads")
+    ap.add_argument("--mod", help="pack this PC mod folder into <gamedir>/mods instead")
+    ap.add_argument("--mod-name", help="the mod's folder name under mods/ (default: the mod folder's)")
     a = ap.parse_args(argv)
     try:
+        if a.mod:
+            pack_mod(a.pc, a.gamedir, a.mod, a.mod_name)
+            return 0
         return stage(a.pc, a.gamedir, a.prune)
     except KeyboardInterrupt:
         print("stopped")
