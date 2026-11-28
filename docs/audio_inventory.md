@@ -102,8 +102,15 @@ point-source slot until it ends (retail has a slot for each).
 
 These are logged as PORT in the code (TASKS.md #75):
 
-- The Doppler shift is computed here. (The 3D mixer's roll-off is retail's since 2026-11-27: mix3d.c,
-  GenerateDistanceRolloff with each sound's st3DMCTL_* record; see "The 3D mixer's roll-off" below.)
+- The Doppler is retail's since 2026-11-28 (mix3d.c mix3d_doppler): GenerateDopplerFactor 0x80145fb0
+  gives 343 / (scale x the distance's rate of change + 343), the rate as 1000 x the frame's change
+  over its ms (+0x170) and the scale each st3DMCTL record's +0x64 (references at +8; 0 none): AI
+  engines 1.2, traffic 0.5, the fountain, plane, collisions and point streams 1.0, the trolley and
+  the bridge warning 0 (no shift), the lamppost and wind no reference. PORT: the listener is the
+  player's car, and the divide is held at 2 for a source closing at half the speed of sound. Only
+  the AI engines (their pitch offset), traffic horns, the trolley and the bridge take it in the port.
+  (The 3D mixer's roll-off is retail's since 2026-11-27: mix3d.c, GenerateDistanceRolloff with each
+  sound's st3DMCTL_* record; see "The 3D mixer's roll-off" below.)
 - The runtime Slopes (Slope::Initialize 0x8014ac68 (y0, y1, x0, x1); GetValue: y0 + (y1 - y0) x
   the clamped (x - x0) / (x1 - x0)) are set by a static init at 0x80158c6c and by
   EAXCollision::UpdateTweaker 0x8014744c:

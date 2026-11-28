@@ -759,6 +759,7 @@ static struct {
 		AemsInst inst;
 		float rpm, maxRpm, thr, avgThr, pos[3];
 		int stagger;      // +0x1f50
+		float dist;       // the last frame's distance (CalcDist's +0x88), < 0 none yet
 	} ai[UG_AI_MAX];
 	struct {
 		int cls, level;
@@ -1216,6 +1217,7 @@ void ugengine_ai_start(const char* gameDir, int slot, const u8* cti, const u8* s
 		return;
 	}
 	s_w.ai[slot].on = true;
+	s_w.ai[slot].dist = -1.0f;
 	s_w.ai[slot].cls = cls;
 	s_w.ai[slot].level = level;
 	memcpy(s_w.ai[slot].set, cti + 0x9c0 + level * 100, sizeof s_w.ai[slot].set);
@@ -1245,10 +1247,13 @@ static void ai_update(float dt) {
 		const float d = world_dist(s_w.ai[i].pos);
 		if (d > 130.0f) {
 			fx_release(&s_w.ai[i].inst);
+			s_w.ai[i].dist = d;
 			continue;
 		}
-		if (!s_w.ai[i].inst && d > 100.0f)
+		if (!s_w.ai[i].inst && d > 100.0f) {
+			s_w.ai[i].dist = d;
 			continue;
+		}
 		const u8* set = s_w.ai[i].set;
 		const float nrpm = s_w.ai[i].maxRpm > 0.0f ? s_w.ai[i].rpm / s_w.ai[i].maxRpm * 10000.0f : 0.0f;
 		const float k = dt >= 0.1f ? 1.0f : dt / 0.1f;
@@ -1269,8 +1274,12 @@ static void ai_update(float dt) {
 		p[9] = tunerv(exh, MIX_CAR_AI);
 		p[16] = rot;
 		p[17] = clampi(world_azim(s_w.ai[i].pos), 0, 0x10000);
-		// (settings +0x52 + 16383) x the Doppler (+0xcc; PORT 1) - 0x3fff + the car's offset.
-		p[18] = clampi(rd16(set + 0x52) + s_w.ai[i].stagger, -0x3fff, 0x3fff);
+		// (settings +0x52 + 16383) x the Doppler (+0xcc) - 0x3fff + the car's offset. The Doppler
+		// is GenerateDopplerFactor's: the distance's change over the frame, st3DMCTL_AIEngines' 1.2.
+		const float rate = s_w.ai[i].dist >= 0.0f && dt > 0.0f ? (d - s_w.ai[i].dist) / dt : 0.0f;
+		s_w.ai[i].dist = d;
+		const float dop = mix3d_doppler(&k_mc_AIEngines, rate);
+		p[18] = clampi((int)((rd16(set + 0x52) + 16383) * dop) - 0x3fff + s_w.ai[i].stagger, -0x3fff, 0x3fff);
 		if (!s_w.ai[i].inst)
 			s_w.ai[i].inst = aemsCreate(aemsClass("PLAYER_CAR"), p);
 		else
@@ -1392,17 +1401,6 @@ static u32 bstring_hash(const char* s) {
 }
 
 // (amb_mix, the linear stand-in, is gone: world_mix with the sound's mix control, mix3d.c.)
-
-// PORT: the 3D mixer's Doppler factor (+0xc0) for a source standing still, c = 343 m/s.
-static float amb_doppler(const float p[3]) {
-	float d[3] = { p[0] - s_w.pos[0], p[1] - s_w.pos[1], p[2] - s_w.pos[2] };
-	const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-	if (l < 1e-3f)
-		return 1.0f;
-	const float vl = (s_w.vel[0] * d[0] + s_w.vel[1] * d[1] + s_w.vel[2] * d[2]) / l;
-	const float f = (343.0f + vl) / 343.0f;
-	return f < 0.5f ? 0.5f : f > 2.0f ? 2.0f : f;
-}
 
 static void amb_create(int track) {
 	s_am.nObj = 0;
@@ -1657,7 +1655,9 @@ static void amb_objects_update(void) {
 		p[0] = bridge ? 2 : 3;
 		p[3] = clampi(world_azim(s_am.obj[i].pos), 0, 0xffff);
 		if (bridge) {
-			p[2] = clampi((int)(amb_doppler(s_am.obj[i].pos) * 4097.0f), 0, 0x1fa0);
+			// The 3D mixer's Doppler (+0xc0): st3DMCTL_BridgeWarningySndObj's scale is 0, so 1.
+			p[2] = clampi((int)(mix3d_doppler(&k_mc_BridgeWarningySndObj,
+				mix3d_range_rate(s_am.obj[i].pos, NULL, s_w.pos, s_w.vel)) * 4097.0f), 0, 0x1fa0);
 			p[1] = mixv((mv * BRIDGE_SOUND_VOL >> 15) * BRIDGE_MASTER_VOL >> 15, MIX_CAR_WORLD);
 		} else {
 			p[2] = 0x1001;
@@ -1693,18 +1693,6 @@ static void trolley_stop(void) {
 	memset(&s_trl, 0, sizeof s_trl);
 }
 
-// The 3D mixer's Doppler factor for a moving source (PORT: c = 343 m/s, listener the player's car).
-static float trolley_doppler(const float p[3], const float v[3]) {
-	const float d[3] = { p[0] - s_w.pos[0], p[1] - s_w.pos[1], p[2] - s_w.pos[2] };
-	const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-	if (l < 1e-3f)
-		return 1.0f;
-	const float vl = (s_w.vel[0] * d[0] + s_w.vel[1] * d[1] + s_w.vel[2] * d[2]) / l;
-	const float vs = (v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / l;
-	const float f = (343.0f + vl) / (343.0f + vs);
-	return f < 0.5f ? 0.5f : f > 2.0f ? 2.0f : f;
-}
-
 void ugengine_trolleys(int n, const float pos[][3], const float vel[][3], int nCars, const float cars[][3],
                        float dt) {
 	if (!s_w.on || !s_am.city)
@@ -1727,7 +1715,9 @@ void ugengine_trolleys(int n, const float pos[][3], const float vel[][3], int nC
 			continue;
 		}
 		const int az = clampi(world_azim(p), 0, 0xffff);
-		const int pitch = clampi((int)(trolley_doppler(p, vel[i]) * 4097.0f), 0, 0x1fa0);
+		// GenerateDopplerFactor: st3DMCTL_TrolleySndObj's scale is 0, so no shift.
+		const int pitch = clampi((int)(mix3d_doppler(&k_mc_TrolleySndObj, mix3d_range_rate(p, vel[i], s_w.pos, s_w.vel)) * 4097.0f),
+		                         0, 0x1fa0);
 		if (!s_trl.eng[i]) {
 			int32_t q[5] = { 1, 0, 0xfff, 0, 1 };
 			s_trl.eng[i] = aemsCreate(aemsClass("ENV_STATIC_LVL"), q);
@@ -1977,21 +1967,10 @@ static float tr_rel_speed(int i) {
 	return sqrtf(dx * dx + dy * dy);
 }
 
-// PORT: the 3D mixer's Doppler factor (+0xcc) from the listener's (the player's car) and the
-// source's velocities along the line between them, c = 343 m/s.
+// The 3D mixer's Doppler factor (+0xcc; GenerateDopplerFactor 0x80145fb0 with
+// st3DMCTL_TrafficCar's scale 0.5). PORT: the listener is the player's car.
 static float tr_doppler(int i) {
-	const float* p = s_tr.car[i].pos;
-	float d[3] = { p[0] - s_w.pos[0], p[1] - s_w.pos[1], p[2] - s_w.pos[2] };
-	const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-	if (l < 1e-3f)
-		return 1.0f;
-	float vl = 0, vs = 0;
-	for (int k = 0; k < 3; k++) {
-		vl += s_w.vel[k] * d[k] / l;          // the listener towards the source
-		vs += s_tr.car[i].vel[k] * -d[k] / l;   // the source towards the listener
-	}
-	const float f = (343.0f + vl) / (343.0f - (vs > 300.0f ? 300.0f : vs));
-	return f < 0.5f ? 0.5f : f > 2.0f ? 2.0f : f;
+	return mix3d_doppler(&k_mc_TrafficCar, mix3d_range_rate(s_tr.car[i].pos, s_tr.car[i].vel, s_w.pos, s_w.vel));
 }
 
 // CSIS_UpdateHOnk 0x80139c84: azimuth, the Doppler pitch, the volume through the mixer.

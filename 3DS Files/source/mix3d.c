@@ -5,31 +5,31 @@
 
 #include "mixmgr.h"
 
-// st3DMCTL_* (0x802c2100 + 0x6c n): +0, +4, +0x18[4], +0x28[4], +0x38[4][2].
-#define MC(k, q, s0, s1, s2, s3, n0, x0, n1, x1, n2, x2, n3, x3) \
-	{ k, q, { s0, s1, s2, s3 }, { 0, 0, 0, 0 }, { n0, n1, n2, n3 }, { x0, x1, x2, x3 } }
+// st3DMCTL_* (0x802c2100 + 0x6c n): +0, +4, +0x18[4], +0x28[4], +0x38[4][2], +8, +0x64.
+#define MC(k, q, s0, s1, s2, s3, n0, x0, n1, x1, n2, x2, n3, x3, r, dp) \
+	{ k, q, { s0, s1, s2, s3 }, { 0, 0, 0, 0 }, { n0, n1, n2, n3 }, { x0, x1, x2, x3 }, r, dp }
 const Mix3dCtl k_mc_AIEngines =             // 0x802c216c
-	MC(2, 1, 5, 5, 5, 5, 2.0f, 150.0f, 2.0f, 120.0f, 2.0f, 100.0f, 2.0f, 120.0f);
+	MC(2, 1, 5, 5, 5, 5, 2.0f, 150.0f, 2.0f, 120.0f, 2.0f, 100.0f, 2.0f, 120.0f, 2, 1.2f);
 const Mix3dCtl k_mc_TrafficCar =            // 0x802c2244
-	MC(4, 1, 5, 5, 5, 5, 10.0f, 50.0f, 10.0f, 50.0f, 10.0f, 50.0f, 10.0f, 50.0f);
+	MC(4, 1, 5, 5, 5, 5, 10.0f, 50.0f, 10.0f, 50.0f, 10.0f, 50.0f, 10.0f, 50.0f, 2, 0.5f);
 const Mix3dCtl k_mc_TrolleySndObj =         // 0x802c2460
-	MC(4, 1, 5, 5, 5, 5, 20.0f, 160.0f, 20.0f, 120.0f, 20.0f, 100.0f, 20.0f, 120.0f);
+	MC(4, 1, 5, 5, 5, 5, 20.0f, 160.0f, 20.0f, 120.0f, 20.0f, 100.0f, 20.0f, 120.0f, 2, 0.0f);
 const Mix3dCtl k_mc_BridgeWarningySndObj =  // 0x802c24cc
-	MC(4, 1, 5, 5, 5, 5, 25.0f, 220.0f, 25.0f, 150.0f, 25.0f, 140.0f, 25.0f, 150.0f);
+	MC(4, 1, 5, 5, 5, 5, 25.0f, 220.0f, 25.0f, 150.0f, 25.0f, 140.0f, 25.0f, 150.0f, 2, 0.0f);
 const Mix3dCtl k_mc_FountainSndObj =        // 0x802c2538
-	MC(4, 1, 5, 5, 5, 5, 20.0f, 125.0f, 20.0f, 100.0f, 20.0f, 85.0f, 20.0f, 100.0f);
+	MC(4, 1, 5, 5, 5, 5, 20.0f, 125.0f, 20.0f, 100.0f, 20.0f, 85.0f, 20.0f, 100.0f, 2, 1.0f);
 const Mix3dCtl k_mc_PlaneSndObj_0 =         // 0x802c2610
-	MC(4, 1, 1, 1, 1, 1, 80.0f, 200.0f, 80.0f, 200.0f, 80.0f, 200.0f, 80.0f, 200.0f);
+	MC(4, 1, 1, 1, 1, 1, 80.0f, 200.0f, 80.0f, 200.0f, 80.0f, 200.0f, 80.0f, 200.0f, 2, 1.0f);
 const Mix3dCtl k_mc_NormalCollisionsObj =   // 0x802c267c
-	MC(4, 1, 5, 5, 5, 5, 10.0f, 80.0f, 10.0f, 30.0f, 10.0f, 30.0f, 10.0f, 30.0f);
+	MC(4, 1, 5, 5, 5, 5, 10.0f, 80.0f, 10.0f, 30.0f, 10.0f, 30.0f, 10.0f, 30.0f, 2, 1.0f);
 const Mix3dCtl k_mc_SmokableCollisionObj =  // 0x802c26e8
-	MC(4, 1, 5, 5, 5, 5, 10.0f, 60.0f, 8.0f, 35.0f, 10.0f, 60.0f, 8.0f, 35.0f);
+	MC(4, 1, 5, 5, 5, 5, 10.0f, 60.0f, 8.0f, 35.0f, 10.0f, 60.0f, 8.0f, 35.0f, 2, 1.0f);
 const Mix3dCtl k_mc_MonoPointStreamObj =    // 0x802c2754
-	MC(4, 1, 3, 3, 3, 3, 20.0f, 150.0f, 20.0f, 150.0f, 20.0f, 150.0f, 20.0f, 150.0f);
+	MC(4, 1, 3, 3, 3, 3, 20.0f, 150.0f, 20.0f, 150.0f, 20.0f, 150.0f, 20.0f, 150.0f, 2, 1.0f);
 const Mix3dCtl k_mc_Lamppost =              // 0x802c2ab4 (kind 0: no roll-off)
-	MC(0, 1, 1, 1, 1, 1, 20.0f, 100.0f, 20.0f, 80.0f, 20.0f, 100.0f, 20.0f, 80.0f);
+	MC(0, 1, 1, 1, 1, 1, 20.0f, 100.0f, 20.0f, 80.0f, 20.0f, 100.0f, 20.0f, 80.0f, 0, 1.0f);
 const Mix3dCtl k_mc_Wind =                  // 0x802c2b20
-	MC(4, 1, 2, 2, 2, 2, 1.0f, 65.0f, 1.0f, 65.0f, 1.0f, 65.0f, 1.0f, 65.0f);
+	MC(4, 1, 2, 2, 2, 2, 1.0f, 65.0f, 1.0f, 65.0f, 1.0f, 65.0f, 1.0f, 65.0f, 0, 1.0f);
 
 // One table entry of curve `sel` (GetCurveOutput's cases, at index i of 512).
 static int curve_at(int sel, int i) {
@@ -91,4 +91,24 @@ int mix3d_rolloff(const Mix3dCtl* c, float dist, uint16_t azim) {
 int mix3d_rolloff_mm(const Mix3dCtl* c, float dist, uint16_t azim, float mn, float mx) {
 	const float n[4] = { mn, mn, mn, mn }, x[4] = { mx, mx, mx, mx };
 	return rolloff(c, dist, azim, n, x);
+}
+
+float mix3d_doppler(const Mix3dCtl* c, float rate) {
+	if (c->dopRef != 1 && c->dopRef != 2)
+		return 1.0f;
+	// PORT: retail doesn't guard the divide; a source closing at over half the speed of sound
+	// (x dop) is held at 2 (the pitch caps at 0x1fa0 anyway).
+	const float den = c->dop * rate + 343.0f;
+	return den < 171.5f ? 2.0f : 343.0f / den;
+}
+
+float mix3d_range_rate(const float src[3], const float srcVel[3], const float lis[3], const float lisVel[3]) {
+	const float d[3] = { src[0] - lis[0], src[1] - lis[1], src[2] - lis[2] };
+	const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+	if (l < 1e-3f)
+		return 0.0f;
+	float r = 0.0f;
+	for (int k = 0; k < 3; k++)
+		r += ((srcVel ? srcVel[k] : 0.0f) - (lisVel ? lisVel[k] : 0.0f)) * d[k] / l;
+	return r;
 }

@@ -21,6 +21,8 @@ typedef struct {
 	uint8_t sel[4];   // +0x18[q]: the curve (GetCurveOutput's e3DMixTableSelect, 0..8)
 	uint8_t inv[4];   // +0x28[q]: the inverse mode (none of UG1's records uses it)
 	float mn[4], mx[4];  // +0x38[q]: the near and far distances
+	int   dopRef;     // +8: the references GenerateDopplerFactor measures against (1 / 2); 0 none
+	float dop;        // +0x64: the Doppler's scale on the closing speed (0: no shift)
 } Mix3dCtl;
 
 // The records the port's placed sounds use (values read from SpeedPS.elf).
@@ -34,5 +36,11 @@ int mix3d_rolloff(const Mix3dCtl* c, float dist, uint16_t azim);
 // The same with every quadrant's distances set to mn..mx (the ambience's point source: its mix
 // control takes gfAmbMCMinMaxDist's pair).
 int mix3d_rolloff_mm(const Mix3dCtl* c, float dist, uint16_t azim, float mn, float mx);
+// GenerateDopplerFactor 0x80145fb0: c / (dop x the distance's rate of change + c), c = 343 m/s
+// (retail: 1000 x the per-frame distance change over the frame's ms). `rate` is in m/s, positive
+// as the source draws away; 1 for a record without a reference.
+float mix3d_doppler(const Mix3dCtl* c, float rate);
+// The same rate from positions and velocities (the source's and the listener's, m and m/s).
+float mix3d_range_rate(const float src[3], const float srcVel[3], const float lis[3], const float lisVel[3]);
 // GetCurveOutput: curve `sel` at x (0 near .. 1 far), Q15.
 int mix3d_curve(int sel, float x);
