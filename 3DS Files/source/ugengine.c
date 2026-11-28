@@ -1080,11 +1080,11 @@ void ugengine_collision_smoke(int witness, float start, float dv, const float po
 	elog("impact: smokeable %d, category %d, sample %d, dv %.1f, intensity %d, vol %d", smoke, category, sample,
 	     (double)dv, inten, vol);
 	// BeginImpact__19stSmokableCollision 0x8014a620: a WATER_DRUM, once per smokeable (+0x49c),
-	// rolls: FX_ROADNOISE sample 3 (one-shot). PORT: the volume r13-0x6e74 is 0x6000, not read, and
+	// rolls: FX_ROADNOISE sample 3 (one-shot) at nBarrelSplashVol (r13-0x6e74, 0x55f0). PORT:
 	// BarrelImpulseScale's scaling (+0x34c bit 4) is not traced.
 	if (category == 5 && awake && rolled && !*rolled && s_w.road) {
 		*rolled = true;
-		int32_t r[6] = { 3, mixv((int)(0x6000 * g), MIX_CAR_IMPACT), 0x1000, az, 1, 0 };
+		int32_t r[6] = { 3, mixv((int)(0x55f0 * g), MIX_CAR_IMPACT), 0x1000, az, 1, 0 };
 		fx_release(&c->roll);
 		c->roll = aemsCreate(aemsClass("FX_ROADNOISE"), r);
 	}
@@ -1141,13 +1141,15 @@ void ugengine_collision(int witness, float start, float impulseSum, float scrape
 		elog("impact: %s %s, sample %d, impulse %.1f, intensity %d, vol %d", carHit ? "car" : "world",
 		     headOn ? "head-on" : "glancing", sample, (double)impulseSum, inten, vol);
 	}
-	// BeginScrape 0x801485dc / UpdateScrapeParams: from WallScrapeScale's threshold (PORT: 2 m/s),
-	// intensity over 2 .. 20 m/s, the volume r13-0x6e78 (PORT: 0x6000, not read).
+	// BeginScrape 0x801485dc once ShouldBeginScrape 0x80148738 finds the Collision's scrape (+0x34)
+	// at WallScrapeScale's x0 (UpdateTweaker: 0 .. 1 over 0 .. 40); GenScrapeIntensity 0x8014854c
+	// is that Slope x 127, GenScrapeVolume nScrapeVolume (r13-0x6e78, 0x36b0). PORT: x0 is 0, so
+	// retail starts one for any scrape; a scrape of 0 starts none here.
 	if (s_w.scrape && !carHit) {
-		const int inten = (int)(slope(scrape, 2.0f, 20.0f, 0.0f, 1.0f) * 127.0f);
-		int32_t p[5] = { mixv((int)(0x6000 * g), MIX_CAR_IMPACT), 0x1000, az, 0, clampi(inten, 0, 0x7f) };
+		const int inten = (int)(slope(scrape, 0.0f, 40.0f, 0.0f, 1.0f) * 127.0f);
+		int32_t p[5] = { mixv((int)(0x36b0 * g), MIX_CAR_IMPACT), 0x1000, az, 0, clampi(inten, 0, 0x7f) };
 		memcpy(c->scrapeP, p, sizeof c->scrapeP);
-		if (!c->scrape && scrape >= 2.0f)
+		if (!c->scrape && scrape > 0.0f)
 			c->scrape = aemsCreate(aemsClass("SCRAPE_WORLD"), p);
 		else if (c->scrape)
 			aemsSetMemberData(c->scrape, p);
@@ -1165,7 +1167,7 @@ static void coll_update(float dt) {
 			if (aemsRefCount(c->roll) < 2)
 				fx_release(&c->roll);
 			else {
-				int32_t r[6] = { 3, mixv((int)(0x6000 * world_mix(c->point, &k_mc_SmokableCollisionObj)), MIX_CAR_IMPACT), 0x1000,
+				int32_t r[6] = { 3, mixv((int)(0x55f0 * world_mix(c->point, &k_mc_SmokableCollisionObj)), MIX_CAR_IMPACT), 0x1000,
 				                 world_azim(c->point), 1, 0 };
 				aemsSetMemberData(c->roll, r);
 			}

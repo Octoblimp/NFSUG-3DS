@@ -121,7 +121,7 @@ These are logged as PORT in the code (TASKS.md #75):
   | SparkChatterFrequentySlope | 2 .. 1 over 2000 .. 8000 rpm (the gap between blips) | ported (2026-11-28) |
   | SparkChatterIntensitySlope | 0 .. 127 over 2000 .. 8000 rpm | retail drops its value |
   | Wall / Car / SmokeImpulseScale | 0 .. 1 over 0 .. 3 (x1 x ImpactSlopeSensitivity[+0x348, GetSurfaceType]: 12, 1, 1, 1, 17, 13, 1, 7) | ported (2026-11-28): car 0 / 1, world 2 / 4, smokeable 7 |
-  | WallScrapeScale / SmokeScrapeScale | 0 .. 1 over 0 .. 40 / 5 .. 15 | stand-in |
+  | WallScrapeScale / SmokeScrapeScale | 0 .. 1 over 0 .. 40 / 5 .. 15 (x0 is ShouldBeginScrape's threshold) | the wall's ported (2026-11-28) with nScrapeVolume 0x36b0; smokeables have no scrape in the port |
   | Reg / DriftYawAngleToSideSkidTable | 0 .. 1 over 0.25 .. 0.4 / 0.31 .. 0.6 (re-set per car class) | stand-in |
   | RoadNoiseTransitionVol / Pitch, RoadNoiseSpeedToPitch | 20000 .. 32767 / 3600 .. 4400 over 12 .. 60; 1500 .. 4500 over 0 .. 100 | |
   | BarrelImpulseScale, JumpLandingIntensity, BreakingPitchVsSpeed, REFL_VELOCITY_ROLLOFF | 16000 .. 32767 / 15 .. 60; 0.4 .. 1 / 0.4 .. 1; 3000 .. 5000 / 30 .. 100; 0.15 .. 1 / 30 .. 170 | |
