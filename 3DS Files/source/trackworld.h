@@ -49,6 +49,9 @@ void trackworld_draw(const C3D_Mtx* vp);
 // NFSUG-3DS (#56): the reflection view's scenery (track_pack.py's mirrored runs 3..5), for the
 // wet road's picture. The same `vp` as trackworld_draw; between model3d_begin/_end.
 void trackworld_draw_reflection(const C3D_Mtx* vp);
+// NFSUG-3DS (#100, WORLDENVMAP): an env view's scenery (track_pack.py's runs 6..8) from `eye`, the
+// view's H = 256 / tan(fov / 2) choosing the LODs. Between model3d_begin/_end.
+void trackworld_draw_env(const C3D_Mtx* vp, const float eye[3], float H);
 // DrawAScenery's LODs (trackworld.c): the view's position and H (256 / tan(fov / 2)) for the
 // next trackworld_draw.
 void trackworld_set_lod_view(const float eye[3], float H);

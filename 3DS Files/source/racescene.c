@@ -154,6 +154,7 @@ static float s_playerRep;  // the player's DriverInfo +0x730 (racescene_set_play
 static bool s_dbgAutoDrive;  // PORT test hook (racescene_debug_auto_drive)
 static bool s_dbgMotionBlur;  // PORT test hook (racescene_debug_motion_blur)
 static bool s_dbgLightStreaks;  // PORT test hook (racescene_debug_light_streaks)
+static bool s_dbgWorldEnvMap;   // PORT test hook (racescene_debug_world_env_map)
 static int s_dbgNis;  // PORT test hook (racescene_debug_nis): the intro NIS scene, 0 picked
 static float s_dbgFinishSecs;  // PORT test hook (racescene_debug_finish_after)
 // The opponents' AIDriver / AICarController / PsychoDriver (aidriver.c, TASKS.md #62) and what
@@ -1825,6 +1826,10 @@ void racescene_debug_light_streaks(bool on) {
 	s_dbgLightStreaks = on;
 }
 
+void racescene_debug_world_env_map(bool on) {
+	s_dbgWorldEnvMap = on;
+}
+
 void racescene_debug_nis(int section) {
 	s_dbgNis = section;
 }
@@ -3162,15 +3167,33 @@ static bool car_blinked_out(int i) {
 	return (s_frames & 1) != 0;
 }
 
-// An env view's frame: StuffSky's envmap model (PORT: the sky dome, see racescene_load).
+// An env view's frame: StuffSky's envmap model (PORT: the sky dome, see racescene_load), then
+// with WORLDENVMAP eDisplayFrame's (0x8000474c) StuffScenery for cull flag 0x1000 (with
+// EnableMinimalEnvMap 0): the env runs track_pack.py packs, at the faces' 90 degrees (H = 256).
+// Then eRenderWorldLightFlares(view, 1), the env views' flares (with LIGHTGLOW).
 static void draw_env_face(void* ctx, const C3D_Mtx* vp, const float eye[3], const float fwd[3],
 		const float up[3]) {
 	(void)ctx;
-	(void)eye;
-	(void)fwd;
-	(void)up;
 	model3d_begin();
 	skyrender_draw(vp);
+	if (!GFX(WORLDENVMAP) && !s_dbgWorldEnvMap)
+		return;
+	model3d_resume();
+	trackworld_draw_env(vp, eye, 256.0f);
+	if (!GFX(LIGHTGLOW))
+		return;
+	FlareView fv = { .vp = vp, .h = 256.0f, .type = FLARE_VIEW_ENV };
+	for (int k = 0; k < 3; k++) {
+		fv.eye[k] = eye[k];
+		fv.fwd[k] = fwd[k];
+		fv.down[k] = -up[k];
+	}
+	// Mtx_LookAt's right: forward x up (miniworld.c's env faces).
+	fv.right[0] = fwd[1] * up[2] - fwd[2] * up[1];
+	fv.right[1] = fwd[2] * up[0] - fwd[0] * up[2];
+	fv.right[2] = fwd[0] * up[1] - fwd[1] * up[0];
+	norm3(fv.right);
+	worldflares_draw(&fv);
 }
 
 void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
@@ -3215,7 +3238,7 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	// TheOnlyEnvMap from the player's car + EnvMapEyeOffset (0, 0, 0.95) (0x80283654), turned to
 	// this view's camera, as miniworld_draw; the cars read it at their normal in view space.
 	// The PC's ENVMAP setting (#100, 0x409580 / 0x40ad60): 0 none, 1..3 its face schedule.
-	// PORT: the faces hold the sky only, as WORLDENVMAP 0 (the PC draws the world in at 1).
+	// WORLDENVMAP 1 draws the world's env models into the faces too (draw_env_face).
 	if (s_env && s_car[0] && GFX(ENVMAP) > 0) {
 		const float envEye[3] = { s_carOrigin[0][0], s_carOrigin[0][1], s_carOrigin[0][2] + 0.95f };
 		if (!second) {

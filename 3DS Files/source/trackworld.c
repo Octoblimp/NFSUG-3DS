@@ -115,6 +115,7 @@ typedef struct LodGroup {
 } LodGroup;
 #define LOD_H (256.0f / 0.8390996f) // track_pack.py LOD_H
 #define RUN_REFLECT 3 // track_pack.py RUN_REFLECT: the reflection view's runs are 3..5
+#define RUN_ENV 6     // track_pack.py RUN_ENV: the env views' runs are 6..8
 #define GROUP_RECORD_SIZE 0x28 // track_pack.py GROUP_RECORD
 
 static float s_lodEye[3];
@@ -1131,14 +1132,14 @@ static bool box_in_planes(const float lo[3], const float hi[3]) {
 	return true;
 }
 
-// `reflect` (#56): the reflection view's runs instead (track_pack.py RUN_REFLECT + the run).
-static void lod_list(const C3D_Mtx* vp, WSec* s, bool reflect) {
+// `base`: 0 the player view's runs, RUN_REFLECT the reflection view's (#56), RUN_ENV the env
+// views' (#100); `eye` and `scale` (LOD_H / H) the view's.
+static void lod_list_at(const C3D_Mtx* vp, WSec* s, u8 base, const float eye[3], float scale) {
 	s->nlist = 0;
 	if (s_planesFor != vp) {
 		clip_planes(vp);
 		s_planesFor = vp;
 	}
-	const u8 base = reflect ? RUN_REFLECT : 0;
 	const u8 dirRun = base + (s_reverse ? 2 : 1);
 	for (int k = 0; k < s->ngroups; k++) {
 		const LodGroup* g = &s->groups[k];
@@ -1146,11 +1147,11 @@ static void lod_list(const C3D_Mtx* vp, WSec* s, bool reflect) {
 			continue;
 		float d2 = 0.0f;
 		for (int a = 0; a < 3; a++) {
-			const float e = s_lodEye[a];
+			const float e = eye[a];
 			const float q = e < g->lo[a] ? g->lo[a] - e : (e > g->hi[a] ? e - g->hi[a] : 0.0f);
 			d2 += q * q;
 		}
-		const float d = sqrtf(d2) * s_lodScale;
+		const float d = sqrtf(d2) * scale;
 		s_lodTotal++;
 		if (!(d > g->near || g->near <= 0.0f) || d > g->far || !box_in_planes(g->lo, g->hi))
 			continue;
@@ -1158,6 +1159,32 @@ static void lod_list(const C3D_Mtx* vp, WSec* s, bool reflect) {
 			s->list[s->nlist++] = (u16)(g->first + b);
 		s_lodDrawn++;
 	}
+}
+
+static void lod_list(const C3D_Mtx* vp, WSec* s, bool reflect) {
+	lod_list_at(vp, s, reflect ? RUN_REFLECT : 0, s_lodEye, s_lodScale);
+}
+
+// NFSUG-3DS (#100, WORLDENVMAP): an env view's scenery (eDisplayFrame 0x8000474c's StuffScenery for
+// eView 10..15 with cull flag 0x1000): each section's env runs (track_pack.py RUN_ENV), seen from
+// `eye` with the view's H (256 / tan(fov / 2)). Sections as the player view has them loaded.
+void trackworld_draw_env(const C3D_Mtx* vp, const float eye[3], float H) {
+	if (!s_ready)
+		return;
+	const float scale = H > 1.0f ? LOD_H / H : 1.0f;
+	s_planesFor = NULL; // each face's matrix, at the same address
+	for (int pass = MODEL3D_OPAQUE; pass <= MODEL3D_BLENDED; pass++) {
+		for (int i = 0; i < s_nsec; i++) {
+			WSec* s = &s_sec[i];
+			if (s->state != SEC_LOADED || s->want != WANT_CURRENT || !s->groups ||
+			    !box_visible(vp, s->bbmin, s->bbmax))
+				continue;
+			if (pass == MODEL3D_OPAQUE)
+				lod_list_at(vp, s, RUN_ENV, eye, scale);
+			model3d_draw_list(s->m, vp, (Model3DPass)pass, s->list, s->nlist);
+		}
+	}
+	s_planesFor = NULL;
 }
 
 // NFSUG-3DS (#56): the reflection view's scenery (StuffScenery for eView 4 with cull flag 0x800):

@@ -67,7 +67,13 @@ centre) into one group: (run, cell, lo, hi). The batches go group by group, and 
 the group table (header +0x3c, see GROUP_*) that trackworld.c draws from: a group is drawn when
 its box is in view and the camera's distance to the box's nearest point, times LOD_H / H, is in
 (lo, hi]. The nearest point keeps every instance at retail's detail or finer.
-Not yet: the 0x100 env offset; the 0x1000 view's models.
+
+The views' own bits (SetupSceneryCullInfo 0x8015ad2c): every view excludes 0x10; the player views
+(eView 1, 2) 0x02 as well; the reflection view (cull flag 0x800) adds 0x40 and the env views
+(eView 10..15, cull flag 0x1000) 0x20 -- and since the test is ((flags & 0xff) ^ 0x60) & Exclude,
+those two draw only the instances that HAVE 0x40 / 0x20 (L1RA: 8,658 of the 12,504 with an env
+model). The env views' Exclude also gets 0x100, and DrawAScenery lifts an instance with 0x100 by
+DAT_8026c014 = 2.0 in z there (its matrix's row 3; a 0x200 instance has none and stays).
 
 The smokeables (TASKS.md #107, docs/retail_smokeables.md)
 - A SmokeableSpawner (TRACKB chunk 0x34027, 0x70 each: +4 s16 section, +6 s16 instance) names a
@@ -84,9 +90,15 @@ The wet road (docs/retail_wet_road.md, TASKS.md #56)
 - The reflection view (eView 4, the player's camera, cull flag 0x800) draws SceneryInfo
   NameHash[4] when P >= FarClipSize[4] (+0x20), the instance's matrix with its [10] (m22)
   negated: the model mirrored in z about the instance's Position (a 0x200 instance as it is).
-  Those go into runs 3, 4 and 5 (RUN_REFLECT + the player run), the same exclude rules, banded to
-  the reflection view's far plane (DAT_80266570 = 450). trackworld.c draws them into the
-  reflection picture only.
+  Those go into runs 3, 4 and 5 (RUN_REFLECT + the player run), the instances with 0x40 by the
+  reflection view's exclude rules, banded to the reflection view's far plane (DAT_80266570 =
+  450). trackworld.c draws them into the reflection picture only.
+
+The env views (WORLDENVMAP, #100)
+- eDisplayFrame (0x8000474c) draws StuffScenery with cull flag 0x1000 into the six env views when
+  EnableMinimalEnvMap is 0: SceneryInfo NameHash[5] when P >= FarClipSize[5] (+0x22), at the
+  instance's own matrix (+2.0 z for 0x100). Those go into runs 6, 7 and 8 (RUN_ENV + the player
+  run), banded as the player LODs are (trackworld.c scales by the env view's H).
 - A solid whose part record +0x0c has 0x00400000 (GC eSolid +2 flag 0x40) is a wet road: its
   batches (the player runs) get ROAD_FLAG in their flags, and their textures keep their alpha
   (the wetness, 0 dry .. 221; ps_Model 2 blends road x (2 - a) + reflection x a, a = alpha / 2).
@@ -163,6 +175,12 @@ INST_FLIP_ON_REVERSE = 0x400           # FlipObjectsOnBackwardsTrack
 
 RUN_ALWAYS, RUN_FORWARD, RUN_REVERSE = 0, 1, 2
 RUN_REFLECT = 3                        # + the run above: the reflection view's (3, 4, 5)
+RUN_ENV = 6                            # + the run above: the env views' (6, 7, 8)
+NUM_RUNS = 9
+VIEW_PLAYER, VIEW_REFLECT, VIEW_ENV = 0, 1, 2
+VIEW_EXCLUDE = (0x02 | 0x10, 0x10 | 0x40, 0x10 | 0x20)  # SetupSceneryCullInfo, less the direction
+ENV_LIFT = 2.0                         # DAT_8026c014: a 0x100 instance's z in the env views
+INST_ENV_LIFT = 0x100
 REFLECT_FAR = 450.0                    # DAT_80266570: views 4 / 5's far plane
 SOLID_WET_ROAD = 0x00400000            # part record +0x0c (GC eSolid +2 0x40)
 ROAD_FLAG = 0x80000000                 # in a batch's flags: draw with the reflection
@@ -241,6 +259,7 @@ class Info(tuple):
         t = super().__new__(cls, struct.unpack_from("<6I", d, b))
         t.clip = struct.unpack_from("<4h", d, b + 0x18)
         t.clip4 = struct.unpack_from("<h", d, b + 0x20)[0]
+        t.clip5 = struct.unpack_from("<h", d, b + 0x22)[0]
         t.radius = struct.unpack_from("<f", d, b + 0x44)[0]
         return t
 
@@ -329,10 +348,11 @@ def nearest_model(info):
     return None
 
 
-def runs_for(fl):
-    """The runs an instance is baked into, as (run, flipped)."""
+def runs_for(fl, view=VIEW_PLAYER):
+    """The runs an instance is baked into for `view`, as (run, flipped); add RUN_REFLECT / RUN_ENV
+    for those views. DrawAScenery's ((flags & 0xff) ^ 0x60) & Exclude."""
     lo = fl & 0xFF
-    if lo & INST_NOT_PLAYER or (lo & INST_FORWARD_ONLY and lo & INST_REVERSE_ONLY):
+    if ((lo ^ 0x60) & VIEW_EXCLUDE[view]) or (lo & INST_FORWARD_ONLY and lo & INST_REVERSE_ONLY):
         return []
     fwd = not lo & INST_REVERSE_ONLY
     rev = not lo & INST_FORWARD_ONLY
@@ -355,9 +375,21 @@ def reflect_band(info, have):
     return (h, 0, b) if b > 0 else None
 
 
-def place(solid, fl, pos, rot, flipped, mirror=False):
+def env_band(info, have):
+    """DrawAScenery for the env views: (model, lo, hi) for NameHash[5] drawn while
+    P >= FarClipSize[5], at LOD_H (trackworld.c scales by the env view's own H)."""
+    h = info[5]
+    if h in NO_MODEL or not have(h):
+        return None
+    r = info.radius + LOD_RADIUS_PAD
+    b = ladder_index(r + r * LOD_H / max(info.clip5, LOD_MIN_PIXELS))
+    return (h, 0, b) if b > 0 else None
+
+
+def place(solid, fl, pos, rot, flipped, mirror=False, lift=0.0):
     """The solid's vertices in world space, as an (n, 6) array: x y z r g b, and its uvs.
-    `mirror`: the reflection view's matrix (m22 negated, DrawAScenery 0x800458bc)."""
+    `mirror`: the reflection view's matrix (m22 negated, DrawAScenery 0x800458bc); `lift`: added
+    to the matrix's z (the env views' 0x100 instances)."""
     v = np.array([q[:3] for q in solid["verts"]], np.float64)
     if not fl & INST_NO_MATRIX:
         m = np.array(rot, np.float64).reshape(3, 3) / ROT_ONE
@@ -365,7 +397,7 @@ def place(solid, fl, pos, rot, flipped, mirror=False):
             m[:, 0] = -m[:, 0]
         if mirror:
             m[2, 2] = -m[2, 2]
-        v = v @ m + np.array(pos)
+        v = v @ m + np.array(pos) + np.array([0.0, 0.0, lift])
     col = np.array([q[3] for q in solid["verts"]], np.uint32)
     rgb = np.stack([(col >> 16) & 0xFF, (col >> 8) & 0xFF, col & 0xFF], 1) / 255.0
     uv = np.array([(q[4], -q[5]) for q in solid["verts"]], np.float64)  # V negated (car_pack)
@@ -435,8 +467,12 @@ def bake_section(groups, solids, missing, pick=None, skip=()):
                     items.append(((run, cell, lo, hi), so, fl, pos, rot, flipped))
             rb = None if pick else reflect_band(infos[idx], lambda h: have(h, False))
             if rb and solids[rb[0]]["verts"]:
-                for run, flipped in runs_for(fl):
+                for run, flipped in runs_for(fl, VIEW_REFLECT):
                     items.append(((RUN_REFLECT + run, cell, rb[1], rb[2]), solids[rb[0]], fl, pos, rot, flipped))
+            eb = None if pick else env_band(infos[idx], lambda h: have(h, False))
+            if eb and solids[eb[0]]["verts"]:
+                for run, flipped in runs_for(fl, VIEW_ENV):
+                    items.append(((RUN_ENV + run, cell, eb[1], eb[2]), solids[eb[0]], fl, pos, rot, flipped))
     items.sort(key=lambda t: t[0])
     parts = [Part()]
     for g, so, fl, pos, rot, flipped in items:
@@ -446,7 +482,9 @@ def bake_section(groups, solids, missing, pick=None, skip=()):
         pt = parts[-1]
         base = pt.nverts
         refl = g[0] >= RUN_REFLECT
-        pt.verts.append(place(so, fl, pos, rot, flipped, mirror=refl))
+        env = g[0] >= RUN_ENV
+        lift = ENV_LIFT if env and fl & INST_ENV_LIFT else 0.0
+        pt.verts.append(place(so, fl, pos, rot, flipped, mirror=refl and not env, lift=lift))
         pt.nverts += n
         ind = so["indices"]
         road = ROAD_FLAG if not refl and so.get("flags", 0) & SOLID_WET_ROAD else 0
@@ -507,7 +545,7 @@ def encode_part(pt, textures, unresolved, anim_frames=None):
     tex_order, tex_index = [], {}
     batches, indices = [], []
     keys = sorted(pt.groups)
-    run_first = [None] * 6
+    run_first = [None] * NUM_RUNS
     grp = []   # [group key, first batch, count]
     for key in keys:
         g, th, sflags = key
@@ -535,8 +573,9 @@ def encode_part(pt, textures, unresolved, anim_frames=None):
                 tex_index[f] = len(tex_order)
                 tex_order.append(f)
     nb = len(batches)
-    # The reflection runs (3..5) sort after the player runs: the index's fallback ranges stop there.
-    refl_first = next((run_first[k] for k in range(RUN_REFLECT, 6) if run_first[k] is not None), nb)
+    # The reflection and env runs (3..8) sort after the player runs: the index's fallback ranges
+    # stop there.
+    refl_first = next((run_first[k] for k in range(RUN_REFLECT, NUM_RUNS) if run_first[k] is not None), nb)
     fwd_first = run_first[1] if run_first[1] is not None else (run_first[2] if run_first[2] is not None else refl_first)
     rev_first = run_first[2] if run_first[2] is not None else refl_first
     # PORT: a wet-road solid's batch whose texture has no alpha usage (AlphaUsageType +0x55 0:

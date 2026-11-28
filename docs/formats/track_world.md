@@ -165,9 +165,19 @@ every LOD and files its geometry in groups keyed by (run, 64 m cell of the insta
 centre, distance band): the band is where P picks that model at H = 256/tan 40 deg, rounded out
 to a ladder 16 * 1.25^k. After the blob (4-aligned) comes "GRPS", u32 count, then 0x28-byte
 records <6f2fHHB3x>: box min, box max, near, far (1e9 = open), first batch, batch count, run
-(0 always, 1 forward, 2 reverse); the table's offset is at header +0x3c. trackworld.c draws a
+(0 always, 1 forward, 2 reverse; 3..5 the reflection view's, mirrored; 6..8 the env views'); the
+table's offset is at header +0x3c. trackworld.c draws a
 group when the eye's distance to its box times 256/tan40 / H is in (near, far] and the box is
 inside the clip planes.
+
+The views' own runs (2026-11-28): SetupSceneryCullInfo 0x8015ad2c gives every view Exclude 0x10,
+the player views (eView 1, 2) 0x02, the reflection view (cull flag 0x800) 0x40 and the env views
+(eView 10..15, cull flag 0x1000) 0x20 | 0x100; DrawAScenery's ((flags & 0xff) ^ 0x60) & Exclude
+makes 0x40 / 0x20 the bits an instance needs to be in the reflection / env views. The env views
+draw NameHash[5] while P >= FarClipSize[5] (+0x22) and lift a 0x100 instance by 2.0 in z
+(DAT_8026c014). Runs 6..8 hold them; trackworld_draw_env draws them into the env faces at
+H = 256 (90 degrees) for WORLDENVMAP. Requiring 0x40 shrank the reflection runs enough that
+L1RA with the env runs is 302.3 MB, against 298.4 MB before.
 
 Streaming (2026-11-23): GetPredictedZone 0x8004366c / DetermineCurrentZones 0x80043f64 /
 DetermineStreamingSections 0x80043a50 -- see trackworld.c. 0x80034150's 0x34153 (0x110 each: +8

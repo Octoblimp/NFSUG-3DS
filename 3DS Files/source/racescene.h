@@ -59,6 +59,7 @@ void racescene_debug_auto_drive(bool on);
 void racescene_debug_motion_blur(bool on);
 // PORT test hook (DebugLightStreaks=1): the light streaks (trails.c) on whatever LIGHTSTREAKS says.
 void racescene_debug_light_streaks(bool on);
+void racescene_debug_world_env_map(bool on);
 // PORT test hook (DebugNis=N): every fresh race's intro NIS is scene N (2301..2338), not LoadIntroNis's pick.
 void racescene_debug_nis(int section);
 // PORT, a test hook (nfsug_config.txt DebugCountdownStep): `secs` > 0 replaces the countdown's
