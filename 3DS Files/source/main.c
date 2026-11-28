@@ -46,6 +46,7 @@
 #include "fontatlas.h"
 #include "gpuwatch.h"
 #include "modfs.h"
+#include "controls.h"
 #include "heapcfg.h"
 #include "fng.h"
 #include "jdlz.h"
@@ -3238,6 +3239,7 @@ static void ps_use_profile(const char* name, bool create) {
 		listed ? "written" : "NOT WRITTEN");
 	if (create) {
 		up_write_autosave(up);
+		controls_default();  // PORT (#116): a new profile's controls
 		opt_write("profile created, 0x41cf40");
 	} else {
 		if (up_read_autosave(up))
@@ -11750,7 +11752,7 @@ static const bool k_optForceFeedbackDevice = false;
 
 // What a page's select asked for once the page closes (the PC switches packages, 0x4f0800).
 enum { OPT_SWITCH_NONE, OPT_SWITCH_TRAILER, OPT_SWITCH_HUD, OPT_SWITCH_SAVE, OPT_SWITCH_LOAD,
-	OPT_SWITCH_GRAPHICS };
+	OPT_SWITCH_GRAPHICS, OPT_SWITCH_CONTROLS };
 static int s_optSwitch;
 static int s_optReturnRow = -1;
 
@@ -11997,10 +11999,10 @@ static void opt_scroll_row(int row, int n, int d) {
 		return;
 	case OPR_CONFIGPAD:
 		// 0x4d0350 on select: 0x735e2c = the input device (from 0x735e28's bits), 0x777cc4 = the
-		// row, 0x72cd08 = 0x736344 = 0, then PC_Keyboard_Config.fng. PORT: remapping the keys has
-		// no 3DS counterpart (the 3DS buttons are fixed).
+		// row, 0x72cd08 = 0x736344 = 0, then PC_Keyboard_Config.fng (run_controls_config; PORT: the
+		// 3DS's buttons, controls.h).
 		if (!d)
-			ulog("OptionsMenu: controller setup -- PC_Keyboard_Config.fng (key remapping), no 3DS counterpart");
+			s_optSwitch = OPT_SWITCH_CONTROLS;
 		return;
 	case OPR_FORCEFEEDBACK:
 		// 0x4d02c0: left / right flip 0x758970 when the page found a force-feedback device (+0x68),
@@ -13245,6 +13247,252 @@ static bool run_gfx_options(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 	return alive;
 }
 
+// ---- Options > Controller > Controller Setup: the remappable controls (TASKS.md #116) ----------
+// PC_Keyboard_Config.fng (FRONTB), PCControllerConfigScreen: ctor 0x4135b0 (vtable 0x6cbf14),
+// NotificationMessage 0x414350, the device tabs 0x413a70, the keys' redraw 0x414680 (0x414830 per
+// action and column), the selected key -> action / column 0x414010, the defaults 0x414930.
+//   Select (0xC407210) on a key string: 0x414010 marks the action and column, starts the capture
+//     (0x407b40) and hides the cursor (+0x1c alpha 0); each tick (0xC98356BA) checks the capture
+//     and, once a key came, redraws every key (0x414680) and fades the cursor in again. Select on
+//     a device tab (0x414620) switches to that device's package.
+//   FENG_BUTTON0 (0xC519BFBF, the pad's Y): GenericDialog.fng {0xF581CB6D, 0x639 -> 0xEFEDCBA0,
+//     0x541389E5}, current the first button; 0xEFEDCBA0 puts the device's defaults back (0x414930)
+//     and redraws.
+//   Back (0x911AB364): MU_Options_PC.fng again.
+// PORT (controls.h): one device, the 3DS's buttons -- the keyboard tab names it, the other tabs
+// get retail's "disabled" script (0x413a70 does that to the tabs past the devices found). Up /
+// down walk the rows top to bottom, left / right the two columns; A captures (the next button
+// pressed, START cancels), X clears the key (PORT: "Not Used"), Y the defaults dialog, B back,
+// which saves "<name>.controls". START always pauses: the HUD row (ctl_hud_row) has its slot.
+static const struct {
+	const char* map;  // "<map>_map" / "<map>_map_2"
+	int action;       // ControlAction, -1 Pause
+} k_ctlRows[] = {
+	{ "Steering_L", CTL_STEER_LEFT }, { "Steering_R", CTL_STEER_RIGHT }, { "Throttle", CTL_THROTTLE },
+	{ "Brake", CTL_BRAKE }, { "Ebrake", CTL_EBRAKE }, { "Nitro", CTL_NITROUS },
+	{ "Shift_up", CTL_SHIFT_UP }, { "Shift_down", CTL_SHIFT_DOWN }, { "Lookback", CTL_LOOK_BACK },
+	{ "Cam_change", CTL_CAMERA }, { "Reset", CTL_RESET }, { "Hud_key", CTL_HUD },
+};
+#define CTL_ROWS ((int)(sizeof k_ctlRows / sizeof k_ctlRows[0]))
+#define CTL_MSG_DEFAULTS 0xEFEDCBA0u
+
+static int ctl_cell(int row, int col) {
+	char b[40];
+	snprintf(b, sizeof b, "%s_map%s", k_ctlRows[row].map, col ? "_2" : "");
+	return fe_find_object(fe_hash_upper(b));
+}
+
+// 0x414680: every key's text. A capture's cell shows "..." (PORT: the PC hides the cursor).
+static void ctl_draw(int capRow, int capCol) {
+	for (int r = 0; r < CTL_ROWS; r++) {
+		for (int c = 0; c < CONTROLS_COLS; c++) {
+			const int o = ctl_cell(r, c);
+			if (o < 0)
+				continue;
+			if (k_ctlRows[r].action < 0)
+				fe_printf_at(o, "%s", c == 0 ? "START" : "");
+			else if (r == capRow && c == capCol)
+				fe_printf_at(o, "...");
+			else
+				fe_printf_at(o, "%s", controls_button_name(controls_get((ControlAction)k_ctlRows[r].action, c)));
+		}
+	}
+}
+
+static void ctl_hint(bool capturing) {
+	const int o = fe_find_object(fe_hash_upper("Description"));
+	if (o < 0)
+		return;
+	g_fes.obj[o].color[3] = 0xff;  // the package's alpha is 0 (the PC fades it in on a key)
+	if (capturing)
+		fe_printf_at(o, "Press the button for this action (START: cancel)");
+	else
+		fe_printf_at(o, "A: change  X: clear  Y: defaults  B: back  START pauses");
+}
+
+// PORT: retail leaves the HUD hotkey row below the panel (Hud_key_* at y 254, the PC's HUD key
+// is fixed) and Pause in the last slot (START here, fixed too). The 3DS's HUD button is
+// rebindable, so its row goes one row step below Reset (Reset - Camera change) and Pause goes.
+// The label goes a row step below Reset's; each key string keeps its own offset from the label
+// (Hud_key's strings sit on the label's y, Reset's 8 lower: their anchors differ).
+static void ctl_hud_row(void) {
+	static const char* const k_suffix[] = { "_text", "_map", "_map_2" };
+	static const char* const k_rows[] = { "Hud_key", "Pause", "Reset", "Cam_change" };
+	char a[40];
+	int o[3][4];
+	for (int k = 0; k < 3; k++)
+		for (int r = 0; r < 4; r++) {
+			snprintf(a, sizeof a, "%s%s", k_rows[r], k_suffix[k]);
+			o[k][r] = fe_find_object(fe_hash_upper(a));
+		}
+	if (o[0][0] < 0 || o[0][2] < 0 || o[0][3] < 0)
+		return;
+	const float labelY = g_fes.obj[o[0][0]].data[FES_POS + 1];
+	const float rY = g_fes.obj[o[0][2]].data[FES_POS + 1], cY = g_fes.obj[o[0][3]].data[FES_POS + 1];
+	const float newY = rY + (rY - cY);
+	for (int k = 0; k < 3; k++) {
+		if (o[k][0] < 0 || o[k][2] < 0)
+			continue;
+		float* d = g_fes.obj[o[k][0]].data;
+		d[FES_POS] = g_fes.obj[o[k][2]].data[FES_POS];
+		d[FES_POS + 1] = newY + (k ? d[FES_POS + 1] - labelY : 0.0f);
+		if (o[k][1] >= 0)
+			g_objInvisible[o[k][1]] = true;
+	}
+}
+
+// PORT: the PC's cursor is the mouse pointer object (0x4f65d0, its alpha +0x1c 0 while a key is
+// captured); here the selected key's string is tinted instead, the rest keep the package colour.
+static s32 s_ctlColor[CTL_ROWS][CONTROLS_COLS][4];
+static void ctl_cursor(int row, int col, bool capturing) {
+	for (int r = 0; r < CTL_ROWS; r++)
+		for (int c = 0; c < CONTROLS_COLS; c++) {
+			const int o = ctl_cell(r, c);
+			if (o >= 0)  // gm_set_color, as the scripts keep the colour as their base
+				gm_set_color(o, (u32)s_ctlColor[r][c][3] << 24 | (u32)s_ctlColor[r][c][2] << 16 |
+				                    (u32)s_ctlColor[r][c][1] << 8 | (u32)s_ctlColor[r][c][0]);
+		}
+	gm_set_color(ctl_cell(row, col), capturing ? 0xFFFF6040u : 0xFFFFE080u);
+	fes_set_current_button(&g_fes, ctl_cell(row, col));
+}
+
+// Returns false when the app is closing.
+static bool run_controls_config(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
+	if (!load_screen("PC_Keyboard_Config.fng"))
+		return true;
+	// 0x413a70: the tabs. PORT: the one device.
+	static const char* const k_tabs[] = { "joypad_text", "wheel_text", "device4_text", "device5_text", "device6_text" };
+	for (size_t k = 0; k < sizeof k_tabs / sizeof k_tabs[0]; k++) {
+		const int o = fe_find_object(fe_hash_upper(k_tabs[k]));
+		if (o >= 0) {
+			fes_set_script(&g_fes, o, fe_hash_upper("disabled"), true);
+			fe_set_visible(fe_hash_upper(k_tabs[k]), false);
+		}
+	}
+	const int kb = fe_find_object(fe_hash_upper("keyboard_text"));
+	if (kb >= 0)
+		fe_printf_at(kb, "NINTENDO 3DS");
+	const int title = fe_find_object(fe_hash_upper("keyboard_config_title"));
+	if (title >= 0 && qr_lang(0xB1EE5266u)[0])
+		fe_printf_at(title, "%s", qr_lang(0xB1EE5266u));  // the Controller page's row name
+	ctl_hud_row();
+	for (int r = 0; r < CTL_ROWS; r++)
+		for (int c = 0; c < CONTROLS_COLS; c++) {
+			const int o = ctl_cell(r, c);
+			if (o >= 0)
+				memcpy(s_ctlColor[r][c], g_fes.obj[o].color, sizeof s_ctlColor[r][c]);
+		}
+	int row = 2, col = 0;  // Throttle
+	int capRow = -1;
+	bool capArmed = false;  // the capture waits for every button to be let go first
+	ctl_draw(-1, -1);
+	ctl_hint(false);
+	ctl_cursor(row, col, capRow >= 0);
+	layout_screen();
+	char d[480];
+	controls_describe(d, sizeof d);
+	ulog("PCControllerConfigScreen: PC_Keyboard_Config.fng -- %s", d);
+	bool alive = true, done = false;
+	while (alive && !done) {
+		alive = aptMainLoop();
+		if (!alive)
+			break;
+		hidScanInput();
+		const u32 raw = fe_keys_down();
+		fe_tick();
+		u32 m;
+		int from;
+		while (fes_pop_game_message(&g_fes, &m, &from)) {
+		}
+		if (capRow >= 0) {
+			// 0x407b40's capture: the real buttons, whatever is bound.
+			const u32 held = hidKeysHeld(), down = hidKeysDown();
+			if (!capArmed) {
+				capArmed = (held & ~KEY_TOUCH) == 0;
+			} else if (down & KEY_START) {
+				ulog("PCControllerConfigScreen: %s -- capture cancelled",
+				     controls_action_key((ControlAction)k_ctlRows[capRow].action));
+				capRow = -1;
+			} else {
+				const int b = controls_button_of(down);
+				if (b >= 0) {
+					const ControlAction a = (ControlAction)k_ctlRows[capRow].action;
+					controls_bind(a, col, b);
+					ulog("PCControllerConfigScreen: %s %s -> %s", controls_action_key(a),
+					     col ? "secondary" : "primary", controls_button_name(b));
+					fesound_event(FE_SOUND_MENU_SELECT);
+					capRow = -1;
+				}
+			}
+			if (capRow < 0) {
+				ctl_draw(-1, -1);
+				ctl_hint(false);
+				ctl_cursor(row, col, capRow >= 0);
+				layout_screen();
+			}
+		} else {
+			const u32 down = g_dlg.open ? 0 : raw;
+			if (g_dlg.open && dialog_frame(raw) == CTL_MSG_DEFAULTS) {
+				controls_default();  // 0x414930, then 0x414680
+				ctl_draw(-1, -1);
+				layout_screen();
+				ulog("PCControllerConfigScreen: default settings");
+			}
+			if (down & (KEY_UP | KEY_DOWN)) {
+				do
+					row = (row + ((down & KEY_DOWN) ? 1 : CTL_ROWS - 1)) % CTL_ROWS;
+				while (k_ctlRows[row].action < 0);
+				ctl_cursor(row, col, capRow >= 0);
+				fesound_event((down & KEY_DOWN) ? FE_SOUND_MENU_DOWN : FE_SOUND_MENU_UP);
+			}
+			if (down & (KEY_LEFT | KEY_RIGHT)) {
+				col ^= 1;
+				ctl_cursor(row, col, capRow >= 0);
+				fesound_event((down & KEY_LEFT) ? FE_SOUND_MENU_LEFT : FE_SOUND_MENU_RIGHT);
+			}
+			if (down & KEY_A) {
+				capRow = row;
+				capArmed = false;
+				ctl_cursor(row, col, true);
+				ctl_draw(capRow, col);
+				ctl_hint(true);
+				layout_screen();
+				fesound_event(FE_SOUND_MENU_SELECT);
+			}
+			if (down & KEY_X) {
+				const ControlAction a = (ControlAction)k_ctlRows[row].action;
+				controls_bind(a, col, -1);
+				ctl_draw(-1, -1);
+				layout_screen();
+				fesound_event(FE_SOUND_MENU_SELECT);
+				ulog("PCControllerConfigScreen: %s %s cleared", controls_action_key(a), col ? "secondary" : "primary");
+			}
+			if (down & KEY_Y) {  // FENG_BUTTON0 0xC519BFBF
+				const DialogConfig cfg = { 0xF581CB6Du, 0x639u, CTL_MSG_DEFAULTS, 0x541389E5u, 0, 0, DLG_BUTTON1 };
+				fesound_event(FE_SOUND_SUMMON_DIALOG);
+				dialog_open("GenericDialog.fng", &cfg, NULL);
+			}
+			if (down & KEY_B) {  // 0x911AB364: MU_Options_PC.fng
+				fesound_event(FE_SOUND_MENU_BACK);
+				if (g_userProfile.named)
+					controls_save(g_userProfile.name);
+				ulog("PCControllerConfigScreen: back -- MU_Options_PC.fng (Controller)");
+				done = true;
+			}
+		}
+		frame_begin(top, bot);
+		draw_backdrop();
+		C2D_SceneBegin(bot);
+		draw_menu_bg();
+		draw_screen();
+		dialog_draw();
+		frame_end();
+	}
+	if (g_dlg.open)
+		dialog_pop();
+	return alive;
+}
+
 // PC_customize_graphics.fng (GLOBALB): ctor 0x4155b0 (vtable 0x6cbcfc), dtor 0x415930 (the caps'
 // clamp FUN_00410ce0), NotificationMessage 0x415970, Fill 0x4160b0 (on 0x361759DE), Apply
 // 0x416a40 (on back), Toggle 0x416a10, DrawOnOff 0x4169b0.
@@ -13396,6 +13644,9 @@ static bool run_options(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 				return false;
 			// PC_graphics.fng's back (0x911AB364) switches to MU_Options_PC.fng again (Display).
 			if (s_optSwitch == OPT_SWITCH_GRAPHICS && !run_gfx_options(top, bot))
+				return false;
+			// PC_Keyboard_Config.fng's back (0x911AB364) switches to MU_Options_PC.fng again.
+			if (s_optSwitch == OPT_SWITCH_CONTROLS && !run_controls_config(top, bot))
 				return false;
 			// PC_LoadSave.fng's back (0x911AB364, major mode 0x10): FEngSwitchPackages back to the
 			// Options page (Saving, the category unchanged).
@@ -13646,6 +13897,7 @@ static void opt_write(const char* why) {
 // 0x41c680's options half (0x41e330, 0x4aac70 with 1).
 static void opt_read(void) {
 	display_load(g_userProfile.name);  // 0x41c680 reads the config file first (TASKS.md #100)
+	controls_load(g_userProfile.name);  // PORT (#116): the remappable controls, "<name>.controls"
 	if (up_read_options(g_userProfile.name, s_optImage)) {
 		opt_from_image();
 		ulog("Options: read -- track map %d, %s, leader board %s, volume %.2f, drive camera %d, "
@@ -16522,6 +16774,13 @@ static void hud_features(u32* hiOut, u32* loOut) {
 		}
 	} else if (r->finishFrame[0] != 0) {  // Player +0x58, the game flow 4
 		lo = 0x40004;
+	} else if (racescene_hud_mode() != 0) {
+		// Player +0x20, the HUD button's mode (CycleHud; racescene.c): 1 the map alone (one player:
+		// bit 1), 3 the gauges alone (GetGaugeMode, no nitrous gauge: hi 0), 2 nothing; each then
+		// 0x4000 (the wrong-way element). The 0x4040000 a mode adds with 0x802f5748 set toggles
+		// nothing the port's FEngHud has.
+		const int m = racescene_hud_mode();
+		lo = (m == 1 ? 1u : m == 3 ? hud_gauge_mode() : 0u) | 0x4000;
 	} else {
 		u32 v = 0x140000;  // Player +0x25c's vfunc +0x5c: not yet (0)
 		if (g_optTrackMap != 6)  // the map mode byte (0x802f57ee) is not 6 (off)

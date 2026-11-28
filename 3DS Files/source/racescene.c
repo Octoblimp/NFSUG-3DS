@@ -8,10 +8,11 @@
 //   faces the marker's bAngle: forward (cos, sin), its x axis.
 // - The player's car is carsim.c's (PhysicsMover / RealDriver, #61) on the road's topology
 //   (trackworld_elevation); the camera is drivecam.c's DriveCameraMover (Update 0x80097698) with
-//   the car's collision bounding box (collision.c, CarCollisionBody). SELECT swaps to retail's
-//   DebugWorldCameraMover (ctor 0x80095d80, Update 0x80096650, JoyHandler 0x8009619c;
+//   the car's collision bounding box (collision.c, CarCollisionBody). L + R + SELECT (PORT; it was
+//   SELECT before the remappable controls, controls.h) swaps to retail's DebugWorldCameraMover (ctor 0x80095d80, Update 0x80096650, JoyHandler 0x8009619c;
 //   CM_DEBUG_WORLD), which then takes the pad; the car gets no input while it is on.
-// PORT: the driving buttons (retail's are the profile's JoyE mapping): circle pad or D-pad left /
+// PORT: the driving buttons are controls.h's bindings (the defaults below; Options > Controller >
+// Controller Setup remaps them, retail's PC_Keyboard_Config.fng): circle pad or D-pad left /
 // right steer, A throttle, B brake (reverse from a standstill), Y e-brake, R / L shift up / down
 // (manual box: the profile's transmission, UserProfile +0xb8), X look back, D-pad down reset
 // (RacingJoyHandler's event 0x99), ZR or D-pad up nitrous (event 0xab, held; D-pad up for the
@@ -92,6 +93,7 @@
 #include "nis.h"
 #include "display.h"
 #include "particles.h"
+#include "controls.h"
 #include "worldobj.h"
 #include "smokeable.h"
 #include "jumpcam.h"
@@ -134,6 +136,7 @@ static int s_rcState, s_rcNext;
 // The intro NIS (#104, nis.c): InitForRace's PreRace state (2, stage 1) and the
 // IntroNisCameraCoordinator. s_introWanted: main.c's (not on a restart).
 static bool s_introWanted = true, s_nisOn, s_nisSkip, s_nisCamOn;
+static int s_hudMode;  // Player +0x20 (player_hud_button)
 static bool s_introCrowd; // #100: this race's start had the intro NIS (its people), for CROWD
 static float s_nisEye[3], s_nisLook[3], s_nisUp[3];
 static u16 s_nisFov;
@@ -1555,6 +1558,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	// 0x8008b1a0 sets the countdown's step from its frames: ((GO - cars done) / 30) / 3.
 	// PORT: not on a restart (main.c), nor in a drag race (its two lanes).
 	s_nisOn = s_nisSkip = s_nisCamOn = s_introCrowd = false;
+	s_hudMode = 0;  // a new Player: cPlayerSettings' full HUD
 	snprintf(s_nisDir, sizeof s_nisDir, "%s", gameDir);
 	s_nisTrack = ev->track;
 	s_track = ev->track;
@@ -2108,24 +2112,75 @@ static void drive_input(u32 held, u32 down, CarSimInput* in) {
 		s_logged++;
 		rlog("pad: circle pad at rest %d %d (dead zone %d)", cp.dx, cp.dy, STICK_DEAD);
 	}
-	if (held & KEY_DLEFT)
+	if (held & controls_keys(CTL_STEER_LEFT))
 		st = 1.0f;
-	else if (held & KEY_DRIGHT)
+	else if (held & controls_keys(CTL_STEER_RIGHT))
 		st = -1.0f;
 	in->steer = st > 1.0f ? 1.0f : st < -1.0f ? -1.0f : st;
-	in->throttle = (held & KEY_A) ? 1.0f : 0.0f;
-	in->brake = (held & KEY_B) ? 1.0f : 0.0f;
-	in->ebrake = (held & KEY_Y) ? 1.0f : 0.0f;
-	in->shiftUp = (down & KEY_R) != 0;
-	in->shiftDown = (down & KEY_L) != 0;
+	in->throttle = (held & controls_keys(CTL_THROTTLE)) ? 1.0f : 0.0f;
+	in->brake = (held & controls_keys(CTL_BRAKE)) ? 1.0f : 0.0f;
+	in->ebrake = (held & controls_keys(CTL_EBRAKE)) ? 1.0f : 0.0f;
+	in->shiftUp = (down & controls_keys(CTL_SHIFT_UP)) != 0;
+	in->shiftDown = (down & controls_keys(CTL_SHIFT_DOWN)) != 0;
 	// PORT: the buttons (retail: JoyE's event 0xab). Player::RacingJoyHandler 0x80032c40 turns the
 	// press into Player +0x124's toggle in a smokeshow (TheRaceParameters +0x68 / r13 -0x7a5c); no
 	// nitrous in a drift race (+0x64 / r13 -0x7a58). A drag race keeps it (and its x1.5 kick,
 	// carsim's engine_total).
-	in->nitrous = (held & (KEY_ZR | KEY_DUP)) != 0 && !s_race.params.drift;
+	in->nitrous = (held & controls_keys(CTL_NITROUS)) != 0 && !s_race.params.drift;
 }
 
 static void handle_reset(void);
+
+// Player +0x2c: the drive camera POVs ChangeCameraMover cycles through (cPlayerSettings, as main.c's
+// Favorite Drive Camera table: bumper, hood, close and far chase).
+static const int k_povList[4] = { 0, 1, 2, 4 };
+
+// Player::RacingJoyHandler 0x80032c40, joy event 0x75 (change camera) on its press:
+// CycleDriveCameraPovType 0x8002db30 -- the next of Player +0x2c's four POVs after the current one
+// (povType % 5), wrapping after the fourth; outside a drift race the fourth (the far chase) is
+// skipped; a POV past 5, or 3, is 0; the camera mover takes it when the car's CameraInfo has it
+// (GetPov). Retail gates the press on the camera mover being the drive camera; PORT: also the race
+// in progress, no NIS, not the debug camera.
+static void player_camera_button(u32 down) {
+	if (!(down & controls_keys(CTL_CAMERA)) || !s_simOn || s_debugCam || s_nisOn ||
+	    s_rcState != RC_RACE_IN_PROGRESS)
+		return;
+	int at = -1;
+	for (int i = 0; i < 4; i++)
+		if (k_povList[i] == s_dcam.povType % 5)
+			at = i;
+	at++;
+	if (at > 3)
+		at = 0;
+	if (!s_race.params.drift && at == 3)
+		at = 0;
+	int pov = k_povList[at];
+	if (pov > 5 || pov == 3)
+		pov = 0;
+	DriveCamPov p;
+	if (drivecam_get_pov(s_dcam.cameraInfo, pov, &p))
+		drivecam_set_pov(&s_dcam, pov);
+	rlog("camera: change camera -- POV %d%s", pov, s_dcam.povType == pov ? "" : " (the car has none)");
+}
+
+// Player +0x20, the HUD mode CycleHud 0x8002e210 steps (joy event 0xaa, RacingJoyHandler with
+// Player +0x4c set): one player's list is { 0, 1, 3, 2 } (0x8026aa18): full, the map alone, the
+// gauges alone, none (DetermineHudFeatures 0x8002e480's racing branch; main.c hud_features).
+static void player_hud_button(u32 down) {
+	if (!(down & controls_keys(CTL_HUD)) || !s_simOn || s_debugCam || s_nisOn)
+		return;
+	static const int k_list[4] = { 0, 1, 3, 2 };
+	int at = 0;
+	for (int i = 0; i < 4; i++)
+		if (k_list[i] == s_hudMode)
+			at = i;
+	s_hudMode = k_list[(at + 1) % 4];
+	rlog("HUD: cycle -- mode %d", s_hudMode);
+}
+
+int racescene_hud_mode(void) {
+	return s_hudMode;
+}
 
 // A drag race's player car is steered by a DragController (DragController::__ct 0x80061d20, its
 // DragDriver takes the pad's throttle / brakes): EnableCrazyOtherNewDragRaceSteering (hold mode).
@@ -2574,7 +2629,7 @@ static void player_post(float dt, u32 held) {
 	}
 	fill_drivecam_car();
 	const float shakeT = s_dcam.shakeOn ? s_dcam.shakeT : 1.0f;
-	drivecam_update(&s_dcam, &s_dcar, dt, !s_debugCam && (held & KEY_X));
+	drivecam_update(&s_dcam, &s_dcar, dt, !s_debugCam && (held & controls_keys(CTL_LOOK_BACK)));
 	if (s_dcam.shakeOn && s_dcam.shakeT < shakeT)
 		rlog("camera shake: %.2f for %.2f s", sqrtf(s_dcam.shakeDir[0] * s_dcam.shakeDir[0] + s_dcam.shakeDir[1] * s_dcam.shakeDir[1] + s_dcam.shakeDir[2] * s_dcam.shakeDir[2]), s_dcam.shakeDur);
 }
@@ -2789,7 +2844,7 @@ static bool player_allowed_to_reset(void) {
 // human car (Car +0x24 == 1) whose driver is held (RealDriver +0x250: the grid), then
 // IsAllowedToReset, then HandleReset. PORT: the button is the D-pad down (header comment).
 static void player_reset_button(u32 down) {
-	if (!s_simOn || s_debugCam || s_rcState != RC_RACE_IN_PROGRESS || !(down & KEY_DDOWN))
+	if (!s_simOn || s_debugCam || s_rcState != RC_RACE_IN_PROGRESS || !(down & controls_keys(CTL_RESET)))
 		return;
 	if (s_race.stage < RACE_STAGE_RACING)
 		return;
@@ -2881,7 +2936,13 @@ void racescene_update(float dt, u32 held) {
 	dt = jump_cam_step(dt);
 	s_smearDt += dt;
 	const u32 down = hidKeysDown();
-	if ((down & KEY_SELECT) && s_simOn) {
+	// PORT: L + R + SELECT, on the real buttons (a developer's camera, not a binding).
+	const bool debugCombo = (down & KEY_SELECT) && (held & KEY_L) && (held & KEY_R);
+	if (!debugCombo) {
+		player_camera_button(down);
+		player_hud_button(down);
+	}
+	if (debugCombo && s_simOn) {
 		s_debugCam = !s_debugCam;
 		if (s_debugCam) {  // the debug camera starts where the chase camera is
 			float up[3];

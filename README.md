@@ -47,10 +47,19 @@ Racing:
 | ZR or D-pad up | Nitrous (not in drift races) |
 | X | Look back |
 | D-pad down | Reset the car onto the road |
-| SELECT | Change the camera |
+| SELECT | Change the camera view |
+| ZL | Cycle the HUD (full, map only, gauges only, none) |
 | START | Pause |
 
 Menus: the D-pad or Circle Pad moves, A selects, B goes back, and ZL shows the screen's help.
+
+You can remap the racing buttons under Options > Controller > Controller Setup. Each action
+has a primary and a secondary button. Pick a cell and press A, then press the new button
+(START cancels). X clears a cell, Y puts the defaults back, and B saves and goes back. A button
+does only one job: giving it to a new action leaves its old action "Not Used". The Circle Pad
+always steers and START always pauses. The bindings are saved per profile as
+`<profile>.controls` in the save folder; delete that file to get the defaults back. Menus keep
+the buttons above whatever you remap.
 
 ## The config file
 

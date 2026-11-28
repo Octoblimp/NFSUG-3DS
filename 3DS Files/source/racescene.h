@@ -87,6 +87,8 @@ bool racescene_intro_crowd(void);
 // types 2..4) and whether the transmission is manual.
 const CarSim* racescene_player_sim(void);
 bool racescene_debug_camera(void);
+// Player +0x20, the HUD mode the HUD button cycles (0 full, 1 the map, 3 the gauges, 2 none).
+int racescene_hud_mode(void);
 bool racescene_manual(void);
 
 // NFSUG-3DS (#63): what the HUD track map (trackmap.c) reads. The race's TrackInfo record; the
