@@ -21,6 +21,7 @@ typedef enum {
 	SHADER_ENVMAP,   // envmap.v.pica: the env sphere's fold
 	SHADER_HUDMAP,   // hudmap.v.pica: the HUD track map (NFSUG-3DS #63)
 	SHADER_WETROAD,  // wetroad.v.pica: the wet road (NFSUG-3DS #56)
+	SHADER_POST,     // post.v.pica: the motion blur's quads (smear.c)
 	SHADER_COUNT
 } ShaderId;
 

@@ -62,6 +62,7 @@
 #include "carrender.h"
 #include "carshadow.h"
 #include "skids.h"
+#include "smear.h"
 #include "flares.h"
 #include "carsim.h"
 #include "collision.h"
@@ -150,6 +151,7 @@ static RaceClock s_clock;
 static RaceStats s_stats;  // FEDatabase's cFinishedRaceStats (0x8033c510)
 static float s_playerRep;  // the player's DriverInfo +0x730 (racescene_set_player_reputation)
 static bool s_dbgAutoDrive;  // PORT test hook (racescene_debug_auto_drive)
+static bool s_dbgMotionBlur;  // PORT test hook (racescene_debug_motion_blur)
 static int s_dbgNis;  // PORT test hook (racescene_debug_nis): the intro NIS scene, 0 picked
 static float s_dbgFinishSecs;  // PORT test hook (racescene_debug_finish_after)
 // The opponents' AIDriver / AICarController / PsychoDriver (aidriver.c, TASKS.md #62) and what
@@ -161,6 +163,7 @@ static AiCar s_ai[RACE_MAX_CARS];
 // finishes; s_playerAiDriving: this frame's controls are the AI's (no CarSimInput).
 static AiCar s_playerAi;
 static bool s_playerAiOn, s_playerAiDriving, s_playerAiGo;
+static float s_smearDt;  // racescene_update's dt, for the motion blur (smear.c)
 static float s_playerBrake;  // the player's brake this frame (RealDriver +0x1c0), for the brake lights
 static AiAvoidable s_playerAv;  // the player's car as the AI sees it (Avoidable, Car::Car)
 static bool s_aiOn[RACE_MAX_CARS], s_aiDone[RACE_MAX_CARS];
@@ -291,6 +294,10 @@ static void rlog(const char* fmt, ...) {
 	vsnprintf(b, sizeof(b), fmt, ap);
 	va_end(ap);
 	dbglog_line("racescene: ", b);
+}
+
+static void smear_say(const char* m) {
+	rlog("%s", m);
 }
 
 static void env_log(const char* s) {
@@ -1342,6 +1349,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	racescene_free();
 	s_debugCam = false;
 	s_frames = 0;
+	smear_set_log(smear_say);
 	memset(&s_prof, 0, sizeof(s_prof));
 	CarRenderProf drop;  // the front end's car draws so far, not the race's
 	carrender_prof_take(&drop);
@@ -1806,6 +1814,10 @@ void racescene_debug_auto_drive(bool on) {
 	s_dbgAutoDrive = on;
 }
 
+void racescene_debug_motion_blur(bool on) {
+	s_dbgMotionBlur = on;
+}
+
 void racescene_debug_nis(int section) {
 	s_dbgNis = section;
 }
@@ -1917,6 +1929,7 @@ void racescene_free(void) {
 	flares_free();  // before carshadow_free: it borrows carshadow's pack
 	worldflares_free();
 	skids_free();
+	smear_free();
 	carshadow_free();
 	particles_free();  // KillAllActiveEffects (CleanupAfterRace), then the textures
 	worldobj_free();
@@ -2850,6 +2863,7 @@ void racescene_update(float dt, u32 held) {
 	if (!s_ready)
 		return;
 	dt = jump_cam_step(dt);
+	s_smearDt += dt;
 	const u32 down = hidKeysDown();
 	if ((down & KEY_SELECT) && s_simOn) {
 		s_debugCam = !s_debugCam;
@@ -3374,6 +3388,24 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	if (!second)
 		s_prof.n++;
 	model3d_end();
+	// eDisplayFrame: eMotionBlurEffect over the player's view once it is drawn (smear.c), the
+	// PC's MOTIONBLUR setting (#100, 0x40cd40). Its camera: this frame's eye and basis (r, up
+	// from dn, f); the nitrous look: the player's bottle burning.
+	if (!second) {
+		const float upv[3] = { -dn[0], -dn[1], -dn[2] };
+		const bool mblur = GFX(MOTIONBLUR) != 0 || s_dbgMotionBlur;
+		smear_update(mblur && !s_debugCam, s_smearDt, eye, r, upv, f,
+			s_simOn && carsim_nitrous_on(&s_sim));
+		s_smearDt = 0.0f;
+		if (s_frames % 300 == 150) {
+			float k, t;
+			int st;
+			smear_debug(&k, &t, &st);
+			if (mblur)
+				rlog("motion blur: speed factor %.2f, nitrous ramp %.1f (state %d)", (double)k, (double)t, st);
+		}
+	}
+	smear_draw(top);
 }
 
 // ---- what the HUD track map reads (trackmap.c, NFSUG-3DS #63) ----------------------------------

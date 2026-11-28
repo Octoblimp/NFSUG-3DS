@@ -1,0 +1,41 @@
+; The screen passes over a finished frame (smear.c, the motion blur): a quad already in clip
+; space, its texture coordinates mapped into a capture. Copied from NFSU2-3DS's post.v.pica,
+; the one map smear.c needs. 16-byte vertices:
+;
+;   v0  the corner, float2, in clip space (x, y)
+;   v1  float2: the same corner as 0..1 across the screen
+;
+; map0: where the corners sample the capture, uv = v1 * map0.xy + map0.zw.
+
+.fvec map0
+
+.constf myconst(0.0, 1.0, -0.5, 0.0)
+.alias  zeros myconst.xxxx
+.alias  ones  myconst.yyyy
+
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+
+.alias inpos v0
+.alias inuv  v1
+
+.proc main_post
+	; (x, y, -0.5, 1): inside the PICA200's 0..-w depth range (the depth test is off).
+	mov r0.xy, inpos
+	mov r0.z,  myconst.z
+	mov r0.w,  ones
+	mov outpos, r0
+
+	; The uniform through a temporary: an arithmetic op reads at most one uniform.
+	mov r1, map0
+	mov r2, zeros
+	mad r2.xy, inuv, r1.xy, r1.zw
+	mov outtc0, r2
+
+	mov outclr, ones
+	end
+.end
+
+; One of the shared worldsh blob's programs (shaders.h).
+.entry main_post
