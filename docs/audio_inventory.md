@@ -14,7 +14,7 @@ Csis classes and the x86 update graphs lifted to C). `stage.py` stages the folde
 | `NOS` | `Nitrous_00_MB`, `Nitrous_01_MB` | ugengine.c: EAXNitrous |
 | `SKIDS` | `SKID_PAV_MB`, `SKID_PAV2_MB`, `SKIDS_DRIFT_MB`, `SKIDS_DRIFT2_MB` | ugengine.c: skids (drift races use the drift banks) |
 | `TURBO` | `TURBO_00..02_MB`, `TURBO_00..02A..D_MB` | ugengine.c: spool and blow-off |
-| `IG_GLOBAL` | `ENV_COMMON_MB`, `ENV_CHINA01_MB`, `IMPACT_MB`, `SCRAPE_MB`, `ROADNOISE_00_MB`, `WIND_00_MB`, `WIND_01_MB` | ugengine.c: traffic horns and drive-bys, fountains and bridges, tunnels, impacts, scrapes, road noise, wind (`WIND_01` unused: a PORT stand-in) |
+| `IG_GLOBAL` | `ENV_COMMON_MB`, `ENV_CHINA01_MB`, `IMPACT_MB`, `SCRAPE_MB`, `ROADNOISE_00_MB`, `WIND_00_MB`, `WIND_01_MB` | ugengine.c: traffic horns and drive-bys, fountains and bridges, tunnels, impacts, scrapes, road noise, wind (`WIND_00` / `WIND_01` by the engine level) |
 | `FE` | `FE_MB` | miniworld.c: the garage's drive-on / drive-off |
 | `GLOBAL` | `FE_COMMON_MB` | fesound.c: menu sounds (staged as the raw `.ABK`) |
 
@@ -145,9 +145,16 @@ These are logged as PORT in the code (TASKS.md #75):
   left x (1 + min(its mean traction use x 0.1, 0.1)), up to 32000; the pitch RoadNoiseSpeedToPitch
   x (1 + min(|slip| x 0.01, 0.2)) x (1 + min(the mean traction use x 0.15, 0.15)), up to 6000.
   Update__12EAXRoadNoisef takes the bumper view's loops to 8000 / 32768 after the music duck.
-- `WIND_00` only.
 - AI engines play only within 100 m, to save voices.
-- The bank index for upgrade levels 2..3 is a guess.
+- The car banks are retail's (2026-11-28; LoadInGameSoundBanks 0x80132aa4's queue resolved by
+  EAXAemsManager::SetCurrentBankPath 0x80135f98; Speed.exe's tables are the same):
+  szAfterMarketBanks [index x 5 + level] gives nitrous_00 at nitrous levels 0..1 and _01 at 2..4,
+  SparkChatter_00 / _01 / _01 / _00 at engine levels 0..1 / 2 / 3 / 4, shifting SML / MED / LRG
+  at 0 / 1..2 / 3..4; szTurboLoadBanks [letter x 5 + turbo level] TURBO_00 / 00 / 01 / 02 / 02,
+  the letter DriverInfo +0x42d (RideInfo +0x425, FECarConfig +0x0c) clamped to 0..3: none, A,
+  B, C (the D banks are never loaded); szRoadNoiseBanks' skids by [drift][tire level]. The wind
+  (szEnviroBanks) is WIND_00 under engine level 2, else WIND_01. Retail leaves ENV_COMMON and
+  ENV_CHINA01 out of drift races (the port loads them; a drift race has no traffic).
 - The mixer (EAXMixMgr, docs/retail_mixer.md) is ported in full: the mix types (7 and speech's 9
   included), the envelopes, and the music's duck / amp. Car channel 5 is unused in retail.
 - The drag train (TrainSoundObject 0x8014d04c): ID 3 waits until the nearest train object is within

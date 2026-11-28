@@ -1442,7 +1442,8 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	// EAXTunerCar::Initialize 0x8013aaf4 for the player's car (#75).
 	if (s_simOn)
 		if (ugengine_start(gameDir, ev->carTypeInfo, ev->carConfig + 0x2e0, 1.0f))
-			ugengine_fx_start(gameDir, ev->carTypeInfo, ev->carConfig + 0x2e0, ev->raceType == QR_DRIFT);
+			ugengine_fx_start(gameDir, ev->carTypeInfo, ev->carConfig + 0x2e0, (s8)ev->carConfig[0x0c],
+			                  ev->raceType == QR_DRIFT);
 	if (s_simOn) {
 		ugengine_world_start(gameDir, ev->track, ev->direction != 0);
 		ambstream_race_start(ev->track, ev->raceType);  // EAXSound::StartingRace's game mode (#97)

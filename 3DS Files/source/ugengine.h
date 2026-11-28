@@ -46,7 +46,7 @@ void ugengine_fe_free(void);
 
 // The race's effects (EAXTunerCar's shifting, nitrous, turbo and skids) for the car the engine
 // started with: loads their banks (freed by ugengine_stop). `drift` picks the drift skids.
-void ugengine_fx_start(const char* gameDir, const u8* cti, const u8* spec, bool drift);
+void ugengine_fx_start(const char* gameDir, const u8* cti, const u8* spec, int turboLetter, bool drift);
 // This frame's car for them: the gear (0 R, 1 N, 2 first ...), the nitrous flag, the speed (m/s),
 // the yaw (CarState::GetYaw, rad) and each wheel's sliding slip (FL FR RR RL; along, across).
 void ugengine_fx_set(int gear, bool nitro, float speed, float yaw, const float slip[4][2]);

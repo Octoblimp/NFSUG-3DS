@@ -290,7 +290,8 @@ static void x_start(const char* gameDir, const u8* cpi) {
 	s_x.duck.v = 1.0f;
 	s_x.swell.done = true;
 	s_x.dyn.done = true;
-	// PORT: the bank index (+0x10ac) as the staged folders hold it: 00 at levels 0..1, 01 at 2..3.
+	// The bank index (+0x10ac): szAfterMarketBanks 0x802beea0 type 8 index 1 at the engine level
+	// (path 2): SparkChatter_00 at levels 0..1, _01 at 2..3.
 	s_x.chatIdx = s_e.level >= 2;
 	char path[256];
 	snprintf(path, sizeof path, "%s/SOUND/CAR_%d/ENG_UG_%d/SPARKCHATTER_%02d.AEM", gameDir, s_e.cls, s_e.level,
@@ -462,7 +463,7 @@ static int spec_level(const u8* spec, int path) {
 	return clampi((int)(p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24), 0, 3);
 }
 
-void ugengine_fx_start(const char* gameDir, const u8* cti, const u8* spec, bool drift) {
+void ugengine_fx_start(const char* gameDir, const u8* cti, const u8* spec, int turboLetter, bool drift) {
 	fx_stop();
 	if (!s_e.inst || !cti)
 		return;
@@ -473,8 +474,8 @@ void ugengine_fx_start(const char* gameDir, const u8* cti, const u8* spec, bool 
 	snprintf(path, sizeof path, "%s/SOUND/CAR_%d/ENG_UG_%d/SHIFTING_%s_MB.AEM", gameDir, s_e.cls, s_e.level,
 	         k_shift[sz]);
 	s_fx.bank[0] = aemsLoad(path, AUDIO_BUS_ENGINE);
-	// PORT: the queue's level -> bank index is not traced; levels 0..1 take bank 00, 2..3 01
-	// (as the engine folders' SPARKCHATTER_00 / _01 do).
+	// The queue's type 8 index 0 at the nitrous level (path 4): szAfterMarketBanks 0x802beea0 gives
+	// nitrous_00 at levels 0..1, _01 at 2..4 (Speed.exe's table is the same).
 	snprintf(path, sizeof path, "%s/SOUND/NOS/NITROUS_%02d_MB.AEM", gameDir, spec_level(spec, 4) >= 2);
 	s_fx.bank[1] = aemsLoad(path, AUDIO_BUS_ENGINE);
 	// Initialize 0x8013aaf4: a turbo only when the CarPhysicsInfo's TurboTorqueCurve (+0x224, nine
@@ -490,8 +491,13 @@ void ugengine_fx_start(const char* gameDir, const u8* cti, const u8* spec, bool 
 		if (s_fx.turboCurve[k] > s_fx.turboMax) s_fx.turboMax = s_fx.turboCurve[k];
 	const int turboLevel = spec_level(spec, 3);
 	if (s_fx.turboMax > 0.0f) {
-		// PORT: DriverInfo +0x42d's letter is the player's 0 (A).
-		snprintf(path, sizeof path, "%s/SOUND/TURBO/TURBO_%02d%c_MB.AEM", gameDir, turboLevel >= 2, 'A');
+		// The queue's type 0xe: index DriverInfo +0x42d (RideInfo +0x425, FECarConfig +0x0c) clamped
+		// to 0..3, the turbo level (path 3); szTurboLoadBanks 0x802bef6c[index x 5 + level]: 00 at
+		// levels 0..1, 01 at 2, 02 at 3..4, and index 0 has no letter (then A, B, C; D is unused).
+		static const char* const k_letter[4] = { "", "A", "B", "C" };
+		const int li = turboLetter < 0 ? 0 : turboLetter > 3 ? 3 : turboLetter;
+		snprintf(path, sizeof path, "%s/SOUND/TURBO/TURBO_%02d%s_MB.AEM", gameDir,
+		         turboLevel <= 1 ? 0 : turboLevel == 2 ? 1 : 2, k_letter[li]);
 		s_fx.bank[2] = aemsLoad(path, AUDIO_BUS_ENGINE);
 		memcpy(s_fx.turboSet, cti + 0x9c0 + turboLevel * 100, sizeof s_fx.turboSet);
 	}
@@ -511,8 +517,8 @@ void ugengine_fx_start(const char* gameDir, const u8* cti, const u8* spec, bool 
 			p[8] = p[9] = p[10] = 0x1000;
 			s_fx.skid[k] = aemsCreate(aemsClass("FX_SKID"), p);
 		}
-	elog("fx: shift %s, nitrous %s, turbo %s (peak %.1f, level %d), skids %s%s", s_fx.bank[0] ? "ok" : "-",
-	     s_fx.bank[1] ? "ok" : "-", s_fx.bank[2] ? "ok" : "-", (double)s_fx.turboMax, turboLevel,
+	elog("fx: shift %s, nitrous %s, turbo %s (peak %.1f, level %d, letter %d), skids %s%s", s_fx.bank[0] ? "ok" : "-",
+	     s_fx.bank[1] ? "ok" : "-", s_fx.bank[2] ? "ok" : "-", (double)s_fx.turboMax, turboLevel, turboLetter,
 	     s_fx.bank[3] ? "ok" : "-", drift ? " (drift)" : "");
 }
 
@@ -940,8 +946,9 @@ void ugengine_world_start(const char* gameDir, int track, bool reverse) {
 	s_tr.rng = 0x1234567u;
 	snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/ROADNOISE_00_MB.AEM", gameDir);
 	s_w.road = aemsLoad(path, AUDIO_BUS_ENGINE);
-	// PORT: WIND_00 (the queue's choice between _00 and _01 is not traced).
-	snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/WIND_00_MB.AEM", gameDir);
+	// LoadInGameSoundBanks' type 3 (szEnviroBanks 0x802bee44): WIND_00_MB (index 2) while the
+	// player's engine level (upgrade path 2) is under 2, else WIND_01_MB (index 3).
+	snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/WIND_%02d_MB.AEM", gameDir, s_e.inst && s_e.level >= 2);
 	s_w.wind = aemsLoad(path, AUDIO_BUS_ENGINE);
 	snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/IMPACT_MB.AEM", gameDir);
 	s_w.impact = aemsLoad(path, AUDIO_BUS_ENGINE);
