@@ -104,7 +104,7 @@ static void world_stop(void);
 static void traffic_stop(void);
 static void amb_stop(void);
 static void trolley_stop(void);
-static void amb_start(const char* gameDir, int track, bool reverse);
+static void amb_start(const char* gameDir, int track, bool reverse, bool drift);
 
 bool ugengine_running(void) { return s_e.inst != NULL; }
 
@@ -933,16 +933,19 @@ static void world_stop(void) {
 	memset(&s_w, 0, sizeof s_w);
 }
 
-void ugengine_world_start(const char* gameDir, int track, bool reverse) {
+void ugengine_world_start(const char* gameDir, int track, bool reverse, bool drift) {
 	world_stop();
 	ugengine_fe_free();
 	char path[256];
 	// The traffic's horns and drive-bys, the lampposts and the tunnel woosh (ENV_COMMON's
 	// ENV_STATIC) and the level's sound objects (ENV_<city>, also ENV_STATIC: PORT, loaded as
-	// ENV_STATIC_LVL so the two stay apart).
-	snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/ENV_COMMON_MB.AEM", gameDir);
-	s_tr.env = aemsLoad(path, AUDIO_BUS_SFX);
-	amb_start(gameDir, track, reverse);
+	// ENV_STATIC_LVL so the two stay apart). LoadInGameSoundBanks queues neither (type 3 indices 1
+	// and 0) in a drift race (0x802f5734 / r13-0x7a58).
+	if (!drift) {
+		snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/ENV_COMMON_MB.AEM", gameDir);
+		s_tr.env = aemsLoad(path, AUDIO_BUS_SFX);
+	}
+	amb_start(gameDir, track, reverse, drift);
 	s_tr.rng = 0x1234567u;
 	snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/ROADNOISE_00_MB.AEM", gameDir);
 	s_w.road = aemsLoad(path, AUDIO_BUS_ENGINE);
@@ -2020,10 +2023,10 @@ static void tunnel_update(const int32_t eng[19], float nrpm, float dt) {
 	}
 }
 
-static void amb_start(const char* gameDir, int track, bool reverse) {
+static void amb_start(const char* gameDir, int track, bool reverse, bool drift) {
 	char path[256];
 	snprintf(path, sizeof path, "%s/SOUND/IG_GLOBAL/ENV_CHINA01_MB.AEM", gameDir);
-	s_am.city = aemsLoadAs(path, AUDIO_BUS_SFX, "ENV_STATIC_LVL");
+	if (!drift) s_am.city = aemsLoadAs(path, AUDIO_BUS_SFX, "ENV_STATIC_LVL");
 	amb_create(track);
 	u32 len = 0;
 	const u8* tb = trackworld_trackb(&len);

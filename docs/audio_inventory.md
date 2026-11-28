@@ -153,8 +153,7 @@ These are logged as PORT in the code (TASKS.md #75):
   at 0 / 1..2 / 3..4; szTurboLoadBanks [letter x 5 + turbo level] TURBO_00 / 00 / 01 / 02 / 02,
   the letter DriverInfo +0x42d (RideInfo +0x425, FECarConfig +0x0c) clamped to 0..3: none, A,
   B, C (the D banks are never loaded); szRoadNoiseBanks' skids by [drift][tire level]. The wind
-  (szEnviroBanks) is WIND_00 under engine level 2, else WIND_01. Retail leaves ENV_COMMON and
-  ENV_CHINA01 out of drift races (the port loads them; a drift race has no traffic).
+  (szEnviroBanks) is WIND_00 under engine level 2, else WIND_01. Retail leaves ENV_COMMON and ENV_CHINA01 out of drift races, and so does the port (2026-11-28).
 - The mixer (EAXMixMgr, docs/retail_mixer.md) is ported in full: the mix types (7 and speech's 9
   included), the envelopes, and the music's duck / amp. Car channel 5 is unused in retail.
 - The drag train (TrainSoundObject 0x8014d04c): ID 3 waits until the nearest train object is within

@@ -1445,7 +1445,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 			ugengine_fx_start(gameDir, ev->carTypeInfo, ev->carConfig + 0x2e0, (s8)ev->carConfig[0x0c],
 			                  ev->raceType == QR_DRIFT);
 	if (s_simOn) {
-		ugengine_world_start(gameDir, ev->track, ev->direction != 0);
+		ugengine_world_start(gameDir, ev->track, ev->direction != 0, ev->raceType == QR_DRIFT);
 		ambstream_race_start(ev->track, ev->raceType);  // EAXSound::StartingRace's game mode (#97)
 	}
 	for (int i = 1; i < s_numCars; i++) {

@@ -58,7 +58,7 @@ void ugengine_fx_tires(const float grip[4], const bool ground[4], const int terr
 // The race's world sounds (EAXRoadNoise, EAXS_WindNoise, EAXCollision, EAXAITunerCar): loads
 // IG_GLOBAL's road / wind / impact / scrape / ENV banks and the track's sound objects / spheres
 // (race track id, reverse direction; freed by ugengine_stop). After ugengine_start and trackworld_load.
-void ugengine_world_start(const char* gameDir, int track, bool reverse);
+void ugengine_world_start(const char* gameDir, int track, bool reverse, bool drift);
 // This frame's listener (the camera's eye), the player's car (position, heading) and its wheels'
 // terrain (eTerrainType) and ground contact, FL FR RR RL. The speed and slips are fx_set's.
 void ugengine_world_set(const float eye[3], const float carPos[3], const float carVel[3], u16 heading,
