@@ -3,7 +3,9 @@
 A port of the PC version of *Need for Speed: Underground* (2003) to the New Nintendo 3DS,
 rebuilt from the GameCube version's debug symbols. A sibling of NFSHP2-3DS and NFSU2-3DS.
 
-**Work in progress -- nothing is playable yet.**
+**Work in progress.** The boot movies, the front end, profiles and saves, and Quick Race
+(circuit, sprint, drag and drift, with opponents and traffic) run. The career is not finished
+yet.
 
 ## What you need
 
@@ -12,11 +14,41 @@ rebuilt from the GameCube version's debug symbols. A sibling of NFSHP2-3DS and N
 
 ## Installing
 
-To be written (#8).
+1. Install `NFSUG-3DS.cia` with FBI (or another CIA installer). The `.3dsx` build runs from
+   the Homebrew Launcher instead.
+2. Make the game's data from your own PC copy. With the PC game's folder copied to
+   `PC Files/` in this repository and the 3DS's SD card in the PC:
+
+   ```
+   python tools/stage.py --gamedir E:/NFSUG
+   ```
+
+   (`E:` being the SD card; use `E:/3ds/NFSUG` for the `.3dsx`). It copies only the files the
+   port reads and bakes the packs it makes from them. It never copies the PC game's `SAVE` or
+   `scripts` folders.
+3. Put the SD card back and start the game from the HOME Menu.
+
+If the game crashes, a crash report needs the Luma3DS dump (`/luma/dumps/arm11/`) and
+`nfsug_debug.txt` from the SD card's root.
 
 ## Controls
 
-To be written.
+Racing:
+
+| Button | Action |
+|---|---|
+| Circle Pad (or D-pad left / right) | Steer |
+| A | Gas |
+| B | Brake / reverse |
+| Y | E-brake |
+| R / L | Shift up / down |
+| ZR or D-pad up | Nitrous (not in drift races) |
+| X | Look back |
+| D-pad down | Reset the car onto the road |
+| SELECT | Change the camera |
+| START | Pause |
+
+Menus: the D-pad or Circle Pad moves, A selects, B goes back, and ZL shows the screen's help.
 
 ## The config file
 
