@@ -304,3 +304,7 @@ int mixmgr_duck(int vol) {
 int mixmgr_amp(int vol) {
 	return s_amp * vol >> 15;  // AdjustVolAmpForMusic 0x8014ff74
 }
+
+int mixmgr_q15pow(int i) {
+	return i < 0 ? 0x7fff : i > 0x1ff ? 0 : k_pow[i];
+}

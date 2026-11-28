@@ -13,6 +13,7 @@
 #include "dbglog.h"
 #include "drivecam.h"
 #include "fespeech.h"
+#include "mix3d.h"
 #include "mixmgr.h"
 #include "rideinfo.h"
 #include "trackpath.h"
@@ -864,14 +865,12 @@ static int world_azim(const float p[3]) {
 	const u16 b = drivecam_batan(p[0] - s_w.eye[0], p[1] - s_w.eye[1]);
 	return (u16)(s_w.eyeYaw - b);
 }
-// PORT: the 3D mixer's distance roll-off is not ported: full inside 8 m, down to 0 at 150 m.
-static float world_dist_gain(const float p[3]) {
+// EAXS_3DMixer::GenerateDistanceRolloff (mix3d.c) for a point with the sound's mix control: the
+// distance from the listener (the camera's eye) and the azimuth from it facing the car.
+static float world_mix(const float p[3], const Mix3dCtl* mc) {
 	const float dx = p[0] - s_w.eye[0], dy = p[1] - s_w.eye[1], dz = p[2] - s_w.eye[2];
 	const float d = sqrtf(dx * dx + dy * dy + dz * dz);
-	if (d <= 8.0f)
-		return 1.0f;
-	const float f = 1.0f - (d - 8.0f) / 142.0f;
-	return f <= 0.0f ? 0.0f : f * f;
+	return (float)mix3d_rolloff(mc, d, (u16)world_azim(p)) / 32767.0f;
 }
 static float world_dist(const float p[3]) {
 	const float dx = p[0] - s_w.pos[0], dy = p[1] - s_w.pos[1];
@@ -1059,7 +1058,7 @@ void ugengine_collision_smoke(int witness, float start, float dv, const float po
 	c->impactDone = true;
 	memcpy(c->point, point, sizeof c->point);
 	const int az = world_azim(point);
-	const float g = world_dist_gain(point);
+	const float g = world_mix(point, &k_mc_SmokableCollisionObj);
 	// BeginImpact 0x80148e4c with the smokable's virtuals: SetImpactSampleIndex (the category's
 	// sample), GetImpactVolume (GetImpactSmokableVolumes: 0x7fff for all, x nImpactVolumes[7]).
 	const int sample = smoke_sample(category);
@@ -1091,7 +1090,7 @@ void ugengine_collision(int witness, float start, float impulseSum, float scrape
 	c->carHit = carHit;
 	c->seen = true;
 	const int az = world_azim(point);
-	const float g = world_dist_gain(point);
+	const float g = world_mix(point, &k_mc_NormalCollisionsObj);
 	// The surface (GetSurfaceType): a hit along the car's heading is head-on.
 	const float hc = __builtin_cosf(s_w.heading * (6.2831853f / 65536.0f));
 	const float hs = __builtin_sinf(s_w.heading * (6.2831853f / 65536.0f));
@@ -1154,7 +1153,7 @@ static void coll_update(float dt) {
 			if (aemsRefCount(c->roll) < 2)
 				fx_release(&c->roll);
 			else {
-				int32_t r[6] = { 3, mixv((int)(0x6000 * world_dist_gain(c->point)), MIX_CAR_IMPACT), 0x1000,
+				int32_t r[6] = { 3, mixv((int)(0x6000 * world_mix(c->point, &k_mc_SmokableCollisionObj)), MIX_CAR_IMPACT), 0x1000,
 				                 world_azim(c->point), 1, 0 };
 				aemsSetMemberData(c->roll, r);
 			}
@@ -1252,9 +1251,9 @@ static void ai_update(float dt) {
 		s_w.ai[i].avgThr += (s_w.ai[i].thr * 100.0f - s_w.ai[i].avgThr) * k;
 		// RotationUpdate 0x80137fe0: the settings' fixed rotation (+0x3c).
 		const int rot = clampi(rd16(set + 0x3c), 0, 0x400);
-		// UpdateEngineVol: the layers by the power table; +0x17c8 (the 3D mixer's distance offset):
-		// PORT, the roll-off as a gain.
-		const float g = world_dist_gain(s_w.ai[i].pos);
+		// UpdateEngineVol: the layers by the power table; +0x17c8 (the 3D mixer's volume, its
+		// GenerateDistanceRolloff with st3DMCTL_AIEngines) as a gain.
+		const float g = world_mix(s_w.ai[i].pos, &k_mc_AIEngines);
 		const int eng = (int)((rd16(set + 10) * k_q15[(0x400 - rot) >> 1] >> 15) * g);
 		const int exh = (int)((rd16(set + 0xc) * k_q15[rot >> 1] >> 15) * g);
 		int32_t p[19] = { 0 };
@@ -1388,13 +1387,7 @@ static u32 bstring_hash(const char* s) {
 	return h;
 }
 
-// PORT: EAXS_3DMixer::Update3DMix's distance roll-off (GenerateDistanceRolloff and the sound
-// shape's curve are not ported): full inside the mix control's minimum, 0 at its maximum.
-static float amb_mix(const float p[3], float lo, float hi) {
-	const float dx = p[0] - s_w.eye[0], dy = p[1] - s_w.eye[1], dz = p[2] - s_w.eye[2];
-	const float d = sqrtf(dx * dx + dy * dy + dz * dz);
-	return d <= lo ? 1.0f : d >= hi ? 0.0f : 1.0f - (d - lo) / (hi - lo);
-}
+// (amb_mix, the linear stand-in, is gone: world_mix with the sound's mix control, mix3d.c.)
 
 // PORT: the 3D mixer's Doppler factor (+0xc0) for a source standing still, c = 343 m/s.
 static float amb_doppler(const float p[3]) {
@@ -1498,10 +1491,10 @@ static void cyl_setup(AmbCylinder* c, bool pillar, int key, const float pos[3], 
 	if (f < (pillar ? 1.5f : 0.125f))
 		f = 0.0f;
 	const int pitch = (int)(f * 4096.0f);
-	// PORT: the sound shape's curve (GetCurveOutput 0x80144cc4, table 0) as a straight line.
-	const float x = 1.0f - (sp - 18.0f) / 22.0f;
-	const int mixVol = (int)(amb_mix(pos, 20.0f, 100.0f) * 32767.0f);  // st3DMCTL_Lamppost 20..100 m
-	const int vol = ((int)(x * 32767.0f) * c->side >> 15) * mixVol >> 15;
+	// The sound shape's curve (GetCurveOutput 0x80144cc4, table 0: 1 - x).
+	const int curve = mix3d_curve(0, (sp - 18.0f) / 22.0f);
+	const int mixVol = (int)(world_mix(pos, &k_mc_Lamppost) * 32767.0f);  // st3DMCTL_Lamppost: kind 0, no roll-off
+	const int vol = (curve * c->side >> 15) * mixVol >> 15;
 	c->slot[s].vol = vol;
 	c->slot[s].pitch = pitch;
 	c->slot[s].id = id;
@@ -1642,8 +1635,7 @@ static void sphere_update(void) {
 static void amb_objects_update(void) {
 	for (int i = 0; i < s_am.nObj; i++) {
 		const bool bridge = s_am.obj[i].type == AMB_BRIDGE;
-		// st3DMCTL_BridgeWarningySndObj 25..220 m, st3DMCTL_FountainSndObj 20..125 m.
-		const float mix = bridge ? amb_mix(s_am.obj[i].pos, 25.0f, 220.0f) : amb_mix(s_am.obj[i].pos, 20.0f, 125.0f);
+		const float mix = world_mix(s_am.obj[i].pos, bridge ? &k_mc_BridgeWarningySndObj : &k_mc_FountainSndObj);
 		const int mv = (int)(mix * 32767.0f);
 		AemsInst* in = &s_am.obj[i].inst;
 		if (mv < 1) {
@@ -1723,7 +1715,7 @@ void ugengine_trolleys(int n, const float pos[][3], const float vel[][3], int nC
 		const float* p = pos[i];
 		// SoundObject::Update 0x8014be5c: the 3D mix (+0x58 volume, +0x54 azimuth, +0xc0 Doppler);
 		// silent, the sounds end (EndSnd).
-		const int mv = (int)(amb_mix(p, 20.0f, 160.0f) * 32767.0f);
+		const int mv = (int)(world_mix(p, &k_mc_TrolleySndObj) * 32767.0f);
 		if (mv < 1) {
 			fx_release(&s_trl.eng[i]);
 			fx_release(&s_trl.bell[i]);
@@ -1948,9 +1940,9 @@ static void wind_update(float dt) {
 	int vol[2], az[2];
 	for (int k = 0; k < 2; k++) {
 		const float* src = s_am.ws.mode == 1 ? s_am.ws.m[k] : s_am.ws.n[k];
-		// PORT: the 3D mixer's volume and r13-0x6e48 are 1; 11000 / 32767 (the in-car flags clear);
-		// the roll-off as 1 / (1 + d / 20).
-		vol[k] = clampi((int)(ratio * 11000.0f / (1.0f + world_dist(src) / 20.0f)), 0, 0x7fff);
+		// The 3D mixer's volume (st3DMCTL_Wind 1..65 m) x 11000 / 32767 (the in-car flags clear);
+		// PORT: r13-0x6e48 is 1.
+		vol[k] = clampi((int)(ratio * 11000.0f * world_mix(src, &k_mc_Wind)), 0, 0x7fff);
 		az[k] = clampi(world_azim(src), 0, 0xffff);
 	}
 	// UpdateCSISParams: AdjustVolume, then AdjustVolDuckForMusic on both.
@@ -1999,10 +1991,9 @@ static float tr_doppler(int i) {
 }
 
 // CSIS_UpdateHOnk 0x80139c84: azimuth, the Doppler pitch, the volume through the mixer.
-// r13-0x6e84 is TRAFFIC_HORN_VOLUME (0x6590; +0x2d0 as 1). PORT: the 3D mixer's distance adjust as
-// world_dist_gain.
+// r13-0x6e84 is TRAFFIC_HORN_VOLUME (0x6590; +0x2d0 as 1); the 3D mixer's volume with st3DMCTL_TrafficCar.
 static void tr_horn_params(int i, int32_t p[5]) {
-	p[1] = mixv((int)(0x6590 * world_dist_gain(s_tr.car[i].pos)), MIX_CAR_WORLD);
+	p[1] = mixv((int)(0x6590 * world_mix(s_tr.car[i].pos, &k_mc_TrafficCar)), MIX_CAR_WORLD);
 	p[2] = clampi((int)(tr_doppler(i) * 4096.0f), 0, 0x1fa0);
 	p[3] = clampi(world_azim(s_tr.car[i].pos), 0, 0xffff);
 	p[4] = 0;

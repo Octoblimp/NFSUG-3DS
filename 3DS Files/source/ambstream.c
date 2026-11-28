@@ -73,8 +73,8 @@
  * channel); +0x228 stays 0x7fff for these. k_stereoVol / k_monoVol are those maps.
  * EAXMixMgr::AdjustVolume (mixmgr.c) scales them by the mix's global channels 2 (the stereo bed,
  * as the bed slots' pan, each frame) and 3 (the point source), on the SFX bus.
- * PORT: the point source's roll-off is linear (full inside the pair's first distance, none past
- * its second; the horizontal distance from the camera), as ugengine.c's 3D mixer stand-in.
+ * The point source's roll-off is the 3D mixer's (st3DMCTL_MonoPointStreamObj, curve 3, its pair
+ * gfAmbMCMinMaxDist's; mix3d.c). PORT: the horizontal distance from the camera.
  */
 #include "ambstream.h"
 
@@ -88,6 +88,7 @@
 #include "audio.h"
 #include "dbglog.h"
 #include "drivecam.h"
+#include "mix3d.h"
 #include "mixmgr.h"
 #include "trackinfo.h"
 
@@ -886,7 +887,8 @@ static void bed_update(float dt, float speed) {
 	}
 }
 
-static void mix_point(const float eye[3], const float car[3], float dx, float dy, float d, float mn, float mx, float vol);
+static void mix_point(const float eye[3], const float car[3], float dx, float dy, float d, const Mix3dCtl* mc,
+                      float mn, float mx, float vol);
 
 static void mono_update(float dt, const float eye[3], const float car[3]) {
 	if (!s_mono.ok)
@@ -931,7 +933,7 @@ static void mono_update(float dt, const float eye[3], const float car[3]) {
 mix:;
 	// The 3D mix: the distance's roll-off and the azimuth from the listener facing the car.
 	const float dx = s_monoAt[0] - eye[0], dy = s_monoAt[1] - eye[1];
-	mix_point(eye, car, dx, dy, sqrtf(dx * dx + dy * dy), s_monoMin, s_monoMax,
+	mix_point(eye, car, dx, dy, sqrtf(dx * dx + dy * dy), &k_mc_MonoPointStreamObj, s_monoMin, s_monoMax,
 	          s_monoVol * (s_monoFade < 0.0f ? 0.0f : s_monoFade) *
 	              (mixmgr_duck(mixmgr_global(0x7fff, MIX_G_AMB_MONO)) / 32767.0f));  // and AdjustVolDuckForMusic
 }
@@ -985,12 +987,14 @@ void ambstream_set_train(const float pos[3]) {
 }
 
 // The listener's mix of a point at `at` (the azimuth from the view towards the car, as the point
-// source's): the pan and the linear roll-off between `mn` and `mx`, times `vol`.
-static void mix_point(const float eye[3], const float car[3], float dx, float dy, float d, float mn, float mx, float vol) {
-	float g = d <= mn ? 1.0f : d >= mx ? 0.0f : 1.0f - (d - mn) / (mx - mn);
-	g *= vol;
+// source's): the pan and the 3D mixer's roll-off (GenerateDistanceRolloff with `mc`, mix3d.c;
+// with `mn` < `mx` every quadrant's pair is mn..mx; NULL: none), times `vol`.
+static void mix_point(const float eye[3], const float car[3], float dx, float dy, float d, const Mix3dCtl* mc,
+                      float mn, float mx, float vol) {
 	const u16 yaw = drivecam_batan(car[0] - eye[0], car[1] - eye[1]);
 	const u16 az = (u16)(yaw - drivecam_batan(dx, dy));  // 0 ahead, clockwise
+	const int ro = !mc ? 0x7fff : mn < mx ? mix3d_rolloff_mm(mc, d, az, mn, mx) : mix3d_rolloff(mc, d, az);
+	const float g = (float)ro / 32767.0f * vol;
 	const float s = sinf((float)az * (6.2831853f / 65536.0f));  // +1 right
 	const float th = (s + 1.0f) * 0.785398f;
 	float l = cosf(th) * 1.41421f, rr = sinf(th) * 1.41421f;
@@ -1016,7 +1020,7 @@ static void train_update(const float eye[3], const float car[3]) {
 		special_start(3);
 	}
 	if (s_specialOn && s_specialId == 3)
-		mix_point(eye, car, dx, dy, 0.0f, 1.0f, 2.0f, k_specialVol[3] / 32767.0f);
+		mix_point(eye, car, dx, dy, 0.0f, NULL, 0.0f, 0.0f, k_specialVol[3] / 32767.0f);
 }
 
 // ProcessSpecialStreams' circuit branch (game mode 4 / 0x12) with PlaneSoundObject::Update.
@@ -1039,7 +1043,7 @@ static void plane_update(const float eye[3], const float car[3]) {
 	} else if (!inside && !playing)
 		s_planeLatch = false;
 	if (s_specialOn && s_specialId == 4)
-		mix_point(eye, car, dx, dy, d < 0.0f ? PLANE_MAX : d, PLANE_MIN, PLANE_MAX, k_specialVol[4] / 32767.0f);
+		mix_point(eye, car, dx, dy, d < 0.0f ? PLANE_MAX : d, &k_mc_PlaneSndObj_0, 0.0f, 0.0f, k_specialVol[4] / 32767.0f);
 }
 
 void ambstream_update(float dt, int section, const float eye[3], const float car[3], float speed) {

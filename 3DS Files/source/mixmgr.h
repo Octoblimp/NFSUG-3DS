@@ -91,3 +91,5 @@ int mixmgr_type(void);
 void mixmgr_master_volume(float music);
 int mixmgr_duck(int vol);  // AdjustVolDuckForMusic 0x8014ff5c
 int mixmgr_amp(int vol);   // AdjustVolAmpForMusic 0x8014ff74
+// g_nArrayQ15PowerTable 0x802c123c[i], i 0..511 (32767 x cos(i / 511 x pi / 2)); 0 past 511.
+int mixmgr_q15pow(int i);

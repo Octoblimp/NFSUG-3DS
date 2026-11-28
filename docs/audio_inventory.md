@@ -70,7 +70,7 @@ Ported in `ambstream.c` (2026-11-25); its header comment has the retail details:
   streams (IDs 1, 2; #104). The stream levels come from pnAmbStereoVolumeMaps / pnAmbMonoVolumeMaps, times the mix's
   global channels 2 / 3 (docs/retail_mixer.md). The transition streams (gnAmbStereoTransitionMap: E1 / E2 ->
   28, K2 -> 29, M3 -> 30) are dead in retail: nothing reads the ID ReMapAmbientStereoCodes stores.
-  Not ported: the 3D roll-off (linear).
+  The point source's roll-off is the 3D mixer's (st3DMCTL_MonoPointStreamObj with the zone's pair).
 
 ### Special streams (#98)
 
@@ -95,19 +95,18 @@ Ported in `ambstream.c` (2026-11-25); its header comment has the retail details:
 `StopLowerPrioritySpecialStream 0x8015119c` makes room for a new stream when no channel is free.
 
 Ported (#98, ambstream.c): IDs 0, 1 and 3, unplaced, one at a time. The plane (ID 4, #106) within
-150 m of worldobj.c's plane, placed at it (pan and a 150..200 m roll-off); it takes the ambience's
+150 m of worldobj.c's plane, placed at it (pan and st3DMCTL_PlaneSndObj_0's 80..200 m roll-off); it takes the ambience's
 point-source slot until it ends (retail has a slot for each).
 
 ## Stand-ins in what is ported
 
 These are logged as PORT in the code (TASKS.md #75):
 
-- The 3D mixer's roll-off is linear (the ambience's point source's too) between the mix controls' distances, and the Doppler shift
-  is computed here.
+- The Doppler shift is computed here. (The 3D mixer's roll-off is retail's since 2026-11-27: mix3d.c,
+  GenerateDistanceRolloff with each sound's st3DMCTL_* record; see "The 3D mixer's roll-off" below.)
 - The Wall / Car impulse and scrape Slopes, the scrape volume, the skid tuning tables,
   ShiftingAttackVolSlope and SparkChatterFrequencySlope are runtime values that aren't read.
   Fixed curves stand in for them.
-- The lamppost curve (GetCurveOutput) is a straight line.
 - `WIND_00` only.
 - AI engines play only within 100 m, to save voices.
 - The bank index for upgrade levels 2..3 is a guess.
@@ -116,3 +115,32 @@ These are logged as PORT in the code (TASKS.md #75):
 - The drag train (TrainSoundObject 0x8014d04c): ID 3 waits until the nearest train object is within
   350 m (st3DMCTL_DragTrainSndObj +0x58) and is panned at it at its own level (+0x5c, 200 m, is under
   +0x58, so no roll-off is taken from it).
+
+## The 3D mixer's roll-off
+
+Ported 2026-11-27 (mix3d.c). `EAXS_3DMixer::Update3DMix 0x80145944` runs `GenerateDistanceRolloff
+0x80145c68` each frame for a placed sound; the result (+0x54, Q15) scales its volume
+(+0x50 = +0xa8 x +0x54 >> 15). The mix control (+0xbc) is one of the `st3DMCTL_*` records
+(0x802c2100.., 0x6c bytes): +0 the kind (0 none, 1 / 3 the distance projected by the angle's
+cos / sin, 2 / 4 plain), +4 the azimuth the quadrant comes from, +0x18[4] each quadrant's curve,
++0x28[4] its mode (all linear in UG1), +0x38[4][2] its near / far distances.
+`GenerateQuadrant 0x80145b2c` splits the azimuth (q = azim >> 14); each quadrant's normalised
+distance goes through `GetCurveOutput 0x80144cc4` (g_nArrayQ15PowerTable 0x802c123c: curve 0
+1 - x, 1 T, 2 / 4 T^2, 3 1 - T(511 - i), 5 T x (1 - T(511 - i)); 0 past 511.5 / 512) and
+`GetAzimShapeOutput 0x8014509c` blends this quadrant's and the next one's by the angle.
+
+| Record | Curve | Near / far (m, ahead / right / behind / left) | Used by |
+|---|---|---|---|
+| AIEngines | 5 | 2/150, 2/120, 2/100, 2/120 (kind 2) | the AI racers' engines |
+| TrafficCar | 5 | 10/50 | the traffic horns |
+| TrolleySndObj | 5 | 20/160, 20/120, 20/100, 20/120 | the trolley |
+| BridgeWarningySndObj | 5 | 25/220, 25/150, 25/140, 25/150 | the bridge bells |
+| FountainSndObj | 5 | 20/125, 20/100, 20/85, 20/100 | the fountains |
+| PlaneSndObj_0 | 1 | 80/200 | the plane's flyover stream |
+| NormalCollisionsObj | 5 | 10/80, 10/30, 10/30, 10/30 | world / car impacts |
+| SmokableCollisionObj | 5 | 10/60, 8/35, 10/60, 8/35 | smokeables |
+| MonoPointStreamObj | 3 | gfAmbMCMinMaxDist's pair per zone | the ambience's point source |
+| Lamppost | -- | kind 0: no roll-off | lampposts |
+| Wind | 2 | 1/65 | the wind sources |
+
+Curve types 6..8 (GetDistanceRolloff 0x80144aa4) and the inverse mode aren't used by UG1's records.
