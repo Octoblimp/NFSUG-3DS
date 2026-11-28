@@ -81,6 +81,16 @@ void model3d_pause_anims(bool paused);
 void model3d_set_wet(C3D_Tex* refl, const float st[4]);
 // Wet batches drawn since the last take.
 u32 model3d_wet_take(void);
+// NFSUG-3DS (#100, HEADLIGHTS; docs/retail_headlights.md): the player's headlight. `beam` (a 2-D
+// texture; a projection-mode copy is kept) falls where rows (s, t, q) of a world position put
+// it, s / q and t / q, times `rgb` (0x00BBGGRR); `fade` (x, y, z) =
+// clamp(q x) x clamp(z - q y). NULL beam: off.
+void model3d_set_headlight(const C3D_Tex* beam, const float rows[3][4], const float fade[3], u32 rgb);
+// The opaque batches of `list` again, the headlight added (ONE / ONE at the world's depth):
+// texture x beam x rgb x 2 x fade. After the world's opaque pass. Nothing while it is off.
+void model3d_draw_headlight_list(const Model3D* m, const C3D_Mtx* mvp, const u16* list, int n);
+// Batches lit since the last take.
+u32 model3d_headlight_take(void);
 // Fills the bound target with `rgba` (0xAABBGGRR) and its depth with the far end, drawn (no GX
 // fill). Between model3d_begin/_end.
 void model3d_clear(u32 rgba);

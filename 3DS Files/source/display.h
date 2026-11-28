@@ -15,7 +15,8 @@
 //   WORLDENVMAP     the world drawn into the env map's faces
 //   SHADOW          0x56dc30: 0 nothing; 1 the grid (shadow and neon layers); 2 also the hull
 //                   shadow pushed along the sun (carshadow.c)
-//   HEADLIGHTS      the headlights' projection on the world (0x4468a0)
+//   HEADLIGHTS      the player's headlight on the world: 0x408f00 adds view 7 (the projector), 0x409580
+//                   tags the scenery in it (0x4468a0 with 0x409090); racescene headlight_set
 //   ROADREFLECTION  0 none; 1 the reflection view, flares only; 2 the world and the cars too
 //   MOTIONBLUR, LIGHTSTREAKS  the full-screen passes (0x40cd40 / 0x409b70)
 //   LIGHTGLOW       the light flares (0x544f30, 0x570c70), main and reflected views

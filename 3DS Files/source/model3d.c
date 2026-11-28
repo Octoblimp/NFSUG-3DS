@@ -102,6 +102,16 @@ static C3D_Tex* s_wetTex;
 static float s_wetST[4];
 static C3D_Mtx s_wetMvp;
 static u32 s_wetDrawn; // wet batches drawn since model3d_wet_take
+// NFSUG-3DS (#100, HEADLIGHTS): headlight.v.pica; model3d_set_headlight's beam (a copy of the
+// texture in projection mode), its texture rows and colour.
+static shaderProgram_s s_hlProg;
+static int s_hMvp = -1, s_hPosoff = -1, s_hRows = -1, s_hFade = -1;
+static bool s_hlReady, s_hlOn;
+static C3D_Tex s_hlTex;
+static float s_hlRows[3][4];
+static float s_hlFade[3];
+static u32 s_hlColor;
+static u32 s_hlDrawn; // batches lit since model3d_headlight_take
 // model3d_clear's quad (clip space: x y z, colour, uv).
 static float* s_clearQuad;
 
@@ -120,7 +130,7 @@ static const C3D_Tex* s_envTex;
 static float s_viewRot[3][3];
 
 // The program bound now, so model3d_draw and model3d_draw_lit rebind only on a change.
-enum { BOUND_NONE, BOUND_SCENE, BOUND_CAR, BOUND_WET = 16 };  // the car's are BOUND_CAR + its layer
+enum { BOUND_NONE, BOUND_SCENE, BOUND_CAR, BOUND_WET = 16, BOUND_HEADLIGHT };  // the car's are BOUND_CAR + its layer
 static int s_bound = BOUND_NONE;
 static int s_boundMat = -1;
 
@@ -207,6 +217,18 @@ bool model3d_init(void) {
 	}
 	if (!s_wetReady)
 		mlog("no wetroad program -- the roads draw dry");
+	DVLE_s* hl = shaders_get(SHADER_HEADLIGHT);
+	if (hl) {
+		shaderProgramInit(&s_hlProg);
+		shaderProgramSetVsh(&s_hlProg, hl);
+		s_hMvp = shaderInstanceGetUniformLocation(s_hlProg.vertexShader, "mvp");
+		s_hPosoff = shaderInstanceGetUniformLocation(s_hlProg.vertexShader, "posoff");
+		s_hRows = shaderInstanceGetUniformLocation(s_hlProg.vertexShader, "hl");
+		s_hFade = shaderInstanceGetUniformLocation(s_hlProg.vertexShader, "fade");
+		s_hlReady = s_hMvp >= 0 && s_hRows >= 0 && s_hFade >= 0;
+	}
+	if (!s_hlReady)
+		mlog("no headlight program -- no headlight on the world");
 	s_clearQuad = (float*)linearAlloc(4 * NFSC_VERTEX);
 	if (s_clearQuad) {
 		static const float xy[4][2] = { { -1.0f, -1.0f }, { 1.0f, -1.0f }, { -1.0f, 1.0f }, { 1.0f, 1.0f } };
@@ -894,6 +916,102 @@ void model3d_draw_list(const Model3D* m, const C3D_Mtx* mvp, Model3DPass pass, c
 	s_wetMvp = *mvp;
 	const Runs r = { 0, 0, 0, 0, list, n };
 	drawPass(m, pass, &r);
+}
+
+// NFSUG-3DS (#100, HEADLIGHTS): the beam and where it falls; NULL turns it off.
+void model3d_set_headlight(const C3D_Tex* beam, const float rows[3][4], const float fade[3], u32 rgb) {
+	s_hlOn = beam && s_hlReady;
+	if (!s_hlOn)
+		return;
+	s_hlTex = *beam;
+	s_hlTex.param = (s_hlTex.param & ~GPU_TEXTURE_MODE(7)) | GPU_TEXTURE_MODE(GPU_TEX_PROJECTION);
+	C3D_TexSetWrap(&s_hlTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+	memcpy(s_hlRows, rows, sizeof(s_hlRows));
+	memcpy(s_hlFade, fade, sizeof(s_hlFade));
+	s_hlColor = rgb;
+}
+
+u32 model3d_headlight_take(void) {
+	const u32 n = s_hlDrawn;
+	s_hlDrawn = 0;
+	return n;
+}
+
+// ps_Model 0x10 / 0xf's headlight term (eDataRender::Render 0x8025d738 for +0x14 & 0x200):
+// stage 0 beam x headlight_rgb, stage 1 then (in the TEV, stage 1 of the GC's three) added to the
+// baked colour and times the texture x 2. Drawn here as its own pass over the opaque batches,
+// added ONE / ONE where the world's depth is: texture x beam x rgb x 2 x the fade.
+//   stage 0: unit 0 (the beam, projective) x the constant (rgb); alpha unit 1's (the cut-out)
+//   stage 1: x unit 1 (the batch's texture), x 2
+//   stage 2: x the vertex colour (headlight.v.pica's fade)
+void model3d_draw_headlight_list(const Model3D* m, const C3D_Mtx* mvp, const u16* list, int n) {
+	sc_forget();
+	if (!s_hlOn || !m || !s_ready || m->lit || !list || n <= 0)
+		return;
+	C3D_BindProgram(&s_hlProg);
+	s_bound = BOUND_HEADLIGHT;
+	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, s_hMvp, mvp);
+	if (s_hPosoff >= 0)
+		C3D_FVUnifSet(GPU_VERTEX_SHADER, s_hPosoff, 0.0f, 0.0f, 0.0f, 0.0f);
+	for (int k = 0; k < 3; k++)
+		C3D_FVUnifSet(GPU_VERTEX_SHADER, s_hRows + k, s_hlRows[k][0], s_hlRows[k][1], s_hlRows[k][2],
+			s_hlRows[k][3]);
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, s_hFade, s_hlFade[0], s_hlFade[1], s_hlFade[2], 0.0f);
+	C3D_BufInfo* bi = C3D_GetBufInfo();
+	BufInfo_Init(bi);
+	BufInfo_Add(bi, m->drawVerts ? m->drawVerts : m->verts, NFSC_VERTEX, 3, 0x210);
+	C3D_TexEnv* e0 = tevStage(0);
+	C3D_TexEnvSrc(e0, C3D_RGB, GPU_TEXTURE0, GPU_CONSTANT, GPU_PRIMARY_COLOR);
+	C3D_TexEnvFunc(e0, C3D_RGB, GPU_MODULATE);
+	C3D_TexEnvSrc(e0, C3D_Alpha, GPU_TEXTURE1, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+	C3D_TexEnvFunc(e0, C3D_Alpha, GPU_REPLACE);
+	C3D_TexEnvColor(e0, s_hlColor | 0xFF000000u);
+	C3D_TexEnv* e1 = tevStage(1);
+	C3D_TexEnvSrc(e1, C3D_RGB, GPU_PREVIOUS, GPU_TEXTURE1, GPU_PRIMARY_COLOR);
+	C3D_TexEnvFunc(e1, C3D_RGB, GPU_MODULATE);
+	C3D_TexEnvScale(e1, C3D_RGB, GPU_TEVSCALE_2);
+	C3D_TexEnvSrc(e1, C3D_Alpha, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
+	C3D_TexEnvFunc(e1, C3D_Alpha, GPU_REPLACE);
+	C3D_TexEnv* e2 = tevStage(2);
+	C3D_TexEnvSrc(e2, C3D_RGB, GPU_PREVIOUS, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+	C3D_TexEnvFunc(e2, C3D_RGB, GPU_MODULATE);
+	C3D_TexEnvSrc(e2, C3D_Alpha, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
+	C3D_TexEnvFunc(e2, C3D_Alpha, GPU_REPLACE);
+	sc_alpha_blend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ZERO, GPU_ONE);
+	sc_depth_test(true, GPU_GEQUAL, GPU_WRITE_COLOR);
+	sc_tex0(&s_hlTex);
+	const C3D_Tex* last = NULL; // what unit 1 holds now
+	int cut = -1;
+	for (int k = 0; k < n; k++) {
+		const int i = list[k];
+		if (i < 0 || i >= m->numBatches)
+			continue;
+		const Batch* b = &m->batches[i];
+		if (!b->indexCount || MAT_BLEND(m->mat[b->tex]) != MAT_BLEND_OPAQUE)
+			continue;
+		const int want = MAT_USAGE(m->mat[b->tex]) == MAT_USAGE_PUNCHTHROUGH;
+		if (want != cut) {
+			sc_alpha_test(want != 0, GPU_GREATER, want ? 0x40 : 0);
+			cut = want;
+		}
+		const C3D_Tex* t = &m->tex[animTexIdx(m, b->tex)];
+		if (t != last) {
+			C3D_TexBind(1, (C3D_Tex*)t);
+			last = t;
+		}
+		C3D_DrawElements(GPU_TRIANGLES, (int)b->indexCount, C3D_UNSIGNED_SHORT, m->indices + b->firstIndex);
+		s_stats.draws++;
+		s_hlDrawn++;
+	}
+	// As drawWet: never C3D_TexBind(1, NULL).
+	if (last)
+		model3d_tex_unit_off(1, last);
+	sc_alpha_test(false, GPU_ALWAYS, 0);
+	sc_alpha_blend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+	sc_depth_test(true, GPU_GREATER, GPU_WRITE_ALL);
+	sc_forget();
+	sceneTev();
+	bindScene();
 }
 
 int model3d_num_batches(const Model3D* m) {

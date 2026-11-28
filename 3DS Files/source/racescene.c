@@ -3173,6 +3173,92 @@ static bool car_blinked_out(int i) {
 // with WORLDENVMAP eDisplayFrame's (0x8000474c) StuffScenery for cull flag 0x1000 (with
 // EnableMinimalEnvMap 0): the env runs track_pack.py packs, at the faces' 90 degrees (H = 256).
 // Then eRenderWorldLightFlares(view, 1), the env views' flares (with LIGHTGLOW).
+// NFSUG-3DS (#100, HEADLIGHTS; docs/retail_headlights.md): eView 8's projector, eUpdateHeadlightCamera
+// 0x80004300 for player 1 in a race: from the car's position + 2 x its forward row (Car +0x8c) +
+// 4 x its up row (+0xac, DAT_80266550), looking along forward with z lowered 0.8 (DAT_8026655c),
+// world up (0, 0, 1); FOV 0x390a, near 1, far 100 (DAT_80266558 / _60). The texture rows are
+// C_MTXLightPerspective(.., 0.5, -0.5, 0.5, 0.5) x that view: s = 0.5 x / (q tan) + 0.5,
+// t = -0.5 y / (q tan') + 0.5, q the depth along forward.
+// PORT: the FOV taken as the horizontal one and the beam 4:3 (the view's aspect, +0x10c, not
+// traced); the fade (GC HEADLIGHTFADE, not in the PC data) full from 2 m to 70 m, 0 by 100.
+#define HL_FOV   0x390a
+#define HL_NEAR  1.0f
+#define HL_FAR   100.0f
+#define HL_BEAM  0x28eefa9cu // GLOBALB's HEADLIGHTS (the PC's; the GC's is HEADLIGHTS2)
+#define HL_RGB   0x00C0A4A4u // headlight_red / _green / _blue 0x803c0a00: (164, 164, 192)
+static int s_hlLogged;
+
+static void hl_norm(float v[3]) {
+	const float l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+	if (l > 1e-6f)
+		for (int k = 0; k < 3; k++)
+			v[k] /= l;
+}
+
+static void hl_cross(const float a[3], const float b[3], float o[3]) {
+	o[0] = a[1] * b[2] - a[2] * b[1];
+	o[1] = a[2] * b[0] - a[0] * b[2];
+	o[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+static float hl_dot(const float a[3], const float b[3]) {
+	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+// The projector for this frame into model3d and trackworld, or off.
+static void headlight_set(bool on) {
+	const C3D_Tex* beam = on ? model3d_texture(carshadow_pack(), HL_BEAM) : NULL;
+	if (on && !beam && !s_hlLogged++)
+		rlog("no HEADLIGHTS texture in FE_FLARES.NFSC -- no headlight (restage FRONTEND)");
+	if (!beam || !s_car[0]) {
+		model3d_set_headlight(NULL, NULL, NULL, 0);
+		trackworld_set_headlight(NULL);
+		return;
+	}
+	const float (*R)[3] = (const float (*)[3])s_carRot[0];
+	float eye[3], f[3], r[3], u[3];
+	for (int k = 0; k < 3; k++) {
+		eye[k] = s_carOrigin[0][k] + 2.0f * R[0][k] + 4.0f * R[2][k];
+		f[k] = R[0][k];
+	}
+	f[2] -= 0.8f;
+	hl_norm(f);
+	static const float up[3] = { 0.0f, 0.0f, 1.0f };
+	hl_cross(f, up, r);
+	hl_norm(r);
+	hl_cross(r, f, u);
+	const float tx = tanf(0.5f * (float)HL_FOV * BANGLE_TO_RAD), ty = tx * 0.75f;
+	const float sx = 0.5f / tx, sy = -0.5f / ty;
+	float rows[3][4];
+	for (int k = 0; k < 3; k++) {
+		rows[0][k] = sx * r[k] + 0.5f * f[k];
+		rows[1][k] = sy * u[k] + 0.5f * f[k];
+		rows[2][k] = f[k];
+	}
+	for (int j = 0; j < 3; j++)
+		rows[j][3] = -(rows[j][0] * eye[0] + rows[j][1] * eye[1] + rows[j][2] * eye[2]);
+	static const float fade[3] = { 0.5f, 1.0f / 30.0f, HL_FAR / 30.0f };
+	model3d_set_headlight(beam, (const float (*)[4])rows, fade, HL_RGB);
+	static u32 frames;
+	if (++frames % 300 == 0)
+		rlog("headlight: %lu batch draws lit in the last 300 views", (unsigned long)model3d_headlight_take());
+	// The volume: x <= q tx, -x <= q tx, y <= q ty, -y <= q ty, q >= near, q <= far.
+	float pl[6][4];
+	for (int k = 0; k < 3; k++) {
+		pl[0][k] = tx * f[k] - r[k];
+		pl[1][k] = tx * f[k] + r[k];
+		pl[2][k] = ty * f[k] - u[k];
+		pl[3][k] = ty * f[k] + u[k];
+		pl[4][k] = f[k];
+		pl[5][k] = -f[k];
+	}
+	for (int j = 0; j < 6; j++)
+		pl[j][3] = -hl_dot(pl[j], eye);
+	pl[4][3] -= HL_NEAR;
+	pl[5][3] += HL_FAR;
+	trackworld_set_headlight((const float (*)[4])pl);
+}
+
 static void draw_env_face(void* ctx, const C3D_Mtx* vp, const float eye[3], const float fwd[3],
 		const float up[3]) {
 	(void)ctx;
@@ -3329,7 +3415,10 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	// eDisplayFrame 0x80004fc0: StuffSky before StuffScenery.
 	skyrender_draw(&vp);
 	model3d_set_wet(s_wetTarget && refl > 0 ? &s_wetTex : NULL, s_wetST);
+	// HEADLIGHTS (Speed.exe 0x408f00 adds view 7 only when 0x700e80 != 0; 0x409580 then tags).
+	headlight_set(GFX(HEADLIGHTS) != 0);
 	trackworld_draw(&vp);
+	headlight_set(false);
 	worldobj_draw(&vp, eye);
 	smokeable_draw(&vp, eye);
 	model3d_set_wet(NULL, NULL);

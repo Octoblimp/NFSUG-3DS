@@ -103,6 +103,7 @@ typedef struct {
 	int ngroups;
 	u16* list;        // the batches drawn this frame (lod_list), ascending
 	int nlist;
+	int nhlist;       // #100: of those, the headlight's (list + nbatches; trackworld_set_headlight)
 } WSec;
 
 // track_pack.py's group table (header +0x3c): a cell's batches for one LOD distance band.
@@ -617,7 +618,8 @@ static void read_groups(WSec* s) {
 	if (!n || off + 8 + (u64)n * GROUP_RECORD_SIZE > s->size)
 		return;
 	s->groups = malloc(n * sizeof(LodGroup));
-	s->list = malloc((s->nbatches ? s->nbatches : 1) * sizeof(u16));
+	// #100: the headlight's list after the view's (list + nbatches).
+	s->list = malloc((s->nbatches ? s->nbatches : 1) * 2 * sizeof(u16));
 	if (!s->groups || !s->list) {
 		free(s->groups);
 		free(s->list);
@@ -1121,6 +1123,26 @@ static void clip_planes(const C3D_Mtx* vp) {
 	s_planes[4][3] = r[3].w;
 }
 
+// NFSUG-3DS (#100, HEADLIGHTS): the projector's planes (world space, inside >= 0), while on.
+static float s_hlPlanes[6][4];
+static bool s_hlOn;
+
+void trackworld_set_headlight(const float planes[6][4]) {
+	s_hlOn = planes != NULL;
+	if (s_hlOn)
+		memcpy(s_hlPlanes, planes, sizeof(s_hlPlanes));
+}
+
+static bool box_in_headlight(const float lo[3], const float hi[3]) {
+	for (int k = 0; k < 6; k++) {
+		const float* pl = s_hlPlanes[k];
+		if (pl[0] * (pl[0] >= 0.0f ? hi[0] : lo[0]) + pl[1] * (pl[1] >= 0.0f ? hi[1] : lo[1]) +
+			pl[2] * (pl[2] >= 0.0f ? hi[2] : lo[2]) + pl[3] < 0.0f)
+			return false;
+	}
+	return true;
+}
+
 static bool box_in_planes(const float lo[3], const float hi[3]) {
 	for (int k = 0; k < 5; k++) {
 		const float* pl = s_planes[k];
@@ -1136,6 +1158,11 @@ static bool box_in_planes(const float lo[3], const float hi[3]) {
 // views' (#100); `eye` and `scale` (LOD_H / H) the view's.
 static void lod_list_at(const C3D_Mtx* vp, WSec* s, u8 base, const float eye[3], float scale) {
 	s->nlist = 0;
+	s->nhlist = 0;
+	// #100: eTagHeadlightCallback 0x800042f0 tags (+0x2e = 0x200) what the player view draws
+	// inside the headlight view: those groups' batches also go to the headlight's list.
+	const bool hl = base == 0 && s_hlOn;
+	u16* hlist = s->list + s->nbatches;
 	if (s_planesFor != vp) {
 		clip_planes(vp);
 		s_planesFor = vp;
@@ -1157,6 +1184,9 @@ static void lod_list_at(const C3D_Mtx* vp, WSec* s, u8 base, const float eye[3],
 			continue;
 		for (int b = 0; b < g->count; b++)
 			s->list[s->nlist++] = (u16)(g->first + b);
+		if (hl && box_in_headlight(g->lo, g->hi))
+			for (int b = 0; b < g->count; b++)
+				hlist[s->nhlist++] = (u16)(g->first + b);
 		s_lodDrawn++;
 	}
 }
@@ -1217,8 +1247,18 @@ void trackworld_draw(const C3D_Mtx* vp) {
 		s_lodDrawn = s_lodTotal = 0;
 	}
 	for (int pass = MODEL3D_OPAQUE; pass <= MODEL3D_BLENDED; pass++) {
+		// #100 (HEADLIGHTS): ps_Model 0x10 / 0xf's headlight term on the tagged batches, added after
+		// the opaque pass (model3d_draw_headlight_list).
+		if (pass == MODEL3D_BLENDED && s_hlOn)
+			for (int i = 0; i < s_nsec; i++) {
+				WSec* s = &s_sec[i];
+				if (s->state == SEC_LOADED && s->groups && s->list && s->nhlist > 0)
+					model3d_draw_headlight_list(s->m, vp, s->list + s->nbatches, s->nhlist);
+			}
 		for (int i = 0; i < s_nsec; i++) {
 			WSec* s = &s_sec[i];
+			if (pass == MODEL3D_OPAQUE)
+				s->nhlist = 0;
 			if (s->state != SEC_LOADED || s->want != WANT_CURRENT || !box_visible(vp, s->bbmin, s->bbmax))
 				continue;
 			if (s->groups && s_lodView) {

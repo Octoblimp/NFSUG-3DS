@@ -52,6 +52,10 @@ void trackworld_draw_reflection(const C3D_Mtx* vp);
 // NFSUG-3DS (#100, WORLDENVMAP): an env view's scenery (track_pack.py's runs 6..8) from `eye`, the
 // view's H = 256 / tan(fov / 2) choosing the LODs. Between model3d_begin/_end.
 void trackworld_draw_env(const C3D_Mtx* vp, const float eye[3], float H);
+// NFSUG-3DS (#100, HEADLIGHTS): the headlight view's six planes (world space, a point inside has
+// x a + y b + z c + d >= 0 for each), NULL off. While set, trackworld_draw also draws its batches
+// in them again with model3d_draw_headlight_list, after the opaque pass.
+void trackworld_set_headlight(const float planes[6][4]);
 // DrawAScenery's LODs (trackworld.c): the view's position and H (256 / tan(fov / 2)) for the
 // next trackworld_draw.
 void trackworld_set_lod_view(const float eye[3], float H);

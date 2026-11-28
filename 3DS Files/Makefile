@@ -129,7 +129,7 @@ PICAFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.v.pica)))
 # switches in a frame.
 # UG1 (#93 stage 3): the backdrop's programs (UG2's list was: scene scenehl scenerf carsh carenv
 # car envmap particle post carge).
-export SHADER_GROUP := scene carsh carspec carenv envmap hudmap wetroad post
+export SHADER_GROUP := scene carsh carspec carenv envmap hudmap wetroad post headlight
 PICAFILES	:=	$(filter-out $(addsuffix .v.pica,$(SHADER_GROUP)),$(PICAFILES))
 WORLDSH		:=	$(if $(strip $(SHADER_GROUP)),worldsh,)
 

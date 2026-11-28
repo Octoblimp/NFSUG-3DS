@@ -1,0 +1,69 @@
+; NFSUG-3DS headlight.v.pica -- the player's headlight on the world (TASKS.md #100, HEADLIGHTS;
+; docs/retail_headlights.md).
+;
+; Retail: eView 8 (Speed.exe's 7) is a projector -- eUpdateHeadlightCamera 0x80004300 -- that
+; draws nothing; the scenery the player view draws inside it is tagged 0x200
+; (eTagHeadlightCallback 0x800042f0) and drawn with ps_Model 0x10 / 0xf: texgen = the position
+; through the projector's C_MTXLightPerspective(.., 0.5, -0.5, 0.5, 0.5) x view, the beam
+; texture there times headlight_rgb, added to the baked colour before the 2x.
+;
+; The port draws the tagged batches again, added (model3d_draw_headlight_list): the same
+; position as scene.v.pica (so GPU_GEQUAL meets the world's depth), texcoord0 (s, t, q) = the
+; position through `hl` (rows s, t, q of the projector's texture matrix; unit 0 in projection
+; mode), texcoord1 the batch's own uv, and the colour a fade along q (PORT: GC's HEADLIGHTFADE
+; texture is not in the PC data):
+;
+;   fade = clamp(q * fade.x) * clamp(fade.z - q * fade.y)
+
+.fvec mvp[4]
+.fvec posoff
+.fvec hl[3]
+.fvec fade
+
+.constf myconst(0.0, 1.0, -1.0, 0.5)
+.alias  zeros myconst.xxxx
+.alias  ones  myconst.yyyy
+
+.out outpos position
+.out outtc0 texcoord0
+.out outtcw texcoord0w
+.out outtc1 texcoord1
+.out outclr color
+
+.alias inpos v0
+.alias inclr v1
+.alias intex v2
+
+.proc main_headlight
+	add r0.xyz, -posoff, inpos
+	mov r0.w,   ones
+
+	dp4 r1.x, mvp[0], r0
+	dp4 r1.y, mvp[1], r0
+	dp4 r1.z, mvp[2], r0
+	dp4 r1.w, mvp[3], r0
+	mov outpos, r1
+
+	; The projector's (s, t, q), from the world position (posoff is 0 for the world).
+	dp4 r2.x, hl[0], r0
+	dp4 r2.y, hl[1], r0
+	dp4 r2.w, hl[2], r0
+	mov outtc0, r2.xyyy
+	mov outtcw, r2.wwww
+	mov outtc1, intex
+
+	; fade: two ramps along q, each clamped to 0..1.
+	mov r3, fade
+	mul r4.x, r3.xxxx, r2.wwww
+	mul r4.y, r3.yyyy, r2.wwww
+	add r4.y, r3.zzzz, -r4.yyyy
+	max r4.xy, zeros, r4.xyyy
+	min r4.xy, ones, r4.xyyy
+	mul r4.x, r4.xxxx, r4.yyyy
+
+	mov outclr.xyz, r4.xxxx
+	mov outclr.w, ones
+	end
+.end
+
+.entry main_headlight
