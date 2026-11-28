@@ -199,7 +199,13 @@ static struct {
 	float spoolV, ratio, capT;       // +0x2b0, +0x2b4, the full-spool dip's clock
 	// EAXSkids (+0x160c front, +0x1610 rear).
 	AemsInst skid[2];
-	bool drift;
+	bool drift, tireUp;  // the skid tables' [drift][tire upgrade level > 1]
+	// EAXTires (GenerateSkidNoise): per side (right, left) the Averages, squeal timers, smooths.
+	float avgF[2][5], avgB[2][5], sqT[2];
+	int avgFN[2], avgBN[2], sideI[2], backT[2], skidOut[3];
+	float grip[4], vloc[2], pedal;
+	bool tground[4];
+	int terr[4];
 	// This frame's car.
 	bool nitro;
 	float speed, yaw, slip[4][2];
@@ -493,6 +499,7 @@ void ugengine_fx_start(const char* gameDir, const u8* cti, const u8* spec, bool 
 	         spec_level(spec, 7) >= 2 ? "2" : "");
 	s_fx.bank[3] = aemsLoad(path, AUDIO_BUS_ENGINE);
 	s_fx.drift = drift;
+	s_fx.tireUp = spec_level(spec, 7) >= 2;
 	s_fx.gear = -1;
 	s_fx.on = true;
 	s_fx.rng = 0x2545f491u;
@@ -671,27 +678,128 @@ static void fx_turbo(float nrpm, int rot, float dt) {
 
 // UpdateSkidFX 0x8013d14c / EAXSkids::Update 0x8013cc60: FX_SKID { three volumes, the forward,
 // side and back skids (0..0x400), the azimuth, the drift flag, 0x1000 x 3, |yaw| deg, MPH, 0 }.
-// PORT: EAXTires::GenerateSkidNoise 0x8014374c's tuning tables (gfMinForwardSkid ..., the yaw
-// slopes, the squeal timers) are not read; the three skids follow carsim's sliding wheels.
-static float unit(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-static void fx_skids(void) {
+// The skids come from EAXTires::GenerateSkidNoise 0x8014374c, per side (right = wheels FR RR into
+// +0x160c, left = FL RL into +0x1610). Its tables are [drift][tire upgrade level > 1].
+static const float k_fwdSens[4] = { 1.81f, 1.81f, 0.64f, 0.64f };    // gfTireForwardSkidSensitiviy
+static const float k_maxFwd[4] = { 11.0f, 11.0f, 12.3f, 12.3f };     // gfMaxForwardSkid
+static const float k_minFwd[4] = { 0.64f, 0.64f, 1.9f, 1.9f };       // gfMinForwardSkid
+static const float k_backSens[4] = { 1.21f, 1.21f, 0.76f, 0.76f };   // gfTireBackSkidSensitiviy
+static const float k_maxBack[4] = { 9.0f, 9.0f, 13.5f, 13.5f };      // gfMaxBackSkid
+static const float k_minBack[4] = { 0.57f, 0.57f, 1.73f, 1.73f };    // gfMinBackSkid
+static const float k_sqUse[4] = { 0.55f, 0.29f, 0.5f, 0.5f };        // gfTractionUsageForSqual
+static const float k_sqTime[4] = { 0.15f, 0.15f, 0.12f, 0.12f };     // gfTimeBeforeSqualBegins
+static const int k_sqInc[4] = { 29, 22, 20, 20 };                    // giMaxIncrementOnSquals
+static const float k_sideMix[4] = { 0.85f, 0.85f, 0.419f, 0.419f };  // gfSideSkid_TRACTION_VS_SLIP_Mix
+static const float k_backMix[4] = { 0.65f, 0.65f, 0.775f, 0.775f };  // gfBackSkid_TRACTION_VS_SLIP_Mix
+static const float k_yawStart[4] = { 0.25f, 0.25f, 0.31f, 0.31f };   // SIDE_SKID_STARTING_YAW_ANGLE
+static const float k_yawPeak[4] = { 0.4f, 0.4f, 0.6f, 0.6f };        // SIDE_SKID_PEAK_YAW_ANGLE
+// giSqualReleaseFactor 60, giMaxIncrementOnBackTraction 30, giBackReleaseFactor 39 (all four);
+// gfSideSkid_RLBalance 0.5 (all four).
+
+// smooth<int> 0x80143... : toward the target by at most `inc` up / `rel` down.
+static int skid_smooth(int cur, int target, int inc, int rel) {
+	if (target > cur) return cur + inc < target ? cur + inc : target;
+	return cur - rel > target ? cur - rel : target;
+}
+
+// Average::Record with 5 samples; the mean of those recorded.
+static float skid_avg(float* ring, int* n, float v) {
+	ring[*n % 5] = v;
+	(*n)++;
+	const int c = *n < 5 ? *n : 5;
+	float s = 0;
+	for (int i = 0; i < c; i++) s += ring[i];
+	return s / c;
+}
+
+static void fx_skids(float dt) {
+	const int t = (s_fx.drift ? 2 : 0) + s_fx.tireUp;  // param_1[10] * 4 + param_1[0xb] * 8
+	static const int k_side[2][2] = { { 1, 2 }, { 0, 3 } };  // right FR RR, left FL RL
+	// GetTireParameters: each side's slip (Car +0x370) over its wheels on the ground.
+	float sx[2] = { 0, 0 }, sy[2] = { 0, 0 };
+	for (int k = 0; k < 2; k++)
+		for (int j = 0; j < 2; j++) {
+			const int w = k_side[k][j];
+			if (!s_fx.tground[w]) continue;
+			sx[k] += s_fx.slip[w][0];
+			sy[k] += s_fx.slip[w][1];
+		}
+	const float lat = __builtin_fabsf(s_fx.vloc[1]);
+	const float rev = s_fx.vloc[0] <= 0.0f ? __builtin_fabsf(s_fx.vloc[0]) : 0.0f;
+	// The yaw slopes (RegYawAngleToSideSkidTable / DriftYawAngleToSideSkidTable): 0..1 over
+	// STARTING..PEAK at the upgrade level, the drift race's row for drift.
 	const float ayaw = __builtin_fabsf(s_fx.yaw);
+	const float ys = (ayaw - k_yawStart[t]) / (k_yawPeak[t] - k_yawStart[t]);
+	const float yawSkid = (ys < 0 ? 0 : ys > 1 ? 1 : ys) * (1.0f - k_sideMix[t]);
+	const bool pedal = s_fx.pedal > 0.15f;  // max(CarDriver +0x1bc, +0x1c0) > DAT_8027fc48
+	int out[2][3];
+	for (int k = 0; k < 2; k++) {
+		// Forward: the positive slip x sensitivity, clamped, averaged, 0..1024.
+		float f = sx[k] > 0.0f ? sx[k] * k_fwdSens[t] : 0.0f;
+		if (f < k_minFwd[t]) f = k_minFwd[t];
+		if (f > k_maxFwd[t]) f = k_maxFwd[t];
+		const float fa = skid_avg(s_fx.avgF[k], &s_fx.avgFN[k], f);
+		out[k][0] = (int)((fa - k_minFwd[t]) * 1024.0f / (k_maxFwd[t] - k_minFwd[t]));
+		// The squeal: the side's larger traction use above gfTractionUsageForSqual for
+		// gfTimeBeforeSqualBegins, above 0.5 m/s.
+		int sq = 0;
+		if (s_fx.speed > 0.5f) {
+			const float g0 = s_fx.grip[k_side[k][0]], g1 = s_fx.grip[k_side[k][1]];
+			if (g0 > k_sqUse[t] || g1 > k_sqUse[t]) {
+				s_fx.sqT[k] += dt;
+				if (s_fx.sqT[k] > k_sqTime[t])
+					sq = (int)(((g0 > g1 ? g0 : g1) - k_sqUse[t]) * 1024.0f / (1.0f - k_sqUse[t]));
+			} else
+				s_fx.sqT[k] = 0.0f;
+		}
+		// Side: the sideways speed share x the squeal, smoothed, plus the yaw slope; the side away
+		// from the yaw at gfSideSkid_RLBalance.
+		s_fx.sideI[k] = skid_smooth(s_fx.sideI[k], (int)(lat * k_sideMix[t] * (float)sq), k_sqInc[t], 60);
+		float side = yawSkid * 1024.0f + (float)s_fx.sideI[k];
+		if (k == 0 ? s_fx.yaw <= 0.0f : s_fx.yaw > 0.0f) side *= 0.5f;
+		out[k][1] = (int)side;
+		// Back: slip y when the slip x is negative, clamped, 0..1024, averaged; mixed with the
+		// reversing speed x the squeal (both only on a brake).
+		float b = sx[k] < 0.0f ? __builtin_fabsf(sy[k] * k_backSens[t]) : 0.0f;
+		if (b < k_minBack[t]) b = k_minBack[t];
+		if (b > k_maxBack[t]) b = k_maxBack[t];
+		int ba = (int)skid_avg(s_fx.avgB[k], &s_fx.avgBN[k],
+		                       (float)(int)((b - k_minBack[t]) * 1024.0f / (k_maxBack[t] - k_minBack[t])));
+		int bt = (int)(rev * k_backMix[t] * (float)sq);
+		if (!pedal) ba = bt = 0;
+		s_fx.backT[k] = skid_smooth(s_fx.backT[k], bt, 30, 39);
+		out[k][2] = (int)((float)ba * (1.0f - k_backMix[t])) + (int)((float)s_fx.backT[k] * k_backMix[t]);
+	}
+	// EAXSkids::Update: MASTER_SKID_VOL x SKID_FWD / BCK / SIDE_VOL (0x7fff each) >> 15, x
+	// SKID_QUIET_TERRAIN_TYPE_SCALE (0x2d3b) on the quiet terrains (8, 9, 14, 15, 22).
 	for (int k = 0; k < 2; k++) {
 		if (!s_fx.skid[k])
 			continue;
-		const int a = k ? 2 : 0, b = k ? 3 : 1;  // FL FR | RR RL
-		const float s = __builtin_fabsf(s_fx.slip[a][0]) + __builtin_fabsf(s_fx.slip[b][0]);
-		const float l = __builtin_fabsf(s_fx.slip[a][1]) + __builtin_fabsf(s_fx.slip[b][1]);
-		const bool moving = s_fx.speed > 2.0f;
-		const int fwd = (int)(unit(s / 16.0f) * 1024.0f);
-		const int side = moving ? (int)(unit((ayaw - 0.05f) / 0.30f) * unit(l / 4.0f) * 1024.0f) : 0;
-		const int back = moving ? (int)(unit(l / 12.0f) * 1024.0f) : 0;
-		const int vol = tunerv(0x6000, MIX_CAR_SKIDS);  // PORT: MASTER_SKID_VOL x the r13 layer volumes, not read
-		int32_t p[14] = { vol, vol, vol, clampi(fwd, 0, 0x400), clampi(side, 0, 0x400), clampi(back, 0, 0x3ff), 0,
-			              s_fx.drift, 0x1000, 0x1000, 0x1000, clampi((int)(ayaw * 57.2957763671875f), 0, 180),
-			              clampi((int)(s_fx.speed * 2.237f), 0, 1000), 0 };
+		const int tt = s_fx.terr[k_side[k][0]];
+		int vol = 0x7fff * 0x7fff >> 15;
+		if (tt == 8 || tt == 9 || tt == 14 || tt == 15 || tt == 22) vol = vol * 0x2d3b >> 15;
+		vol = tunerv(vol, MIX_CAR_SKIDS);
+		int32_t p[14] = { vol, vol, vol, clampi(out[k][0], 0, 0x400), clampi(out[k][1], 0, 0x400),
+			              clampi(out[k][2], 0, 0x3ff), 0, s_fx.drift, 0x1000, 0x1000, 0x1000,
+			              clampi((int)(ayaw * 57.2957763671875f), 0, 180), clampi((int)(s_fx.speed * 2.237f), 0, 1000),
+			              0 };
 		aemsSetMemberData(s_fx.skid[k], p);
 	}
+	s_fx.skidOut[0] = out[0][0] > out[1][0] ? out[0][0] : out[1][0];
+	s_fx.skidOut[1] = out[0][1] > out[1][1] ? out[0][1] : out[1][1];
+	s_fx.skidOut[2] = out[0][2] > out[1][2] ? out[0][2] : out[1][2];
+}
+
+void ugengine_fx_tires(const float grip[4], const bool ground[4], const int terrain[4], const float vloc[2],
+                       float pedal) {
+	for (int w = 0; w < 4; w++) {
+		s_fx.grip[w] = __builtin_fabsf(grip[w]);
+		s_fx.tground[w] = ground[w];
+		s_fx.terr[w] = terrain[w];
+	}
+	s_fx.vloc[0] = vloc[0];
+	s_fx.vloc[1] = vloc[1];
+	s_fx.pedal = pedal;
 }
 
 static void fx_update(float nrpm, int rot, float dt) {
@@ -700,10 +808,10 @@ static void fx_update(float nrpm, int rot, float dt) {
 	if (s_fx.bank[0]) fx_shift(nrpm, dt);
 	if (s_fx.bank[1]) fx_nitrous(rot);
 	if (s_fx.bank[2]) fx_turbo(nrpm, rot, dt);
-	if (s_fx.bank[3]) fx_skids();
+	if (s_fx.bank[3]) fx_skids(dt);
 	if (s_e.logN % 300 == 1)
-		elog("fx: gear %d nos %d turbo %d spool %.2f, slip %d yaw %d", s_fx.gear, s_fx.nosOn, s_fx.turboState,
-		     (double)s_fx.ratio, (int)(__builtin_fabsf(s_fx.slip[2][1]) * 10),
+		elog("fx: gear %d nos %d turbo %d spool %.2f, skids %d %d %d yaw %d", s_fx.gear, s_fx.nosOn, s_fx.turboState,
+		     (double)s_fx.ratio, s_fx.skidOut[0], s_fx.skidOut[1], s_fx.skidOut[2],
 		     (int)(__builtin_fabsf(s_fx.yaw) * 57.3f));
 }
 

@@ -122,7 +122,7 @@ These are logged as PORT in the code (TASKS.md #75):
   | SparkChatterIntensitySlope | 0 .. 127 over 2000 .. 8000 rpm | retail drops its value |
   | Wall / Car / SmokeImpulseScale | 0 .. 1 over 0 .. 3 (x1 x ImpactSlopeSensitivity[+0x348, GetSurfaceType]: 12, 1, 1, 1, 17, 13, 1, 7) | ported (2026-11-28): car 0 / 1, world 2 / 4, smokeable 7 |
   | WallScrapeScale / SmokeScrapeScale | 0 .. 1 over 0 .. 40 / 5 .. 15 (x0 is ShouldBeginScrape's threshold) | the wall's ported (2026-11-28) with nScrapeVolume 0x36b0; smokeables have no scrape in the port |
-  | Reg / DriftYawAngleToSideSkidTable | 0 .. 1 over 0.25 .. 0.4 / 0.31 .. 0.6 (re-set per car class) | stand-in |
+  | Reg / DriftYawAngleToSideSkidTable | 0 .. 1 over 0.25 .. 0.4 / 0.31 .. 0.6 (re-set per car class) | ported (2026-11-28) with GenerateSkidNoise |
   | RoadNoiseTransitionVol / Pitch, RoadNoiseSpeedToPitch | 20000 .. 32767 / 3600 .. 4400 over 12 .. 60; 1500 .. 4500 over 0 .. 100 | |
   | BarrelImpulseScale, JumpLandingIntensity, BreakingPitchVsSpeed, REFL_VELOCITY_ROLLOFF | 16000 .. 32767 / 15 .. 60; 0.4 .. 1 / 0.4 .. 1; 3000 .. 5000 / 30 .. 100; 0.15 .. 1 / 30 .. 170 | |
 
@@ -130,10 +130,16 @@ These are logged as PORT in the code (TASKS.md #75):
   sum; a smokeable's x its GetMassInverse), and +0x348 is the collision's GetSurfaceType (vtable
   +0xcc: stCarOnCarCollision 0x80149990, stWorldCollision 0x80149d10, stSmokableCollision 7).
   PORT: an impact under an impulse sum of 1.5 starts no sound (wall rubs spam voices).
-  EAXTires::GenerateSkidNoise 0x8014374c is a full model on per-class tables (gfTireForward /
-  BackSkidSensitiviy, gfMin / MaxForward / BackSkid, gfTractionUsageForSqual,
-  gfTimeBeforeSqualBegins, the TRACTION_VS_SLIP mixes, giMaxIncrementOnSquals, smoothing): the
-  port's three skids follow carsim's sliding wheels instead.
+  EAXTires::GenerateSkidNoise 0x8014374c is ported (2026-11-28, ugengine.c fx_skids): per side
+  (right FR RR into EAXSkids +0x160c, left FL RL into +0x1610), the tables indexed [drift][tire
+  upgrade level > 1]. Forward: the side's on-ground slip x x gfTireForwardSkidSensitiviy, clamped
+  to gfMin / MaxForwardSkid, a 5-sample Average, 0..1024. Squeal: the larger traction use (Wheel
+  +0x168) above gfTractionUsageForSqual for gfTimeBeforeSqualBegins, above 0.5 m/s. Side: the
+  yaw Slope x (1 - TRACTION_VS_SLIP) x 1024 plus the sideways speed share x the mix x the squeal
+  (smooth, giMaxIncrementOnSquals up, 60 down); the side away from the yaw x gfSideSkid_RLBalance.
+  Back: slip y (when slip x < 0) x gfTireBackSkidSensitiviy, clamped, averaged, mixed with the
+  reversing speed share x the squeal (smooth 30 / 39); both only when max(e-brake, brake) > 0.15.
+  Volumes: MASTER_SKID_VOL x SKID_FWD / BCK / SIDE_VOL >> 15, x 0x2d3b on terrains 8, 9, 14, 15, 22.
 - `WIND_00` only.
 - AI engines play only within 100 m, to save voices.
 - The bank index for upgrade levels 2..3 is a guess.

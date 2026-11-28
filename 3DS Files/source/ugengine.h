@@ -50,6 +50,10 @@ void ugengine_fx_start(const char* gameDir, const u8* cti, const u8* spec, bool 
 // This frame's car for them: the gear (0 R, 1 N, 2 first ...), the nitrous flag, the speed (m/s),
 // the yaw (CarState::GetYaw, rad) and each wheel's sliding slip (FL FR RR RL; along, across).
 void ugengine_fx_set(int gear, bool nitro, float speed, float yaw, const float slip[4][2]);
+// EAXTires::GetTireParameters: each wheel's traction use (Wheel +0x168), on-ground and terrain, the
+// car-frame unit velocity (forward, left) and max(e-brake, brake) (CarDriver +0x1bc / +0x1c0).
+void ugengine_fx_tires(const float grip[4], const bool ground[4], const int terrain[4], const float vloc[2],
+                       float pedal);
 
 // The race's world sounds (EAXRoadNoise, EAXS_WindNoise, EAXCollision, EAXAITunerCar): loads
 // IG_GLOBAL's road / wind / impact / scrape / ENV banks and the track's sound objects / spheres

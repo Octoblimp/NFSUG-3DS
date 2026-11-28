@@ -2941,6 +2941,29 @@ void racescene_update(float dt, u32 held) {
 		}
 		ugengine_fx_set(carsim_gear(&s_sim), carsim_nitro_flag(&s_sim), carsim_speed(&s_sim), carsim_yaw(&s_sim),
 		                slip);
+		{
+			float grip[4], vloc[2] = { 0, 0 }, wv[3], R[4][4];
+			bool tg[4];
+			int tt[4];
+			for (int w = 0; w < 4; w++) {
+				CarSimSkidIn si;
+				carsim_wheel_skid_in(&s_sim, w, &si);
+				grip[w] = si.gripUse;
+				tg[w] = si.onGround;
+				tt[w] = si.terrain;
+			}
+			carsim_velocity(&s_sim, wv);
+			carsim_matrix4(&s_sim, R);
+			const float lx = wv[0] * R[0][0] + wv[1] * R[0][1] + wv[2] * R[0][2];
+			const float ly = wv[0] * R[1][0] + wv[1] * R[1][1] + wv[2] * R[1][2];
+			const float lz = wv[0] * R[2][0] + wv[1] * R[2][1] + wv[2] * R[2][2];
+			const float l = sqrtf(lx * lx + ly * ly + lz * lz);
+			if (l > 0.0f) {
+				vloc[0] = lx / l;
+				vloc[1] = ly / l;
+			}
+			ugengine_fx_tires(grip, tg, tt, vloc, s_sim.drvEBrake > s_sim.drvBrake ? s_sim.drvEBrake : s_sim.drvBrake);
+		}
 		int terrain[4];
 		bool ground[4];
 		for (int w = 0; w < 4; w++) {
