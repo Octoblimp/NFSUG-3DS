@@ -11211,6 +11211,7 @@ static bool run_parts_browser(C3D_RenderTarget* top, C3D_RenderTarget* bot, cons
 #define CC_MSG_LEFT   0x9120409Eu // the pad's left, ScrollCars' "previous"
 #define CC_MSG_RIGHT  0xB5971BF1u // the pad's right, "next"
 #define CC_MAX_CARS   20          // FEPlayerCarDB's configs (0x14; BuildSelectableCarList's bound)
+#define CC_MAX_LIST   36          // and QRCarSelectScreen's 15 sponsor cars and the career car
 #define CC_IDLE_MS    300         // CarSelectIdleBeforeLoadSeconds (r13-0x73c8, 0x803c12f8): 0.3
 
 typedef struct {        // SelectableCar (0x734 bytes)
@@ -11221,7 +11222,7 @@ typedef struct {        // SelectableCar (0x734 bytes)
 } CcCar;
 
 static struct {
-	CcCar car[CC_MAX_CARS];   // the screen's +0x3c list, sorted
+	CcCar car[CC_MAX_LIST];   // the screen's +0x3c list, sorted (QR: then the sponsor and career cars)
 	int carCount, cur;        // +0x44 the current car
 	TScroller ts;             // +0x48 ("car_thumb3", "car_thumb")
 	u64 loadAt;               // +0x84: when the car last changed, 0 for no load waiting
@@ -11300,7 +11301,8 @@ static void cc_load_car(void) {
 // BuildSelectableCarList 0x800d4d24. FEPlayerCarDB (the profile's +0x08): its configs at +0x2038,
 // 0x348 each, their count at +0x61d8, the current car's handle at +0x0 (GetCurrentCarHandle,
 // major mode 2).
-static void cc_build_list(const char* who) {
+// `extras` (QRCarSelectScreen, NULL for MainMenuCarCustomize) adds the cars after the sort.
+static void cc_build_list(const char* who, void (*extras)(void)) {
 	u8* db = g_userProfile.state + UP_S_CARDB;
 	u32 count = rd32le(db + 0x61d8);
 	if (count > CC_MAX_CARS)
@@ -11325,7 +11327,9 @@ static void cc_build_list(const char* who) {
 		}
 		s_cc.car[k] = c;
 	}
-	char order[300];
+	if (extras)
+		extras();
+	char order[480];
 	int len = 0;
 	order[0] = 0;
 	for (int k = 0; k < s_cc.carCount; k++) {
@@ -11436,7 +11440,7 @@ static int run_customize_screen(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 	const int sel = fe_find_object(CC_SELECT_CAR);
 	if (sel >= 0)
 		fes_set_current_button(&g_fes, sel);
-	cc_build_list("MainMenuCarCustomize");
+	cc_build_list("MainMenuCarCustomize", NULL);
 	if (!s_cc.carCount) {
 		ulog("MainMenuCarCustomize: no car to show -- back to the main menu");
 		return CC_EXIT_MENU;
@@ -14133,28 +14137,158 @@ static bool qrm_enter(void) {
 // ---- QRCarSelectScreen ----
 
 
-static void cc_build_list(const char* who);
+static void cc_build_list(const char* who, void (*extras)(void));
 static void cc_load_car(void);
 static void cc_redraw(void);
 
-// The FECarConfig of the current car (FEPlayerCarDB +0x0), NULL for none.
-static u8* qr_current_config(void) {
+// FEPlayerCarDB's customizable config with this handle (FindCustomizableCarByHandle), NULL none.
+static u8* qr_customizable_config(u32 handle) {
 	u8* db = g_userProfile.state + UP_S_CARDB;
 	u32 count = rd32le(db + 0x61d8);
 	if (count > CC_MAX_CARS)
 		count = CC_MAX_CARS;
 	for (u32 i = 0; i < count; i++)
-		if (rd32le(db + 0x2038 + i * CP_CONFIG_SIZE + 0x344) == rd32le(db))
+		if (rd32le(db + 0x2038 + i * CP_CONFIG_SIZE + 0x344) == handle)
 			return db + 0x2038 + i * CP_CONFIG_SIZE;
 	return NULL;
 }
 
-// CanEditCurrentCar: IsCarCustomizable 0x800b9170 on the current car -- true for every
-// FEPlayerCarDB config (the sponsor and career cars, not listed yet, are the ones it refuses).
-// ScrollCars shows OptionsIcon and Customize by it.
+// The sponsor cars: FEPlayerCarDB +0x61dc, 16 bytes each {+0 the handle, +4 the preset's hash,
+// +8 the major modes' mask, +0xc the style reward (-1 none)}, the count at +0x62cc.
+#define QR_MAX_SPONSORS 15
+static u8 s_qrSponsorCfg[QR_MAX_SPONSORS][CP_CONFIG_SIZE];
+
+static int qr_sponsor_count(void) {
+	const u32 n = rd32le(g_userProfile.state + UP_S_CARDB + 0x62cc);
+	return n > QR_MAX_SPONSORS ? QR_MAX_SPONSORS : (int)n;
+}
+
+static const u8* qr_sponsor(int k) {
+	return g_userProfile.state + UP_S_CARDB + 0x61dc + k * 16;
+}
+
+// IsSponsorCarUnlocked 0x800d0f5c: the mask has the major mode, and a style reward's car
+// (+0xc >= 1) also needs that reward unlocked (the profile's +0x290 bytes, UserProfile 0) or its
+// preset's easter egg (EasterEggs::IsPresetUnlocked; PORT: no easter eggs). PORT: the port's
+// unlock-everything switch unlocks them too.
+static bool qr_sponsor_unlocked(const u8* e, u32 mode) {
+	if (!(rd32le(e + 8) & mode))
+		return false;
+	const s32 idx = (s32)rd32le(e + 12);
+	if (idx < 1)
+		return true;
+	if (unl_unlock_everything())
+		return true;
+	return idx < unl_style_reward_count() && g_userProfile.state[UP_S_290 + idx] != 0;
+}
+
+// The sponsor car's ride as an FECarConfig (the port's cars are configs): BuildRideForPlayer
+// 0x800b9288 -- BuildRideInfoFromPreset(+4) with DUMMY_SKIN1 / DUMMY_WHEEL1, an online sponsor
+// car (mask 8) with its eleven upgrade levels (RideInfo +0x08 .. +0x30) at 2 -- then
+// MakeRideSponsor 0x800ca44c: car types 3, 6 and 8 get paths 0..8 at level 2 (its three tables,
+// copied from 0x80276148, are the same nine pairs) and RebuildPhysicsInfo. +0x338 is the stock
+// car's measure (GetStockPerformanceMeasure, the SelectableCar's), +0x344 the sponsor's handle.
+// NULL when FRONTB has no such preset or GLOBALB no such car (SponsorCarInfo::GetCarType
+// 0x800b8e8c's -1).
+static u8* qr_sponsor_config(int k, const u8** infoOut) {
+	const u8* e = qr_sponsor(k);
+	char car[32];
+	const CarPart* parts[CP_NUM_SLOTS];
+	if (!cp_resolve_preset_hash(g_frontB, g_frontBLen, rd32le(e + 4), car, parts))
+		return NULL;
+	u8* cfg = s_qrSponsorCfg[k];
+	memset(cfg, 0, CP_CONFIG_SIZE);
+	cp_fill_config(cfg, car, parts);
+	const u8* info = cp_car_type_info(g_globalB, g_globalBLen, rd32le(cfg + 8));
+	if (!info)
+		return NULL;
+	cfg[0xc] = 0xff;
+	u8 spec[RI_SPEC_SIZE];
+	memset(spec, 0, sizeof spec);
+	s8 perfClass;
+	const float stock = ri_rebuild_physics(info, spec, &perfClass);
+	const int type = (int)rd32le(info + 0xc50);
+	const int levels = rd32le(e + 8) == 8 ? 11 : (type == 3 || type == 6 || type == 8) ? 9 : 0;
+	if (levels) {
+		memset(spec, 0, sizeof spec);
+		for (int p = 0; p < levels; p++)
+			wr32le(spec + 4 * p, 2);
+		ri_rebuild_physics(info, spec, &perfClass);
+	}
+	memcpy(cfg + 0x2e0, spec, RI_SPEC_SIZE);
+	memcpy(cfg + 0x338, &stock, 4);
+	wr32le(cfg + 0x344, rd32le(e));
+	if (infoOut)
+		*infoOut = info;
+	return cfg;
+}
+
+// The career car (FECareerManager +0x0) when there is one (+0x1384, IsCarCareerCar 0x800b90b0).
+static u8* qr_career_config(void) {
+	u8* career = g_userProfile.state + UP_S_CAREER;
+	return (career[0x1384] | career[0x1385]) ? career : NULL;
+}
+
+// The FECarConfig of the current car (FEPlayerCarDB +0x0), NULL for none: BuildRideForPlayer's
+// three kinds -- a customizable car, a sponsor car, the career car.
+static u8* qr_current_config(void) {
+	const u32 handle = rd32le(g_userProfile.state + UP_S_CARDB);
+	u8* cfg = qr_customizable_config(handle);
+	if (cfg)
+		return cfg;
+	for (int k = 0; k < qr_sponsor_count(); k++)
+		if (rd32le(qr_sponsor(k)) == handle)
+			return qr_sponsor_config(k, NULL);
+	u8* career = qr_career_config();
+	return career && rd32le(career + 0x344) == handle ? career : NULL;
+}
+
+// BuildSelectableCarList 0x800ca034 after the sort: the unlocked sponsor cars (a mask-8 one, the
+// online kind, first; the rest after), then the career car, neither sorted.
+static void qrc_add_sponsor_and_career_cars(void) {
+	int sponsors = 0;
+	for (int k = 0; k < qr_sponsor_count() && s_cc.carCount < CC_MAX_LIST; k++) {
+		const u8* e = qr_sponsor(k);
+		if (!qr_sponsor_unlocked(e, (u32)g_majorMode))
+			continue;
+		const u8* info = NULL;
+		u8* cfg = qr_sponsor_config(k, &info);
+		if (!cfg) {
+			ulog("QRCarSelectScreen: sponsor car %d's preset 0x%08lx -- no such car", k, (unsigned long)rd32le(e + 4));
+			continue;
+		}
+		const CcCar c = { info, cc_rdf(cfg + 0x338), rd32le(cfg + 0x344), cfg };
+		if (rd32le(e + 8) == 8) {
+			memmove(&s_cc.car[1], &s_cc.car[0], sizeof(CcCar) * (size_t)s_cc.carCount);
+			s_cc.car[0] = c;
+			s_cc.carCount++;
+		} else
+			s_cc.car[s_cc.carCount++] = c;
+		sponsors++;
+	}
+	u8* career = qr_career_config();
+	const u8* info = career ? cp_car_type_info(g_globalB, g_globalBLen, rd32le(career + 8)) : NULL;
+	if (info && s_cc.carCount < CC_MAX_LIST) {
+		u8 spec[RI_SPEC_SIZE];
+		memset(spec, 0, sizeof spec);
+		s8 perfClass;
+		const CcCar c = { info, ri_rebuild_physics(info, spec, &perfClass), rd32le(career + 0x344), career };
+		s_cc.car[s_cc.carCount++] = c;
+	}
+	ulog("QRCarSelectScreen: %d of %d sponsor cars unlocked, %s", sponsors, qr_sponsor_count(),
+	     info ? "and the career car" : "no career car");
+}
+
+// CanEditCurrentCar: IsCarCustomizable 0x800b9170 on the current car -- an FEPlayerCarDB
+// config; the sponsor and career cars are not. ScrollCars shows OptionsIcon and Customize by it.
+static bool qrc_can_edit_current_car(void) {
+	return qr_customizable_config(rd32le(g_userProfile.state + UP_S_CARDB)) != NULL;
+}
+
 static void qrc_draw_edit_icons(void) {
-	fe_set_visible(fe_hash_upper("OptionsIcon"), true);
-	fe_set_visible(fe_hash_upper("Customize"), true);
+	const bool can = qrc_can_edit_current_car();
+	fe_set_visible(fe_hash_upper("OptionsIcon"), can);
+	fe_set_visible(fe_hash_upper("Customize"), can);
 }
 
 // ScrollCars 0x800caecc: the previous or next car, no wrap; on a change its sound, then (for a
@@ -14196,7 +14330,10 @@ static void qrc_message(u32 msg, int from) {
 	if (msg == CC_MSG_LEFT || msg == CC_MSG_RIGHT) {
 		qrc_scroll(msg);
 	} else if (msg == QR_MSG_BUTTON1) {
-		// SummonModScreen: LaunchPartsBrowser(2, the current car, this package).
+		// SummonModScreen: LaunchPartsBrowser(2, the current car, this package), only for a car
+		// CanEditCurrentCar allows.
+		if (!qrc_can_edit_current_car())
+			return;
 		if (s_cc.loadAt)
 			cc_load_car();
 		fesound_event(14); // MakeFrontendSound 0xe: GetCommonSound has no case for it (silent)
@@ -14282,10 +14419,7 @@ static bool qrc_enter(void) {
 	hbb_push();
 	hbb_send(0x1C2D8258u);
 	hbb_send(0x50FE8C15u);
-	cc_build_list("QRCarSelectScreen");
-	// The list's other entries: the sponsor cars (FEPlayerCarDB +0x61dc, IsSponsorCarUnlocked; the
-	// 0x8 kind first) and the career's car (FECareerManager +0x1384) are not listed yet.
-	ulog("QRCarSelectScreen: sponsor cars and the career car -- not yet");
+	cc_build_list("QRCarSelectScreen", qrc_add_sponsor_and_career_cars);
 	if (!s_cc.carCount) {
 		ulog("QRCarSelectScreen: no car -- back to MU_QuickRaceModeSelect.fng");
 		return false;

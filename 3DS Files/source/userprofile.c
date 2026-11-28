@@ -12,6 +12,7 @@
 #include "pcprofile.h"
 #include "rideinfo.h"
 #include "trackinfo.h"
+#include "unlocks.h"
 
 UserProfile g_userProfile;
 
@@ -90,6 +91,7 @@ void up_set_name(UserProfile* up, const char* name) {
 #define CDB_NUM_CUSTOM   0x61d8
 #define CDB_SPONSORS     0x61dc
 #define CDB_NUM_SPONSORS 0x62cc
+#define CDB_MAX_SPONSORS 15
 
 // FEPlayerCarDB::AddSponsorCar 0x800b9414.
 static void cardb_add_sponsor(u8* db, u32 a, u32 b, u32 c, u32 d) {
@@ -161,9 +163,41 @@ static void cardb_default_sponsors(u8* db) {
 	cardb_add_sponsor(db, b_string_hash("ONLINE_1"), b_string_hash("ONLINE_RX7"), 8, 0xFFFFFFFFu);
 	cardb_add_sponsor(db, b_string_hash("ONLINE_2"), b_string_hash("ONLINE_NEON"), 8, 0xFFFFFFFFu);
 	cardb_add_sponsor(db, b_string_hash("ONLINE_3"), b_string_hash("ONLINE_CELICA"), 8, 0xFFFFFFFFu);
-	uplog("FEPlayerCarDB::DefaultSponsorCars: 3 online sponsor cars; the style-reward sponsor cars "
-		  "(\"STYLE_SPONSOR_CAR_%%d\" for each reward of type 3, LoaderStyleRewardChunk 0x801b50e8) -- "
-		  "not yet");
+	// Then each style reward of type 3 (a sponsor car; LoaderStyleRewardChunk 0x801b50e8):
+	// AddSponsorCar(FEngHashString("STYLE_SPONSOR_CAR_%d", i), the reward's preset (+8), 0xff, i).
+	// PORT: bounded by the 15 entries the DB holds (+0x61dc .. +0x62cc).
+	int n = 0;
+	for (int i = 0; i < unl_style_reward_count() && rd32(db + CDB_NUM_SPONSORS) < CDB_MAX_SPONSORS; i++) {
+		int type, level;
+		u32 key;
+		if (unl_style_reward_info(i, &type, &key, &level) && type == 3) {
+			cardb_add_sponsor(db, feng_hash_string("STYLE_SPONSOR_CAR_%d", i), key, 0xff, (u32)i);
+			n++;
+		}
+	}
+	uplog("FEPlayerCarDB::DefaultSponsorCars: 3 online sponsor cars, %d style-reward sponsor cars", n);
+}
+
+// PORT: a profile the port saved before the style-reward sponsor cars were added has only the
+// three online ones; the list is fixed data (DefaultSponsorCars), so it is made again.
+static void cardb_repair_sponsors(u8* db) {
+	const u32 n = rd32(db + CDB_NUM_SPONSORS);
+	if (n > CDB_MAX_SPONSORS) {
+		uplog("FEPlayerCarDB: %lu sponsor cars -- not a DB, left", (unsigned long)n);
+		return;
+	}
+	for (u32 k = 0; k < n; k++)
+		if ((s32)rd32(db + CDB_SPONSORS + k * 16 + 12) >= 0)
+			return;
+	for (int i = 0; i < unl_style_reward_count(); i++) {
+		int type, level;
+		u32 key;
+		if (unl_style_reward_info(i, &type, &key, &level) && type == 3) {
+			uplog("FEPlayerCarDB: no style-reward sponsor cars (a save from before them) -- PORT repair");
+			cardb_default_sponsors(db);
+			return;
+		}
+	}
 }
 
 // ---- FECareerManager (state +0x62d8) -------------------------------------------------------------
@@ -384,6 +418,7 @@ static bool read_slot(UserProfile* up, int slot) {
 		return false;
 	}
 	memcpy(up->state, buf, UP_STATE_SIZE); // 0x4ab200
+	cardb_repair_sponsors(up->state + UP_S_CARDB);
 	const u8* db = up->state + UP_S_CARDB;
 	uplog("read \"%s\" (0x41da40): label \"%.13s\", saved \"%s\", checksum %08lX ok -- %lu customizable cars, "
 		  "%lu sponsor cars, career +0x348 = %lu",
