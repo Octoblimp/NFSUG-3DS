@@ -79,6 +79,9 @@ const RaceStats* racescene_stats(void);
 const char* racescene_status(void);
 // DetectWrongWay's answer for the player (Player +0x48c): the HUD's wrong-way warning.
 bool racescene_wrong_way(void);
+// #100 (CROWD): this race's start has the intro NIS's people drawn (the starter counts down):
+// CROWD on and the intro played. DetermineHudFeatures' countdown bit is off then.
+bool racescene_intro_crowd(void);
 // The HUD's (main.c hud_*): the player's car (GetHudCar 0x800ad94c; NULL with no car), whether
 // the debug world camera is on (DetermineHudFeatures 0x8002e480 gives the HUD nothing for mover
 // types 2..4) and whether the transmission is manual.

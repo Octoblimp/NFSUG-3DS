@@ -134,6 +134,7 @@ static int s_rcState, s_rcNext;
 // The intro NIS (#104, nis.c): InitForRace's PreRace state (2, stage 1) and the
 // IntroNisCameraCoordinator. s_introWanted: main.c's (not on a restart).
 static bool s_introWanted = true, s_nisOn, s_nisSkip, s_nisCamOn;
+static bool s_introCrowd; // #100: this race's start had the intro NIS (its people), for CROWD
 static float s_nisEye[3], s_nisLook[3], s_nisUp[3];
 static u16 s_nisFov;
 static int s_carStart[8];      // each car's grid position (1..4): its ZPM_Car<n>
@@ -1553,7 +1554,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	// stage 3. RCStateLoading's LoadIntroNis 0x80086890 picks the scene; the coordinator's ctor
 	// 0x8008b1a0 sets the countdown's step from its frames: ((GO - cars done) / 30) / 3.
 	// PORT: not on a restart (main.c), nor in a drag race (its two lanes).
-	s_nisOn = s_nisSkip = s_nisCamOn = false;
+	s_nisOn = s_nisSkip = s_nisCamOn = s_introCrowd = false;
 	snprintf(s_nisDir, sizeof s_nisDir, "%s", gameDir);
 	s_nisTrack = ev->track;
 	s_track = ev->track;
@@ -1564,7 +1565,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		topo_coord_init(&s_big->nisCoord);
 		const int sec = s_dbgNis > 0 ? s_dbgNis : nis_pick_intro(s_numCars, ev->playerStart, rand());
 		if (sec && nis_begin(sec, ev->direction != 0, ev->dragLength)) {
-			s_nisOn = true;
+			s_nisOn = s_introCrowd = true;
 			const float step = (float)(nis_go_frame() - nis_cars_done_frame()) / 30.0f / 3.0f;
 			if (step > 0.1f)
 				s_race.countdownStep = step;
@@ -3130,6 +3131,10 @@ void racescene_update(float dt, u32 held) {
 }
 
 // Player +0x48c (DetectWrongWay), which the HUD's wrong-way warning shows.
+bool racescene_intro_crowd(void) {
+	return s_introCrowd && GFX(CROWD) != 0;
+}
+
 bool racescene_wrong_way(void) {
 	return s_ready && s_wrongWay;
 }
@@ -3479,7 +3484,10 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 				&light, NULL, s_seconds);
 	traffic_draw(&vp, H, eye, f, &light);  // the traffic cars (the "traffic" section)
 	// #104: the NIS scene's people (WorldObjects, drawn with the world's other models).
-	if (s_nisOn) {
+	// CROWD 0 (#100): Speed.exe's WorldModel render 0x591e40 returns for a model whose SpaceNode
+	// (+0x60) hangs on a parent (+0xe8) -- the NIS scene's people, placed from its starting
+	// matrix; the cohort's props (worldobj.c) have none and still draw.
+	if (s_nisOn && GFX(CROWD) != 0) {
 		nis_draw_crowd(&vp, eye, &light);
 		if (s_frames % 60 == 59 && !second) {
 			int seen = 0;

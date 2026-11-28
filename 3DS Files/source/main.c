@@ -16541,9 +16541,10 @@ static void hud_features(u32* hiOut, u32* loOut) {
 	// PC Speed.exe's DetermineHudFeatures (0x42e620) ends with hi bit 0x20000, the countdown
 	// element's, when its CROWD display option (0x700e8c; GFX(CROWD) here) is 0: with the
 	// crowd on, the race starter at the line does the counting. The GameCube build has neither.
-	// PORT: the crowd and the starter are not drawn yet, so the HUD counts down as a PC with the
-	// crowd off does.
-	const bool crowdDrawn = false;
+	// The port's crowd and starter are the intro NIS's people (#104), drawn with CROWD on
+	// (racescene.c). PORT: with no intro played (a restart, a drag race: the port skips it there)
+	// the HUD counts down whatever CROWD says, as nothing else would.
+	const bool crowdDrawn = racescene_intro_crowd();
 	if (!crowdDrawn)
 		hi |= 0x20000;
 	// PORT (the user, 2026-11-25): no nitrous gauge in a drift race, even for a car with nitrous

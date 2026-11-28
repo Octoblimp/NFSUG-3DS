@@ -22,7 +22,8 @@
 //   LIGHTGLOW       the light flares (0x544f30, 0x570c70), main and reflected views
 //   ANIMATEDTEXTURE the world's texture animations (0x545ea0)
 //   PARTICLESYSTEMS the particle systems (0x404110)
-//   CROWD           0: the HUD's countdown (DetermineHudFeatures 0x42e620)
+//   CROWD           0: no world model hung on a parent node (WorldModel render 0x591e40: the intro
+//                   NIS's people), and the HUD's countdown (DetermineHudFeatures 0x42e620)
 //   WorldLOD        < 2: every other particle dropped (0x402d30's toggle 0x78eb98; particles.c)
 //                   and 0x736128 = 2: DrawAScenery 0x445ec0 swaps a LOD-0 pick for the next
 //                   model loaded (PORT: not done, the packs bake no such geometry)
