@@ -98,14 +98,35 @@ GetValue 0x8018fd78 interpolates linearly and clamps at the ends.
 
 **0xf, the zone 6 shot.** A TrackCarCameraMover looking at the car:
 
-- The point is the run's end less 2. Its two road edges, 2 m past them (GetMinL − 2, GetMaxL + 2), are
-  the candidates. The eye is the one less far ahead along the car's velocity.
-- Zone 7's place (+0x57c) is the run's start plus 2, on the other edge. LineSegmentIsInBounds can swap
-  the two.
-- Both are raised 1 m, and the eye is kept at least 1 m over the ground. +0x88 is ±0.4.
+- The point is the run's end (+0x5c8), less 2 when the run (+0x5c8 − +0x5c4) is over 4 points. Its
+  two road edges, 2 m past them (GetMinL − 2, GetMaxL + 2), are the candidates. The eye is the one
+  less far ahead along the car's velocity; +0x88 is −0.4 on the min-L side, +0.4 on the max-L side.
+- Zone 7's place (+0x57c) is the run's start plus 2, on the other edge.
+- **LineSegmentIsInBounds 0x8005a4a8** (car, eye, the points from the start to the eye's point less
+  one): each point's road section (GetMinL .. GetMaxL) must cross the segment from the car to the
+  eye (LineSegmentsIntersect). If one doesn't (the view leaves the road), both places take the
+  other side and +0x88 flips.
+- Both are raised 1 m, and the eye is kept at least 1 m over the ground.
+
+**The CameraDataItems** (Player +0x558) that TrackCarCameraMover 0x80092a7c / Update 0x80092fb8 read:
+
+| Item | Value | What Update does with it |
+|---|---|---|
+| +0x50 / +0x54 | 2, Player +0x55c | the eye spline: both points are the eye (+0x55c = +0x56c), so the eye stays put |
+| +0x3c | Player +0x5bc, 32 × (g_InitJumpZoom 20, 0, 0) | the zoom spline; +0x08 is 0, so it is the FOV in degrees: **20°** |
+| +0x0c / +0x10 | the car's speed, a TrackPathCoordinate field | the zoom spline's place, by the speed between them |
+| +0x84 | 0.2 | the look raised by 0.2 × distance × tan(FOV / 2) |
+| +0x88 | ±0.4 | the look moved across by ±0.4 × distance × tan(FOV / 2), along (eye − car) × up |
+| +0x5c / +0x60, +0x64.., +0x78.. | 0 | no spring, no car-space offset |
+| +0x58 | Player +0x58c (zeros) | no bank |
+| +0x30 / +0x34 | 0.5, 10000 | Camera +0xbc / +0xc0 |
+
+So the shot is a 20° telephoto from the roadside spot, the car a little off the frame's centre.
 
 **0x10, the zone 7 shot.** The eye moves to +0x57c, with its height kept at least the car's and 1 m
-over the ground. +0x88 changes sign.
+over the ground. +0x88 changes sign. The zoom spline's points are 20 − 0.25 × i (g_JumpZoomAdj
+0.25, i = 0..31): the shot narrows toward 12.25° with the car's speed (PORT: held at 20°; the
+spline's place needs +0x10's TrackPathCoordinate field).
 
 ## Sound
 
@@ -123,9 +144,8 @@ ends it.
   - ugengine.c sets and ends mix type 7.
   - main.c passes the Options slider, `g_optJumpCam`, and has the test hook `DebugJumpCam=`.
 - **PORT differences:**
-  - The player has no FuturePoints. The road ahead is the player's route walked on from its point, and a
-    route's end stops the walk.
-  - LineSegmentIsInBounds is not checked.
+  - The player's FuturePoints (futurepoints.c, the AI's) are built from its driving location at each
+    check, with a 150 m reach and no signpost decisions.
+  - Zone 7's zoom is held at 20° (retail narrows it toward 12.25° with the speed).
   - The start is the car's position less its rest height.
-  - Not ported: the radial blur, ClearZoneSound, the drag car's SetDamageToZero, Player +0x48c, and
-    +0x88. For a drag car, +0x4a8 is taken as the zone's start.
+  - Not ported: the radial blur, ClearZoneSound, the drag car's SetDamageToZero and Player +0x48c. For a drag car, +0x4a8 is taken as the zone's start.

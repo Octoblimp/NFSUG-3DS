@@ -10,8 +10,8 @@
  *   World::GetTimestep 0x8001eddc         real dt x the scale; the 8 s count down in real time,
  *                                         then PlayerClearZone (ClearZone(1))
  *   The graphs (RegisterCollisionImpulse's static init 0x8003af2c): x = the slider, 0 .. 255.
- * PORT: the player has no FuturePoints, so the road ahead is the player's route walked forward
- * from its point (a route's end stops it; retail's FuturePoints follow the signposts on).
+ * PORT: the player's FuturePoints are built from its driving location at each check, with no
+ * signpost decisions (retail's RealController keeps them up to date).
  */
 #include "jumpcam.h"
 
@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "dbglog.h"
+#include "futurepoints.h"
 #include "topology.h"
 
 #define TIME_SCALE 0.4f       // DAT_8026a95c
@@ -37,8 +38,10 @@ static struct {
 	float zoneT;             // PORT: Car +0x4a8 (the drag car's clock) taken as the zone's start
 	float eye[3];            // Player +0x55c: the camera's place
 	float eye2[3];           // Player +0x57c: zone 7's
+	float side;              // CameraDataItems +0x88: the car's place across the frame, +-0.4
 	TopoCoord coord;
 } s_j = { .scale = 1.0f };
+static bool s_hold;  // PORT test hook: DebugJumpHold=
 
 static float graph(float y0, float y1, int slider) {  // Graph::GetValue over (0, y0) .. (255, y1)
 	const float x = slider < 0 ? 0.0f : slider > 255 ? 255.0f : (float)slider;
@@ -84,41 +87,40 @@ static void average_air(const JumpCamCar* c, float T, float* maxH, float* airT) 
 	*airT = air;
 }
 
-// PORT: FuturePoints' points in the direction of travel. A route's end goes on to the nearest
-// racing route's point 2 m past it, the way the signposts lead (FuturePoints::AdvancePoint).
-static int walk_points(const TrackRoute* r, const TrackRoutePoint* pt, const float vel[3],
-                       const TrackRoutePoint* out[], float dist[], int max) {
-	int n = 0, idx = tr_point_index(r, pt);
-	float d = 0.0f;
-	while (r && idx >= 0 && n < max) {
-		const TrackRoutePoint* p = &r->points[idx];
-		const int dir = p->fwd[0] * vel[0] + p->fwd[1] * vel[1] >= 0.0f ? 1 : -1;
-		out[n] = p;
-		dist[n++] = d;
-		d += dir > 0 ? p->lenFwd : p->lenBwd;
-		const int next = idx + dir;
-		if (next >= 0 && next < r->numPoints) {
-			idx = next;
-			continue;
-		}
-		float on[2];
-		if (dir > 0)
-			tr_point_get_forward_position2(p, on, p->lenFwd + 2.0f, 0.0f);
-		else
-			tr_point_get_backward_position2(p, on, p->lenBwd + 2.0f, 0.0f);
-		TrackRoute* nr = NULL;
-		TrackRoutePoint* np = NULL;
-		if (!tr_get_nearest_route_point(&nr, &np, on, 0, TRF_NEAR, 0.0f) || !np || np == p)
-			break;
-		r = nr;
-		idx = tr_point_index(nr, np);
-	}
-	return n;
+// The player's FuturePoints (retail: the car's, copied to Player +0x5c0 by IsJumpCamAvailable),
+// built from its driving location when a jump is checked.
+static FuturePoints s_fp;
+
+// GetPosition(dist, GetMinL - 2 / GetMaxL + 2, line): the road's edge at point k, EDGE past it.
+static void edge(const FuturePoint* p, bool right, int line, float out[3]) {
+	fpt_get_position3(p, out, p->dist, right ? fpt_get_max_l(p, line) + EDGE : fpt_get_min_l(p, line) - EDGE, line);
 }
 
-// The road's edge at pt, `right` or left, EDGE past it.
-static void edge(const TrackRoutePoint* pt, bool right, float out[3]) {
-	tr_point_get_forward_position3(pt, out, 0.0f, right ? pt->widthRight + EDGE : -(pt->widthLeft + EDGE));
+// LineSegmentsIntersect: the 2D segments p0-p1 and q0-q1 meet (ends included).
+static bool segs_meet(const float p0[2], const float p1[2], const float q0[2], const float q1[2]) {
+	const float rx = p1[0] - p0[0], ry = p1[1] - p0[1], sx = q1[0] - q0[0], sy = q1[1] - q0[1];
+	const float den = rx * sy - ry * sx;
+	if (den == 0.0f)
+		return false;
+	const float qx = q0[0] - p0[0], qy = q0[1] - p0[1];
+	const float t = (qx * sy - qy * sx) / den, u = (qx * ry - qy * rx) / den;
+	return t >= 0.0f && t <= 1.0f && u >= 0.0f && u <= 1.0f;
+}
+
+// LineSegmentIsInBounds 0x8005a4a8 (car, eye, points, first, last): each point's road section
+// (GetMinL .. GetMaxL of line 0) crosses the segment from `from` to `to`.
+static bool in_bounds(const float from[3], const float to[3], int first, int last) {
+	if (first < 0 || last < first)
+		return false;
+	for (int k = first; k <= last; k++) {
+		const FuturePoint* p = &s_fp.fp[k];
+		float l[2], r[2];
+		fpt_get_position2(p, l, p->dist, fpt_get_min_l(p, 0), 0);
+		fpt_get_position2(p, r, p->dist, fpt_get_max_l(p, 0), 0);
+		if (!segs_meet(l, r, from, to))
+			return false;
+	}
+	return true;
 }
 
 static float dot_rel(const float a[3], const float o[3], const float v[3]) {
@@ -137,28 +139,42 @@ static bool place_camera(const JumpCamCar* c) {
 		}
 	if (!c->route || !c->point)
 		return false;
-	// The run: from the closest point to the first 75 m on; at least 5 points.
-	const TrackRoutePoint* pts[40];
-	float dist[40];
-	const int n = walk_points(c->route, c->point, c->vel, pts, dist, 40);
+	// The car's FuturePoints from its driving location (PORT: no signpost decisions, a 150 m reach).
+	fp_init(&s_fp, c->backwards ? 1 : 0);
+	const DrivingLocation loc = { (TrackRoute*)c->route, (TrackRoutePoint*)c->point, c->line };
+	const FpCar fc = { .carClass = c->line, .pos = { c->pos[0], c->pos[1] }, .lookahead = 150.0f,
+	                   .keepBehind = true, .decide = NULL, .user = NULL };
+	fp_update(&s_fp, &loc, &fc);
+	// IsJumpCamAvailable: the run from the closest point (+0x5c4) to the first 75 m on (+0x5c8),
+	// at least 5 points.
+	const int start = fp_get_closest_point(&s_fp, c->pos, 0, 0);
+	if (start < 0)
+		return false;
 	int end = -1;
-	for (int k = 0; k < n; k++)
-		if (dist[k] >= AVAIL_DIST) {
+	for (int k = start; k < s_fp.count; k++)
+		if (s_fp.fp[k].dist - s_fp.fp[start].dist >= AVAIL_DIST) {
 			end = k;
 			break;
 		}
-	if (end < 0 || end + 1 <= 4)
+	if (end < 0 || end - start + 1 < 5 || start + 2 >= s_fp.count)
 		return false;
-	// The camera at the run's end less 2, on the edge nearer the car along its travel; zone 7's
-	// place at the run's start plus 2, on the other edge.
-	const TrackRoutePoint* far = pts[end - 2];
-	const TrackRoutePoint* near = pts[2];
+	// The camera at the run's end (less 2 when the run is over 4 points), on the edge nearer the
+	// car along its travel; zone 7's place at the run's start plus 2, on the other edge.
+	const int at = end - start > 4 ? end - 2 : end;
+	const int line = c->line < 0 ? 0 : c->line;
+	const FuturePoint* far = &s_fp.fp[at];
+	const FuturePoint* near = &s_fp.fp[start + 2];
 	float a[3], b[3];
-	edge(far, false, a);
-	edge(far, true, b);
-	const bool left = dot_rel(a, c->pos, c->vel) <= dot_rel(b, c->pos, c->vel);
+	edge(far, false, line, a);
+	edge(far, true, line, b);
+	bool left = dot_rel(a, c->pos, c->vel) <= dot_rel(b, c->pos, c->vel);
+	// LineSegmentIsInBounds(car, eye, points, start, at - 1): the view from the car to the eye
+	// must cross every point's road section up to the eye's; else both cameras take the other side.
+	if (!in_bounds(c->pos, left ? a : b, start, at - 1))
+		left = !left;
+	s_j.side = left ? -0.4f : 0.4f;  // +0x88: DAT_8026a8c0 (min L) / DAT_8026a8bc (max L)
 	memcpy(s_j.eye, left ? a : b, sizeof s_j.eye);
-	edge(near, left, s_j.eye2);  // PORT: LineSegmentIsInBounds (the eye's view across the road) is not checked
+	edge(near, left, line, s_j.eye2);  // the other edge (edge()'s flag is `right`)
 	s_j.eye[2] += EYE_UP;
 	s_j.eye2[2] += EYE_UP;
 	const float g = ground(s_j.eye);
@@ -183,7 +199,7 @@ static void request_zone(const JumpCamCar* c, int zone) {  // RequestZone(zone, 
 	if (!c->allowed || c->slider == 0)
 		return;
 	s_j.zone = zone;
-	s_j.scale = TIME_SCALE;  // SetTimeScale(0.4, 8, PlayerClearZone)
+	s_j.scale = s_hold ? 0.02f : TIME_SCALE;  // SetTimeScale(0.4, 8, PlayerClearZone); the test hook all but stops it
 	s_j.scaleLeft = TIME_SCALE_SECS;
 	if (zone == 6)
 		s_j.zoneT = s_j.simT;
@@ -191,6 +207,7 @@ static void request_zone(const JumpCamCar* c, int zone) {  // RequestZone(zone, 
 		// ChangeCameraMover(0x10): the second place, no lower than the car (FinishMovement raises
 		// it as the car comes down) and 1 m over the ground.
 		memcpy(s_j.eye, s_j.eye2, sizeof s_j.eye);
+		s_j.side = -s_j.side;  // +0x88 changes sign
 		if (s_j.eye[2] < c->pos[2])
 			s_j.eye[2] = c->pos[2];
 		const float g = ground(s_j.eye);
@@ -215,6 +232,8 @@ void jumpcam_reset(void) {
 
 int jumpcam_zone(void) { return s_j.zone; }
 
+void jumpcam_set_test_hold(bool on) { s_hold = on; }
+
 float jumpcam_update(const JumpCamCar* c, float dt) {
 	// GetTimestep: the 8 s run down in real time, then PlayerClearZone.
 	if (s_j.scaleLeft > 0.0f) {
@@ -233,7 +252,7 @@ float jumpcam_update(const JumpCamCar* c, float dt) {
 	}
 	// Landing ends the zone (a drag car: all four down, 0.5 s on).
 	const int w = c->wheelsOnGround;
-	if (s_j.zone == 6 || s_j.zone == 7) {
+	if ((s_j.zone == 6 || s_j.zone == 7) && !s_hold) {
 		if (c->drag ? (w == 4 && s_j.simT - s_j.zoneT > 0.5f) : w > 0)
 			clear_zone(true);
 	}
@@ -258,10 +277,27 @@ float jumpcam_update(const JumpCamCar* c, float dt) {
 	return sdt;
 }
 
-bool jumpcam_view(const float carPos[3], float eye[3], float look[3]) {
+// TrackCarCameraMover::Update 0x80092fb8 with ChangeCameraMover's CameraDataItems: the eye spline's
+// two points are both the placed eye (+0x55c / +0x56c), so the eye stays put. The FOV is the zoom
+// spline's g_InitJumpZoom (20 degrees; +0x6c 0: no dolly zoom). The look is the car raised
+// 0.2 (+0x84) and moved across by +-0.4 (+0x88), each x the distance x tan(FOV / 2), across along
+// (eye - car) x up. The spring (+0x5c / +0x60 0) and the car-space offset (+0x78.. 0) do nothing.
+// PORT: zone 7's zoom spline runs 20 -> 12.25 degrees (g_JumpZoomAdj 0.25 a point) on the car's
+// speed against CameraDataItems +0x10 (a TrackPathCoordinate field not yet read); held at 20.
+bool jumpcam_view(const float carPos[3], float eye[3], float look[3], uint16_t* fov) {
 	if (s_j.zone != 6 && s_j.zone != 7)
 		return false;
 	memcpy(eye, s_j.eye, sizeof s_j.eye);
-	memcpy(look, carPos, 3 * sizeof(float));
+	const float zoom = 20.0f;  // g_InitJumpZoom r13-0x7a9c
+	*fov = (uint16_t)(zoom * 65536.0f / 360.0f);
+	float d[3] = { eye[0] - carPos[0], eye[1] - carPos[1], eye[2] - carPos[2] };
+	float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+	if (dist < 1.0f)
+		dist = 1.0f;
+	const float t = tanf(zoom * 0.5f * 3.14159265f / 180.0f) * dist;
+	d[0] /= dist, d[1] /= dist;
+	look[0] = carPos[0] + d[1] * s_j.side * t;  // (d x (0, 0, 1)) = (dy, -dx, 0)
+	look[1] = carPos[1] - d[0] * s_j.side * t;
+	look[2] = carPos[2] + 0.2f * t;
 	return true;
 }

@@ -40,6 +40,7 @@
 #include "femusic.h"
 #include "fespeech.h"
 #include "ambstream.h"
+#include "jumpcam.h"
 #include "fesound.h"
 #include "ffn.h"
 #include "fontatlas.h"
@@ -286,6 +287,8 @@ static void load_config(int argc, char** argv) {
 			g_dbgTradeIn = atoi(line + 13);
 		} else if (!strncasecmp(line, "DebugJumpCam=", 13)) {
 			g_dbgJumpCam = atoi(line + 13);
+		} else if (!strncasecmp(line, "DebugJumpHold=", 14)) {
+			jumpcam_set_test_hold(atoi(line + 14) != 0);
 		} else if (!strncasecmp(line, "DebugAutoDrive=", 15)) {
 			g_dbgAutoDrive = atoi(line + 15);
 		} else if (!strncasecmp(line, "DebugChyronEvery=", 17)) {

@@ -1842,6 +1842,8 @@ static float jump_cam_step(float dt) {
 	c.track = s_track;
 	c.route = s_routeOn ? tr_location_route(&s_route) : NULL;
 	c.point = s_routeOn ? tr_location_point(&s_route) : NULL;
+	c.line = s_carClass;
+	c.backwards = s_route.direction == 1;
 	const int was = jumpcam_zone();
 	const float sdt = jumpcam_update(&c, dt);
 	const int zone = jumpcam_zone();
@@ -2050,12 +2052,32 @@ static bool car_is_blinking(int i) {
 	return (float)(s_clock.timer - s_blinkStart[i]) * 0.00025f < s_blinkLen[i];
 }
 
+// ActualReadJoystickData 0x800124d4's PADClamp 0x801e2f48: the GameCube stick's inner 15 of its
+// 72 reach reads 0 and the rest is scaled to the full range, so a stick resting a little off centre
+// steers nothing. PORT: the same share of the circle pad's 150 reach. Without it the circle pad's
+// resting offset steered the car: at low speed the steering's range turns it past DoSteering's
+// 1 degree snap to 0, at high speed (a narrow range) it stays under it.
+#define STICK_REACH 150
+#define STICK_DEAD (STICK_REACH * 15 / 72)
+static float stick_clamp(int v) {
+	const int a = v < 0 ? -v : v;
+	if (a <= STICK_DEAD)
+		return 0.0f;
+	const float f = (float)(a - STICK_DEAD) / (float)(STICK_REACH - STICK_DEAD);
+	return v < 0 ? -f : f;
+}
+
 // RealDriver's JoyHandler values from the pad (PORT: the buttons in the header comment).
 static void drive_input(u32 held, u32 down, CarSimInput* in) {
 	memset(in, 0, sizeof(*in));
 	circlePosition cp;
 	hidCircleRead(&cp);
-	float st = -(float)cp.dx / 150.0f;  // left is +
+	float st = -stick_clamp(cp.dx);  // left is +
+	static int s_logged;  // the pad's resting reading, once a run (a worn pad sits off 0)
+	if (s_logged < 1 && !held) {
+		s_logged++;
+		rlog("pad: circle pad at rest %d %d (dead zone %d)", cp.dx, cp.dy, STICK_DEAD);
+	}
 	if (held & KEY_DLEFT)
 		st = 1.0f;
 	else if (held & KEY_DRIGHT)
@@ -2874,8 +2896,9 @@ void racescene_update(float dt, u32 held) {
 	} else {
 		drivecam_eye(&s_dcam, eye);
 		float look[3], cp[3];
+		u16 jfov;
 		carsim_position(&s_sim, cp);
-		jumpcam_view(cp, eye, look);  // ChangeCameraMover 0xf / 0x10 in zones 6 and 7
+		jumpcam_view(cp, eye, look, &jfov);  // ChangeCameraMover 0xf / 0x10 in zones 6 and 7
 	}
 	// AnimationControllerCameraMover::Update: the intro NIS's cut, while one plays.
 	s_nisCamOn = s_nisOn && nis_camera(s_nisEye, s_nisLook, s_nisUp, &s_nisFov);
@@ -3124,8 +3147,11 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 		fov = drivecam_fov(&s_dcam);
 		float cp[3];
 		carsim_position(&s_sim, cp);
-		if (jumpcam_view(cp, eye, look))  // the TrackCarCameraMover of zones 6 and 7: world up
+		u16 jfov;
+		if (jumpcam_view(cp, eye, look, &jfov)) {  // the TrackCarCameraMover of zones 6 and 7: world up
 			up[0] = up[1] = 0.0f, up[2] = 1.0f;
+			fov = jfov;  // g_InitJumpZoom's 20 degrees
+		}
 	}
 	C3D_Mtx proj, view, vp;
 	C3D_Mtx monoProj, monoVp;

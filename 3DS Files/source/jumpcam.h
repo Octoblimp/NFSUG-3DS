@@ -28,13 +28,18 @@ typedef struct {
 	int track;          // TheRaceParameters: the track number (1001 / 1002 have an excluded spot)
 	const TrackRoute* route;     // PORT: the player's place on the routes (retail: its FuturePoints)
 	const TrackRoutePoint* point;
+	int line;           // the car's driving line (Car +0x2c's GetDrivingLine, at least 0)
+	bool backwards;     // the car drives the routes backwards (FuturePointsBackwards)
 } JumpCamCar;
 
 // Clears the zone and the time scale (a new race, or the race's end).
 void jumpcam_reset(void);
+// PORT test hook (DebugJumpHold=): a landing doesn't end the zone and the world runs at 0.02, so
+// the shot stays still for its 8 s (screenshots).
+void jumpcam_set_test_hold(bool on);
 // One frame of real time `dt`. Returns the world's timestep (World::GetTimestep: dt x the scale).
 float jumpcam_update(const JumpCamCar* c, float dt);
 // The zone: 0 none, 6 the jump camera, 7 its second shot.
 int jumpcam_zone(void);
-// The jump camera's eye and look (TrackCarCameraMover), when the zone is 6 or 7.
-bool jumpcam_view(const float carPos[3], float eye[3], float look[3]);
+// The jump camera's eye, look and FOV (TrackCarCameraMover), when the zone is 6 or 7.
+bool jumpcam_view(const float carPos[3], float eye[3], float look[3], uint16_t* fov);
