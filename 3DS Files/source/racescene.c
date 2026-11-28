@@ -261,6 +261,7 @@ static struct {
 	u32 n;
 } s_prof;
 static u64 s_fStep, s_fPage, s_fWorld, s_fCars, s_fSound;  // PORT (#105): the last frame's parts
+static u64 s_fSoundAmb, s_fSoundUg;                         // PORT (#105): two of s_fSound's
 static inline float ticks_ms(u64 t) {
 	return (float)t * 1000.0f / (float)SYSCLOCK_ARM11;
 }
@@ -1866,8 +1867,10 @@ const RaceStats* racescene_stats(void) {
 	return s_ready && (s_rcState == RC_POST_RACE || s_rcNext == RC_POST_RACE) ? &s_stats : NULL;
 }
 
-void racescene_frame_ms(float out[5]) {
+void racescene_frame_ms(float out[7]) {
 	out[4] = ticks_ms(s_fSound);
+	out[5] = ticks_ms(s_fSoundAmb);
+	out[6] = ticks_ms(s_fSoundUg);
 	out[0] = ticks_ms(s_fStep);
 	out[1] = ticks_ms(s_fPage);
 	out[2] = ticks_ms(s_fWorld);
@@ -2898,6 +2901,7 @@ void racescene_update(float dt, u32 held) {
 	s_fPage = svcGetSystemTick() - t0;
 	s_prof.page += s_fPage;
 	const u64 tSound = svcGetSystemTick();
+	s_fSoundAmb = 0;
 	// EAXTunerCar::Update 0x80142ca8 (#75): the engine's RPM, load and its angle to the listener
 	// (the camera's eye; 0 = the eye right behind the car).
 	if (s_simOn) {
@@ -2950,6 +2954,7 @@ void racescene_update(float dt, u32 held) {
 				ugengine_trolleys(nt, (const float(*)[3])tp, (const float(*)[3])tv, nc, (const float(*)[3])rc, dt);
 			}
 		}
+		const u64 tAmb = svcGetSystemTick();
 		// EAXS_AmbStereoStream / EAXS_AmbMonoStream: the zone's ambience (#97); PlaneSoundObject's
 		// flyover and TrainSoundObject's stream (#106).
 		{
@@ -2969,6 +2974,7 @@ void racescene_update(float dt, u32 held) {
 			ambstream_set_train(near >= 0 ? tp[near] : NULL);
 		}
 		ambstream_update(dt, trackworld_drivable_section(), eye, sp, carsim_speed(&s_sim));
+		s_fSoundAmb = svcGetSystemTick() - tAmb;
 		// EAXCollision: the player's live Collisions (stSoundCollision ends one whose last impulse is
 		// r13-0x7814 old: PORT 0.25 s).
 		const CollWorld* cw = &s_big->coll;
@@ -2993,8 +2999,11 @@ void racescene_update(float dt, u32 held) {
 	}
 	ugengine_race_time(race_ticks_to_seconds(s_race.raceTime));
 	ugengine_post_race(s_rcState == RC_POST_RACE);
+	const u64 tUg = svcGetSystemTick();
 	ugengine_update(dt);
-	s_fSound = svcGetSystemTick() - tSound;
+	const u64 tEnd = svcGetSystemTick();
+	s_fSoundUg = tEnd - tUg;
+	s_fSound = tEnd - tSound;
 	const int sec = trackworld_drivable_section();
 	const char* cam = dbg ? "debug camera" : "chase camera";
 	if (sec >= 0)

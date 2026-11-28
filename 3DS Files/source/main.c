@@ -19193,7 +19193,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		{
 			const float k = 1000.0f / (float)SYSCLOCK_ARM11;
 			const float total = tPrevEnd ? (float)(tG - tPrevEnd) * k : 0.0f;
-			float rs[5];
+			float rs[7];
 			racescene_frame_ms(rs);
 			int made = 0, evicted = 0;
 			float makeMs = 0.0f;
@@ -19203,10 +19203,10 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 				frameAvg = frameAvg > 0.0f ? frameAvg + (total - frameAvg) * 0.05f : total;
 			if (slow && !s_ld.up && !paused && !post && frames > 30 && slowLogged < 400) {
 				slowLogged++;
-				ulog("slow frame %d: %.1f ms (mean %.1f) -- gap %.1f, pre %.1f, update %.1f (step %.1f, paging %.1f: %d built (loader %.1f ms), sounds %.1f, "
-				     "%d freed), hud %.1f, sound %.1f, draw %.1f (world %.1f, cars %.1f), end %.1f (GPU %.1f)",
+				ulog("slow frame %d: %.1f ms (mean %.1f) -- gap %.1f, pre %.1f, update %.1f (step %.1f, paging %.1f: %d built (loader %.1f ms), sounds %.1f "
+				     "(amb %.1f, ugengine %.1f), %d freed), hud %.1f, sound %.1f, draw %.1f (world %.1f, cars %.1f), end %.1f (GPU %.1f)",
 				     frames, (double)total, (double)frameAvg, (double)((float)(tA - tPrevEnd) * k), (double)((float)(tB - tA) * k),
-				     (double)((float)(tC - tB) * k), (double)rs[0], (double)rs[1], made, (double)makeMs, (double)rs[4], evicted,
+				     (double)((float)(tC - tB) * k), (double)rs[0], (double)rs[1], made, (double)makeMs, (double)rs[4], (double)rs[5], (double)rs[6], evicted,
 				     (double)((float)(tD - tC) * k), (double)((float)(tE - tD) * k), (double)((float)(tF - tE) * k),
 				     (double)rs[2], (double)rs[3], (double)((float)(tG - tF) * k), (double)C3D_GetDrawingTime());
 			}

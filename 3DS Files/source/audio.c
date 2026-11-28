@@ -112,6 +112,12 @@ typedef struct {
 	u32    rawCap;
 	bool   reqEa;
 	u32    reqOffset;
+
+	// NFSUG-3DS (#105): a block being read and decoded off the lock (musicPumpSlot). A teardown
+	// meanwhile only lets go of fp / raw / index / pcm (abandoned); the streaming thread frees
+	// them once the read is done.
+	bool   filling;
+	bool   abandoned;
 } MusicStream;
 
 #define EA_BUF_SAMPLES (585 * DSPM_FRAME_SAMPLES) // 8190 a channel, ~0.37 s at 22,050 Hz
@@ -598,6 +604,39 @@ static void musicRelease(MusicStream* s)
 	if (s->fp) { fclose(s->fp); s->fp = NULL; }
 }
 
+// NFSUG-3DS (#105): a torn-down stream's file and buffers, closed and freed by the streaming
+// thread (musicFreeGraves), not the game thread: fclose is a request to the FS service, which on
+// hardware waits behind the track loader's reads.
+typedef struct {
+	FILE*          fp;
+	u8*            raw;
+	ndspAdpcmData* index;
+	s16*           pcm[MUSIC_BUFFERS];
+} MusicGrave;
+#define MUSIC_GRAVES 16
+static MusicGrave s_graves[MUSIC_GRAVES];
+static int        s_graveCount;  // under s_musicLock
+
+// The streaming thread (and audioExit, after the join): frees the graves off the lock.
+static void musicFreeGraves(void)
+{
+	MusicGrave g[MUSIC_GRAVES];
+	LightLock_Lock(&s_musicLock);
+	const int n = s_graveCount;
+	memcpy(g, s_graves, sizeof(MusicGrave) * (size_t)n);
+	s_graveCount = 0;
+	LightLock_Unlock(&s_musicLock);
+	for (int k = 0; k < n; k++) {
+		MusicStream t;
+		memset(&t, 0, sizeof(t));
+		t.fp = g[k].fp;
+		t.raw = g[k].raw;
+		t.index = g[k].index;
+		memcpy(t.pcm, g[k].pcm, sizeof(t.pcm));
+		musicRelease(&t);
+	}
+}
+
 // Releases every resource a stream holds. Caller must hold the lock.
 static void musicTeardown(MusicStream* s)
 {
@@ -607,7 +646,22 @@ static void musicTeardown(MusicStream* s)
 	ndspChnSetPaused(s->chan, false);
 	mixCut(s->chan);
 	s->paused = false;
-	musicRelease(s);
+	if (s->filling)  // #105: the streaming thread is reading into these; it frees them
+		s->abandoned = true;
+	else if (s_graveCount < MUSIC_GRAVES) {
+		MusicGrave* g = &s_graves[s_graveCount++];
+		g->fp = s->fp;
+		g->raw = s->raw;
+		g->index = s->index;
+		memcpy(g->pcm, s->pcm, sizeof(g->pcm));
+		LightEvent_Signal(&s_streamWake);
+	} else
+		musicRelease(s);
+	s->fp = NULL;
+	s->raw = NULL;
+	s->rawCap = 0;
+	s->index = NULL;
+	for (int i = 0; i < MUSIC_BUFFERS; i++) s->pcm[i] = NULL;
 	s->active = false;
 	s->drained = true;
 }
@@ -686,19 +740,14 @@ static bool musicFill(MusicStream* s, int i, u32 b)
 	return true;
 }
 
-// musicFill, then queued on the stream's channel. Caller must hold the lock.
-static bool musicSubmit(MusicStream* s, int i, u32 b)
+// One streaming tick for a single slot; takes the lock itself. #105: the block's read and decode
+// run off the lock, on a copy of the stream, so the game thread's gain / pan / fade / play calls
+// never wait on the card (on hardware, behind the track loader's reads, a held lock cost the
+// race's sound update 30..68 ms a frame; Azahar's instant reads never showed it).
+static void musicPumpSlot(MusicStream* s, float dt)
 {
-	if (!musicFill(s, i, b))
-		return false;
-	ndspChnWaveBufAdd(s->chan, &s->wb[i]);
-	return true;
-}
-
-// One streaming tick for a single slot. Caller must hold the lock.
-static void musicPump(MusicStream* s, float dt)
-{
-	if (!s->active) return;
+	LightLock_Lock(&s_musicLock);
+	if (!s->active) { LightLock_Unlock(&s_musicLock); return; }
 
 	if (s->fadeRate > 0.0f) {
 		float d = s->fadeTarget - s->gain;
@@ -719,9 +768,8 @@ static void musicPump(MusicStream* s, float dt)
 		if (queued < s_dbgMusicLow) s_dbgMusicLow = queued;
 	}
 
-	// At most one block goes in per tick. Reading them all back to back would
-	// hold the lock through ~32 KB of SD I/O in one go; one block per tick still
-	// refills the whole ring far faster than the DSP drains it.
+	// At most one block goes in per tick; one block per tick still refills the
+	// whole ring far faster than the DSP drains it.
 	for (int i = 0; i < MUSIC_BUFFERS; i++) {
 		u8 st = s->wb[i].status;
 		if (st != NDSP_WBUF_FREE && st != NDSP_WBUF_DONE)
@@ -736,9 +784,32 @@ static void musicPump(MusicStream* s, float dt)
 			s->nextBlock = s->loopBlock;
 			s->blocksPlayed = 0;
 		}
-		if (!musicSubmit(s, i, s->nextBlock))
+		// The read, off the lock: w is the stream as it is now; musicFill moves only
+		// raw / rawCap (EA realloc), eaPos / eaEnd / eaCh and wb[i], and fills pcm[i].
+		const u32 b = s->nextBlock;
+		MusicStream w = *s;
+		s->filling = true;
+		s->abandoned = false;
+		LightLock_Unlock(&s_musicLock);
+		const bool ok = musicFill(&w, i, b);
+		LightLock_Lock(&s_musicLock);
+		s->filling = false;
+		if (s->abandoned) {  // torn down meanwhile: what w holds is ours to free
+			s->abandoned = false;
+			musicRelease(&w);
+			LightLock_Unlock(&s_musicLock);
+			return;
+		}
+		s->raw = w.raw;
+		s->rawCap = w.rawCap;
+		s->eaPos = w.eaPos;
+		s->eaEnd = w.eaEnd;
+		memcpy(s->eaCh, w.eaCh, sizeof(s->eaCh));
+		if (!ok)
 			{ s->nextBlock = s->hdr.blockCount; continue; }
-		s->nextBlock++;
+		s->wb[i] = w.wb[i];
+		ndspChnWaveBufAdd(s->chan, &s->wb[i]);
+		s->nextBlock = b + 1;
 		break;
 	}
 
@@ -750,6 +821,7 @@ static void musicPump(MusicStream* s, float dt)
 		}
 		if (!busy) { s->drained = true; musicTeardown(s); }
 	}
+	LightLock_Unlock(&s_musicLock);
 }
 
 // ---------------------------------------------------------------- thread
@@ -1213,6 +1285,7 @@ static void streamThread(void* arg)
 	(void)arg;
 	u64 last = svcGetSystemTick();
 	while (s_threadRun) {
+		musicFreeGraves();
 		musicStartPending();
 		// The time since the last pump, not the tick: a start can wake this
 		// early, or hold it past one.
@@ -1220,10 +1293,8 @@ static void streamThread(void* arg)
 		float dt = (float)((double)(now - last) / (double)SYSCLOCK_ARM11);
 		last = now;
 		if (dt > 0.1f) dt = 0.1f;
-		LightLock_Lock(&s_musicLock);
 		for (int i = 0; i < AUDIO_MUSIC_SLOTS; i++)
-			musicPump(&s_music[i], dt);
-		LightLock_Unlock(&s_musicLock);
+			musicPumpSlot(&s_music[i], dt);  // #105: each takes the lock, and lets go to read
 		LightEvent_WaitTimeout(&s_streamWake, STREAM_TICK_NS);
 	}
 }
@@ -1301,6 +1372,7 @@ void audioExit(void)
 		s_music[i].pending = false;
 	}
 	LightLock_Unlock(&s_musicLock);
+	musicFreeGraves();  // the thread is gone: what it had not freed yet
 	audioSfxStopAll();
 	for (int b = 0; b < AUDIO_FEBANK_COUNT; b++)
 		audioSfxBankFree((AudioFeBank)b);

@@ -46,8 +46,10 @@ bool racescene_loading(void);
 bool racescene_finish_loading(void);
 // Under the finish's loading screen: frees the traffic cars' models and the live effects.
 void racescene_finish_release(void);
-// PORT (#105): the last frame's update, paging, world draw, cars draw and race sounds ms.
-void racescene_frame_ms(float out[5]);
+// PORT (#105): the last frame's update, paging, world draw, cars draw and race sounds ms, then
+// the sounds' ambience (out[5]: the world objects' sounds and ambstream) and ugengine_update
+// (out[6]).
+void racescene_frame_ms(float out[7]);
 // PORT, a test hook (nfsug_config.txt DebugFinishRace): `secs` > 0 after GO the race ends as
 // SimulateRaceFinish ends it. Set after racescene_load.
 void racescene_debug_finish_after(float secs);
