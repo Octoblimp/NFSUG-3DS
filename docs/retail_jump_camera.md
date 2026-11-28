@@ -145,7 +145,13 @@ ends it.
   - main.c passes the Options slider, `g_optJumpCam`, and has the test hook `DebugJumpCam=`.
 - **PORT differences:**
   - The player's FuturePoints (futurepoints.c, the AI's) are built from its driving location at each
-    check, with a 150 m reach and no signpost decisions.
+    check, with a 150 m reach. The signpost decisions are RealController::WantToTakeSignpost
+    0x801afb9c (type 8 or 2) under CarController::SignPostDecision 0x8005bbe0 (the car's
+    direction, not type 3), without the sticky decisions.
+  - Where retail's spot 2 m past the edge has no ground within 1 m over the eye (it lies in a
+    cutting's wall, as on the track 1006 shortcut), the spot steps in toward the road 1 m at a
+    time, then 2 m more clear of the wall, up to the road's middle. Retail lifts it onto the
+    ground above, where the wall hides the car.
   - Zone 7's zoom is held at 20° (retail narrows it toward 12.25° with the speed).
   - The start is the car's position less its rest height.
   - Not ported: the radial blur, ClearZoneSound, the drag car's SetDamageToZero and Player +0x48c. For a drag car, +0x4a8 is taken as the zone's start.

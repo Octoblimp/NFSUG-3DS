@@ -10,8 +10,8 @@
  *   World::GetTimestep 0x8001eddc         real dt x the scale; the 8 s count down in real time,
  *                                         then PlayerClearZone (ClearZone(1))
  *   The graphs (RegisterCollisionImpulse's static init 0x8003af2c): x = the slider, 0 .. 255.
- * PORT: the player's FuturePoints are built from its driving location at each check, with no
- * signpost decisions (retail's RealController keeps them up to date).
+ * PORT: the player's FuturePoints are built from its driving location at each check (retail's
+ * RealController keeps them up to date), with RealController's signpost decisions.
  */
 #include "jumpcam.h"
 
@@ -91,9 +91,46 @@ static void average_air(const JumpCamCar* c, float T, float* maxH, float* airT) 
 // built from its driving location when a jump is checked.
 static FuturePoints s_fp;
 
+// CarController::SignPostDecision 0x8005bbe0 with RealController::WantToTakeSignpost 0x801afb9c:
+// a signpost the car's way (its direction the car's against the track), not type 3, is taken when
+// it is type 8 or 2. PORT: the sticky decisions are not kept (the points are built once a check).
+static bool player_takes_signpost(void* user, const Signpost* sp) {
+	const bool backwards = *(const bool*)user;
+	if (backwards != (sp->backwards == 1) || sp->type == 3)
+		return false;
+	return sp->type == 8 || sp->type == 2;
+}
+
 // GetPosition(dist, GetMinL - 2 / GetMaxL + 2, line): the road's edge at point k, EDGE past it.
 static void edge(const FuturePoint* p, bool right, int line, float out[3]) {
 	fpt_get_position3(p, out, p->dist, right ? fpt_get_max_l(p, line) + EDGE : fpt_get_min_l(p, line) - EDGE, line);
+}
+
+// The camera's place on that edge, raised EYE_UP (DAT_8026a8a4). PORT: where the road runs in a
+// cutting (the track 1006 shortcut, 6 m below the plaza beside it), retail's spot lies inside the
+// cutting's wall, and "at least 1 m over the ground" lifts the eye onto the plaza, where the wall
+// hides the car. When the spot has no ground within 1 m over the eye (GetElevation's first pass
+// found nothing), it steps in toward the road 1 m at a time, then 2 m more clear of the wall, up to
+// the road's middle. Where retail's spot is open (every other jump seen), it is kept as is.
+static void roadside(const FuturePoint* p, bool right, int line, float out[3]) {
+	const float lo = fpt_get_min_l(p, line), hi = fpt_get_max_l(p, line), mid = (lo + hi) * 0.5f;
+	for (float off = EDGE;; off -= 1.0f) {
+		const float l = right ? hi + off : lo - off;
+		if (right ? l < mid : l > mid)
+			break;
+		fpt_get_position3(p, out, p->dist, l, line);
+		out[2] += EYE_UP;
+		if (ground(out) < out[2] + 1.0f) {
+			if (off < EDGE) {  // the wall lies within the last metre: 2 m more clear of it
+				const float l2 = right ? (l - 2.0f > mid ? l - 2.0f : mid) : (l + 2.0f < mid ? l + 2.0f : mid);
+				fpt_get_position3(p, out, p->dist, l2, line);
+				out[2] += EYE_UP;
+			}
+			return;
+		}
+	}
+	edge(p, right, line, out);  // nowhere open: retail's spot (the caller keeps it over the ground)
+	out[2] += EYE_UP;
 }
 
 // LineSegmentsIntersect: the 2D segments p0-p1 and q0-q1 meet (ends included).
@@ -139,11 +176,14 @@ static bool place_camera(const JumpCamCar* c) {
 		}
 	if (!c->route || !c->point)
 		return false;
-	// The car's FuturePoints from its driving location (PORT: no signpost decisions, a 150 m reach).
+	// The car's FuturePoints from its driving location, as RealController::UpdateFuturePoints
+	// 0x801af63c: its signpost decisions, KeepFuturePointsBehindMe 0x801afbe4 (0). PORT: a 150 m
+	// reach (retail: max(speed x GetLookaheadTime 2, 50), kept up every frame).
 	fp_init(&s_fp, c->backwards ? 1 : 0);
 	const DrivingLocation loc = { (TrackRoute*)c->route, (TrackRoutePoint*)c->point, c->line };
+	bool backwards = c->backwards;
 	const FpCar fc = { .carClass = c->line, .pos = { c->pos[0], c->pos[1] }, .lookahead = 150.0f,
-	                   .keepBehind = true, .decide = NULL, .user = NULL };
+	                   .keepBehind = false, .decide = player_takes_signpost, .user = &backwards };
 	fp_update(&s_fp, &loc, &fc);
 	// IsJumpCamAvailable: the run from the closest point (+0x5c4) to the first 75 m on (+0x5c8),
 	// at least 5 points.
@@ -173,11 +213,17 @@ static bool place_camera(const JumpCamCar* c) {
 	if (!in_bounds(c->pos, left ? a : b, start, at - 1))
 		left = !left;
 	s_j.side = left ? -0.4f : 0.4f;  // +0x88: DAT_8026a8c0 (min L) / DAT_8026a8bc (max L)
-	memcpy(s_j.eye, left ? a : b, sizeof s_j.eye);
-	edge(near, left, line, s_j.eye2);  // the other edge (edge()'s flag is `right`)
-	s_j.eye[2] += EYE_UP;
-	s_j.eye2[2] += EYE_UP;
+	roadside(far, !left, line, s_j.eye);
+	roadside(near, left, line, s_j.eye2);  // the other edge (roadside()'s flag is `right`)
 	const float g = ground(s_j.eye);
+	if (s_hold) {  // PORT test hook (DebugJumpHold=): retail's spot against the one used
+		const float* r = left ? a : b;
+		char msg[160];
+		snprintf(msg, sizeof msg, "place: route %d pt %d..%d, %s, retail spot %.1f %.1f %.1f, used %.1f %.1f %.1f (ground %.1f)",
+		         far->route, s_fp.fp[start].point, far->point, left ? "min L" : "max L", (double)r[0], (double)r[1],
+		         (double)(r[2] + EYE_UP), (double)s_j.eye[0], (double)s_j.eye[1], (double)s_j.eye[2], (double)g);
+		dbglog_line("JumpCam: ", msg);
+	}
 	if (s_j.eye[2] < g)
 		s_j.eye[2] = g + EYE_UP;
 	return true;
@@ -200,7 +246,7 @@ static void request_zone(const JumpCamCar* c, int zone) {  // RequestZone(zone, 
 		return;
 	s_j.zone = zone;
 	s_j.scale = s_hold ? 0.02f : TIME_SCALE;  // SetTimeScale(0.4, 8, PlayerClearZone); the test hook all but stops it
-	s_j.scaleLeft = TIME_SCALE_SECS;
+	s_j.scaleLeft = s_hold ? 40.0f : TIME_SCALE_SECS;
 	if (zone == 6)
 		s_j.zoneT = s_j.simT;
 	else {
