@@ -120,14 +120,16 @@ These are logged as PORT in the code (TASKS.md #75):
   | ShiftingAttackVolSlope | 26000 .. 32767 over 4000 .. 7000 rpm, x SHIFTING_ATTACK_VOL 0x5208 >> 15 | ported (2026-11-28) |
   | SparkChatterFrequentySlope | 2 .. 1 over 2000 .. 8000 rpm (the gap between blips) | ported (2026-11-28) |
   | SparkChatterIntensitySlope | 0 .. 127 over 2000 .. 8000 rpm | retail drops its value |
-  | Wall / Car / SmokeImpulseScale | 0 .. 1 over 0 .. 3 (x1 x ImpactSlopeSensitivity[+0x348]: 12, 1, 1, 1, 17, 13, 1, 7) | stand-in: 1.5 .. 20 on the port's impulse |
+  | Wall / Car / SmokeImpulseScale | 0 .. 1 over 0 .. 3 (x1 x ImpactSlopeSensitivity[+0x348, GetSurfaceType]: 12, 1, 1, 1, 17, 13, 1, 7) | ported (2026-11-28): car 0 / 1, world 2 / 4, smokeable 7 |
   | WallScrapeScale / SmokeScrapeScale | 0 .. 1 over 0 .. 40 / 5 .. 15 | stand-in |
   | Reg / DriftYawAngleToSideSkidTable | 0 .. 1 over 0.25 .. 0.4 / 0.31 .. 0.6 (re-set per car class) | stand-in |
   | RoadNoiseTransitionVol / Pitch, RoadNoiseSpeedToPitch | 20000 .. 32767 / 3600 .. 4400 over 12 .. 60; 1500 .. 4500 over 0 .. 100 | |
   | BarrelImpulseScale, JumpLandingIntensity, BreakingPitchVsSpeed, REFL_VELOCITY_ROLLOFF | 16000 .. 32767 / 15 .. 60; 0.4 .. 1 / 0.4 .. 1; 3000 .. 5000 / 30 .. 100; 0.15 .. 1 / 30 .. 170 | |
 
-  The impact Slopes' x is Collision +0x48 against the port's own impulse sum (another scale), and
-  +0x348 is a virtual on the stSoundCollision not yet traced, so the stand-in stays.
+  The impact Slopes' x is Collision +0x48 (collworld.c's collImpulseSum, Collision::AddImpulse's
+  sum; a smokeable's x its GetMassInverse), and +0x348 is the collision's GetSurfaceType (vtable
+  +0xcc: stCarOnCarCollision 0x80149990, stWorldCollision 0x80149d10, stSmokableCollision 7).
+  PORT: an impact under an impulse sum of 1.5 starts no sound (wall rubs spam voices).
   EAXTires::GenerateSkidNoise 0x8014374c is a full model on per-class tables (gfTireForward /
   BackSkidSensitiviy, gfMin / MaxForward / BackSkid, gfTractionUsageForSqual,
   gfTimeBeforeSqualBegins, the TRACTION_VS_SLIP mixes, giMaxIncrementOnSquals, smoothing): the

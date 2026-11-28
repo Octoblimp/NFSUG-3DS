@@ -1039,6 +1039,10 @@ static int smoke_sample(int cat) {
 	return k_base[cat] + *ctr;
 }
 
+// ImpactSlopeSensitivity 0x80281214, by GetSurfaceType (stCarOnCarCollision 0 / 1,
+// stWorldCollision 2 / 4, stSmokableCollision 7).
+static const float k_impSens[8] = { 12.0f, 1.0f, 1.0f, 1.0f, 17.0f, 13.0f, 1.0f, 7.0f };
+
 void ugengine_collision_smoke(int witness, float start, float dv, const float point[3], int smoke, int category,
                               bool awake, bool* rolled) {
 	if (!s_w.on || !s_w.impact)
@@ -1051,8 +1055,9 @@ void ugengine_collision_smoke(int witness, float start, float dv, const float po
 		return;
 	// GenImpactIntensity 0x801491dc: the impulse sum x GetMassInverse (the speed it gave the
 	// smokeable) over SmokeImpulseScale (UpdateTweaker 0x8014744c: 0 .. 1 over 0 .. 3 m/s) with
-	// ImpactSlopeSensitivity[0] (12) on its top: 0 .. 36 m/s, x 127.
-	const int inten = (int)(slope(dv, 0.0f, 36.0f, 0.0f, 1.0f) * 127.0f);
+	// ImpactSlopeSensitivity[GetSurfaceType] on its top (stSmokableCollision's type is 7: 7):
+	// 0 .. 21 m/s, x 127.
+	const int inten = (int)(slope(dv, 0.0f, 3.0f * k_impSens[7], 0.0f, 1.0f) * 127.0f);
 	// ShouldBeginImpact 0x80149088: over 9, and no other sound of the same smokeable has begun its
 	// impact (PORT: +0x34c bit 0's always-begin is not traced).
 	if (inten <= 9)
@@ -1114,9 +1119,11 @@ void ugengine_collision(int witness, float start, float impulseSum, float scrape
 			if (type == 4) { s_w.impCounter[2] = (s_w.impCounter[2] + 1) % 3; sample = 9 + s_w.impCounter[2]; }
 			else { s_w.impCounter[3] = (s_w.impCounter[3] + 1) % 4; sample = 5 + s_w.impCounter[3]; }
 		}
-		// GenImpactIntensity: WallImpulseScale / CarImpulseScale over the Collision's impulse sum,
-		// x 127. PORT: the Slopes are runtime values, not read: 1.5 .. 20 here.
-		const int inten = (int)(slope(impulseSum, 1.5f, 20.0f, 0.0f, 1.0f) * 127.0f);
+		// GenImpactIntensity 0x80148468: WallImpulseScale / CarImpulseScale (0 .. 1 over 0 .. 3)
+		// with ImpactSlopeSensitivity[GetSurfaceType] (+0x348) on its top, over the Collision's
+		// impulse sum (+0x48), x 127: a glancing hit 0 .. 36 (a car) / 0 .. 51 (the world), a
+		// head-on one 0 .. 3.
+		const int inten = (int)(slope(impulseSum, 0.0f, 3.0f * k_impSens[type], 0.0f, 1.0f) * 127.0f);
 		const int vol = (int)(k_impVol[type] * g);
 		int32_t p[5] = { mixmgr_amp(mixv(vol, MIX_CAR_IMPACT)), 0x1000, az, clampi(sample, 0, 0x32), clampi(inten, 0, 0x7f) };
 		c->sample = sample;
