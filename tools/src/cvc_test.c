@@ -19,7 +19,7 @@
  *     "3DS Files/source/psychodriver.c" "3DS Files/source/drivetarget.c" "3DS Files/source/futurepoints.c" \
  *     "3DS Files/source/aiutil.c" "3DS Files/source/brandom.c" "3DS Files/source/carsim.c" \
  *     "3DS Files/source/topology.c" "3DS Files/source/rideinfo.c" "3DS Files/source/carparts.c" \
- *     "3DS Files/source/trackroute.c" "3DS Files/source/trackpath.c" "3DS Files/source/quickspline.c" \
+ *     "3DS Files/source/trackroute.c" "3DS Files/source/trafficinter.c" "3DS Files/source/trackpath.c" "3DS Files/source/quickspline.c" \
  *     "3DS Files/source/jdlz.c" -lm -o cvc_test
  * run:
  *   cvc_test ["PC Files" [race [CAR [seconds [cars]]]]]     (defaults 1001, GOLF, 60, 4)

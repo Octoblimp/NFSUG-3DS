@@ -5,7 +5,7 @@
  *
  * build (msys2 gcc, from the repo root):
  *   gcc -O2 -Wall -Wextra -Itools/src/host -I"3DS Files/source" tools/src/trackroute_test.c \
- *     "3DS Files/source/trackroute.c" "3DS Files/source/trackpath.c" "3DS Files/source/quickspline.c" \
+ *     "3DS Files/source/trackroute.c" "3DS Files/source/trafficinter.c" "3DS Files/source/trackpath.c" "3DS Files/source/quickspline.c" \
  *     "3DS Files/source/jdlz.c" -lm -o trackroute_test
  * run:
  *   trackroute_test "PC Files/Tracks/TRACKB1001.lzc" [reverse]

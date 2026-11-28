@@ -6,7 +6,7 @@
  * build (msys2 gcc, from the repo root):
  *   gcc -O2 -Wall -Wextra -Itools/src/host -I"3DS Files/source" tools/src/race_test.c \
  *     "3DS Files/source/race.c" "3DS Files/source/trackpath.c" "3DS Files/source/quickspline.c" \
- *     "3DS Files/source/jdlz.c" "3DS Files/source/brandom.c" "3DS Files/source/trackroute.c" -lm -o race_test
+ *     "3DS Files/source/jdlz.c" "3DS Files/source/brandom.c" "3DS Files/source/trackroute.c" "3DS Files/source/trafficinter.c" -lm -o race_test
  * run:
  *   race_test "PC Files/Tracks/TRACKB1001.lzc" laps pointToPoint [reverse]
  */
