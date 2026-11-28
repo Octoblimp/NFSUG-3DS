@@ -397,6 +397,8 @@ static void x_dyn(float nrpm, int gear, float dt) {
 	}
 }
 
+static float slope(float x, float x0, float x1, float y0, float y1);
+
 // UpdateBlipFX 0x8013c1d4 / EAXSparkChatter::Play 0x8013bee4: FX_SPARKCHATTER { sample, volume,
 // pitch 0x1000, azimuth, rotation, rpm, MPH, 0 }, a one-shot released at once.
 static void x_chatter(float nrpm, int rot, float dt) {
@@ -410,9 +412,11 @@ static void x_chatter(float nrpm, int rot, float dt) {
 		s_x.chatState = 1;
 		s_x.chatTimer = x_rand(1.45f) + 0.25f;
 	} else if (s_x.chatState == 2) {
-		// PORT: SparkChatterFrequentySlope (a runtime Slope at 0x80342664) is not read: 1.
+		// x SparkChatterFrequentySlope 0x80342664 (the static init 0x80158e58: 2 at 2000 rpm to 1
+		// at 8000): the blips come closer together as the revs rise. (SparkChatterIntensitySlope,
+		// 0 .. 127 over the same revs, is updated in Play 0x8013bf3c and its value dropped.)
 		s_x.chatState = 1;
-		s_x.chatTimer = x_rand(1.0f) * 1.45f + 0.05f;
+		s_x.chatTimer = (x_rand(1.0f) * 1.45f + 0.05f) * slope(nrpm, 2000.0f, 8000.0f, 2.0f, 1.0f);
 	} else if ((s_x.chatTimer -= dt) < 0.0f) {
 		const int i = s_x.chatIdx;
 		const float f = nrpm >= 3000.0f ? nrpm / 9000.0f : 0.0f;
@@ -521,11 +525,11 @@ static void shift_play(AemsInst* slot, int sample, int vol, int dis) {
 	*slot = aemsCreate(aemsClass("FX_SHIFTING_01"), p);
 }
 
-// PORT: ShiftingAttackVolSlope (a runtime Slope) and r13-0x6e88 are not read: 0.6 at 7000 (the
-// functions' gate) rising to full at the redline.
+// PlayDisengageSnd / PlayEngageSnd: SHIFTING_ATTACK_VOL (r13-0x6e88, 0x5208) x
+// ShiftingAttackVolSlope 0x803425f4 >> 15 (the static init 0x80158dbc: 26000 at 4000 rpm to 32767
+// at 7000). Both play only from 7000 rpm (0x8027f2fc), where the Slope is at its top.
 static int shift_attack(float nrpm) {
-	const float f = (nrpm - 7000.0f) / 3000.0f;
-	return (int)(0x7fff * (0.6f + 0.4f * (f < 0 ? 0 : f > 1 ? 1 : f)));
+	return (int)(0x5208 * (int)slope(nrpm, 4000.0f, 7000.0f, 26000.0f, 32767.0f)) >> 15;
 }
 
 static void fx_shift(float nrpm, float dt) {

@@ -104,9 +104,27 @@ These are logged as PORT in the code (TASKS.md #75):
 
 - The Doppler shift is computed here. (The 3D mixer's roll-off is retail's since 2026-11-27: mix3d.c,
   GenerateDistanceRolloff with each sound's st3DMCTL_* record; see "The 3D mixer's roll-off" below.)
-- The Wall / Car impulse and scrape Slopes, the scrape volume, the skid tuning tables,
-  ShiftingAttackVolSlope and SparkChatterFrequencySlope are runtime values that aren't read.
-  Fixed curves stand in for them.
+- The runtime Slopes (Slope::Initialize 0x8014ac68 (y0, y1, x0, x1); GetValue: y0 + (y1 - y0) x
+  the clamped (x - x0) / (x1 - x0)) are set by a static init at 0x80158c6c and by
+  EAXCollision::UpdateTweaker 0x8014744c:
+
+  | Slope | y0 .. y1 over x0 .. x1 | Port |
+  |---|---|---|
+  | ShiftingAttackVolSlope | 26000 .. 32767 over 4000 .. 7000 rpm, x SHIFTING_ATTACK_VOL 0x5208 >> 15 | ported (2026-11-28) |
+  | SparkChatterFrequentySlope | 2 .. 1 over 2000 .. 8000 rpm (the gap between blips) | ported (2026-11-28) |
+  | SparkChatterIntensitySlope | 0 .. 127 over 2000 .. 8000 rpm | retail drops its value |
+  | Wall / Car / SmokeImpulseScale | 0 .. 1 over 0 .. 3 (x1 x ImpactSlopeSensitivity[+0x348]: 12, 1, 1, 1, 17, 13, 1, 7) | stand-in: 1.5 .. 20 on the port's impulse |
+  | WallScrapeScale / SmokeScrapeScale | 0 .. 1 over 0 .. 40 / 5 .. 15 | stand-in |
+  | Reg / DriftYawAngleToSideSkidTable | 0 .. 1 over 0.25 .. 0.4 / 0.31 .. 0.6 (re-set per car class) | stand-in |
+  | RoadNoiseTransitionVol / Pitch, RoadNoiseSpeedToPitch | 20000 .. 32767 / 3600 .. 4400 over 12 .. 60; 1500 .. 4500 over 0 .. 100 | |
+  | BarrelImpulseScale, JumpLandingIntensity, BreakingPitchVsSpeed, REFL_VELOCITY_ROLLOFF | 16000 .. 32767 / 15 .. 60; 0.4 .. 1 / 0.4 .. 1; 3000 .. 5000 / 30 .. 100; 0.15 .. 1 / 30 .. 170 | |
+
+  The impact Slopes' x is Collision +0x48 against the port's own impulse sum (another scale), and
+  +0x348 is a virtual on the stSoundCollision not yet traced, so the stand-in stays.
+  EAXTires::GenerateSkidNoise 0x8014374c is a full model on per-class tables (gfTireForward /
+  BackSkidSensitiviy, gfMin / MaxForward / BackSkid, gfTractionUsageForSqual,
+  gfTimeBeforeSqualBegins, the TRACTION_VS_SLIP mixes, giMaxIncrementOnSquals, smoothing): the
+  port's three skids follow carsim's sliding wheels instead.
 - `WIND_00` only.
 - AI engines play only within 100 m, to save voices.
 - The bank index for upgrade levels 2..3 is a guess.
