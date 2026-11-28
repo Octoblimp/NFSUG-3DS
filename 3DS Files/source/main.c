@@ -44,6 +44,7 @@
 #include "fesound.h"
 #include "ffn.h"
 #include "fontatlas.h"
+#include "gpuwatch.h"
 #include "heapcfg.h"
 #include "fng.h"
 #include "jdlz.h"
@@ -2432,9 +2433,14 @@ static void chy_draw(void) {
 }
 
 // Every screen's C3D_FrameEnd: the chyron over it first.
+// #30: gpuwatch (NFSU2-3DS's hang watchdog) gets a heartbeat here and names the lists queued.
 static void frame_end(void) {
 	chy_draw();
+	gpuwatch_stage("C3D_FrameEnd");
 	C3D_FrameEnd(0);
+	gpuwatch_mark_queue();
+	gpuwatch_frame();
+	gpuwatch_stage("frame update");
 }
 
 static void frame_begin(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
@@ -2491,6 +2497,9 @@ static bool run_movie_screen(const MovieScreen* m, C3D_RenderTarget* top, C3D_Re
 		C2D_SceneBegin(bot);
 		draw_logo_bottom();
 		C3D_FrameEnd(0);
+		gpuwatch_mark_queue();
+		gpuwatch_frame();
+		gpuwatch_stage("movie");
 	}
 	madplay_close(&mp);
 	femusic_start(); // RCMP_Manager::~RCMP_Manager (0x801bb48c) -> StartFEMusic
@@ -18739,6 +18748,9 @@ static void ld_frame_flags(u8 flags, int line) {
 	C2D_SceneBegin(s_botTarget);
 	ld_draw(1);
 	C3D_FrameEnd(0);
+	gpuwatch_mark_queue();
+	gpuwatch_frame();
+	gpuwatch_stage("loading screen (a load under way)");
 	s_ldLastFrame = svcGetSystemTick();  // a gap is the time the screen shows no new image
 	loadpump_mark(s_ldLastFrame - k0);
 }
@@ -19139,6 +19151,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		// PORT: after the finish the player's pad no longer drives (FinishCar's SetInputMode(0));
 		// the AI driving the car home is not yet, so it coasts.
 		const u64 tB = svcGetSystemTick();
+		gpuwatch_stage("race update");
 		if (!paused)
 			racescene_update(dt, post ? 0 : held);
 		const u64 tC = svcGetSystemTick();
@@ -19178,7 +19191,9 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		const float slider = g_dbgStereo > 0.0f ? g_dbgStereo : osGet3DSliderState();
 		stereo_set(slider > 0.0f && !s_ld.up);
 		const float iod = s_stereo ? slider * STEREO_IOD_MAX : 0.0f;
+		gpuwatch_stage("race C3D_FrameBegin (the last frame's GPU)");
 		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		gpuwatch_stage("race draw");
 		C2D_TargetClear(s_topTarget, C2D_Color32(0, 0, 0, 255));
 		C2D_TargetClear(s_botTarget, C2D_Color32(0, 0, 0, 255));
 		if (s_stereo)
@@ -22835,6 +22850,8 @@ int main(int argc, char** argv) {
 	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 8);
 	C2D_Init(C2D_DEFAULT_MAX_OBJECTS * 2);
 	C2D_Prepare();
+	gpuwatch_start(); // #30: logs a stuck GPU queue (1 s) or no frame (5 s), with the stage
+	gpuwatch_stage("boot");
 	// The top screen gets a depth buffer for the 3D backdrop (#93); citro2d's screen targets
 	// have none. Same output flags as C2D_CreateScreenTarget.
 	C3D_RenderTarget* top = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
@@ -23071,6 +23088,7 @@ quit:
 	dbglog_exit();
 	texcache_free(&g_tex);
 	fontatlas_free_all();
+	gpuwatch_stop();
 	C2D_Fini();
 	C3D_Fini();
 	gfxExit();
