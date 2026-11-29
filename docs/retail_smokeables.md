@@ -168,7 +168,8 @@ them up with afxGetEmitters.
   {3, vol r13-0x6e74, 0x1000, azimuth, 1, 0} once per smokeable (+0x49c). Update 0x8014a454
   keeps its volume until it ends.
 - **Port (ugengine_collision_smoke).**
-  - The +0x34c flag bits are not traced: bit 0 always begins the impact, and bit 4 scales the
-    roll by BarrelImpulseScale.
-  - The roll's volume is 0x6000.
+  - +0x34c is GetCollisionObjectsDescription 0x80146400: bit 0 the player, 2 a smokeable, 4 a
+    wall, 8 two cars, 0x10 any car. The port's smokeable collisions are all the player's, so the
+    impact always begins (bit 0: no intensity gate) and the roll is x BarrelImpulseScale of the
+    car's mph (bit 4, +0x338 = speed x 2.237) >> 15 (2026-11-29).
   - +0x494 is taken to mean "loose".

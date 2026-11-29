@@ -124,7 +124,10 @@ These are logged as PORT in the code (TASKS.md #75):
   | WallScrapeScale / SmokeScrapeScale | 0 .. 1 over 0 .. 40 / 5 .. 15 (x0 is ShouldBeginScrape's threshold) | the wall's ported (2026-11-28) with nScrapeVolume 0x36b0; smokeables have no scrape in the port |
   | Reg / DriftYawAngleToSideSkidTable | 0 .. 1 over 0.25 .. 0.4 / 0.31 .. 0.6 (re-set per car class) | ported (2026-11-28) with GenerateSkidNoise |
   | RoadNoiseTransitionVol / Pitch, RoadNoiseSpeedToPitch | 20000 .. 32767 / 3600 .. 4400 over 12 .. 60; 1500 .. 4500 over 0 .. 100 | ported, with GenerateRoadNoise (2026-11-28) |
-  | BarrelImpulseScale, JumpLandingIntensity, BreakingPitchVsSpeed, REFL_VELOCITY_ROLLOFF | 16000 .. 32767 / 15 .. 60; 0.4 .. 1 / 0.4 .. 1; 3000 .. 5000 / 30 .. 100; 0.15 .. 1 / 30 .. 170 | |
+  | BarrelImpulseScale | 16000 .. 32767 over 15 .. 60 (the car's mph, +0x338) | ported (2026-11-29): the WATER_DRUM roll x it >> 15 (BeginImpact__19stSmokableCollision 0x8014a620, +0x34c bit 4: a car involved) |
+  | JumpLandingIntensity | 0.4 .. 1 over 0.4 .. 1 | nothing to port: no code reads it (only the static init) |
+  | BreakingPitchVsSpeed | 3000 .. 5000 over 30 .. 100 mph | nothing to port: its one reader, EAXTunerCar::BreakingEffectUpdate 0x8013fdac ("SND: Breaking Effect", ShouldDoBreakingEffect 0x8014009c: over 20 mph, a wheel's +0x1bc / +0x1c0 at 0.5 or more), is never called (no call, no vtable entry) |
+  | REFL_VELOCITY_ROLLOFF | 0.15 .. 1 over 30 .. 170 | ported with the tunnel wooshes |
 
   The impact Slopes' x is Collision +0x48 (collworld.c's collImpulseSum, Collision::AddImpulse's
   sum; a smokeable's x its GetMassInverse), and +0x348 is the collision's GetSurfaceType (vtable

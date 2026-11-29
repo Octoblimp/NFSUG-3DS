@@ -1188,10 +1188,10 @@ void ugengine_collision_smoke(int witness, float start, float dv, const float po
 	// ImpactSlopeSensitivity[GetSurfaceType] on its top (stSmokableCollision's type is 7: 7):
 	// 0 .. 21 m/s, x 127.
 	const int inten = (int)(slope(dv, 0.0f, 3.0f * k_impSens[7], 0.0f, 1.0f) * 127.0f);
-	// ShouldBeginImpact 0x80149088: over 9, and no other sound of the same smokeable has begun its
-	// impact (PORT: +0x34c bit 0's always-begin is not traced).
-	if (inten <= 9)
-		return;
+	// ShouldBeginImpact 0x80149088: with the player involved (+0x34c bit 0,
+	// GetCollisionObjectsDescription 0x80146400) or over 9, when no other sound of the same
+	// smokeable has begun its impact. The port's smokeable collisions are all the player's
+	// (racescene.c), so the bit is always set and the intensity gates nothing.
 	for (int k = 0; k < UG_COLL_MAX; k++)
 		if (&s_w.coll[k] != c && coll_busy(&s_w.coll[k]) && s_w.coll[k].smoke == smoke && s_w.coll[k].impactDone)
 			return;
@@ -1210,11 +1210,14 @@ void ugengine_collision_smoke(int witness, float start, float dv, const float po
 	elog("impact: smokeable %d, category %d, sample %d, dv %.1f, intensity %d, vol %d", smoke, category, sample,
 	     (double)dv, inten, vol);
 	// BeginImpact__19stSmokableCollision 0x8014a620: a WATER_DRUM, once per smokeable (+0x49c),
-	// rolls: FX_ROADNOISE sample 3 (one-shot) at nBarrelSplashVol (r13-0x6e74, 0x55f0). PORT:
-	// BarrelImpulseScale's scaling (+0x34c bit 4) is not traced.
+	// rolls: FX_ROADNOISE sample 3 (one-shot) at nBarrelSplashVol (r13-0x6e74, 0x55f0). With a car
+	// involved (+0x34c bit 4, always here) x BarrelImpulseScale (16000 .. 32767 over 15 .. 60) of
+	// the car's mph (+0x338, Initialize 0x80147810: speed x 2.237) >> 15.
 	if (category == 5 && awake && rolled && !*rolled && s_w.road) {
 		*rolled = true;
-		int32_t r[6] = { 3, mixv((int)(0x55f0 * g), MIX_CAR_IMPACT), 0x1000, az, 1, 0 };
+		const int scale = (int)slope(s_fx.speed * 2.237f, 15.0f, 60.0f, 16000.0f, 32767.0f);
+		const int bv = (0x55f0 * scale) >> 15;
+		int32_t r[6] = { 3, mixv((int)(bv * g), MIX_CAR_IMPACT), 0x1000, az, 1, 0 };
 		fx_release(&c->roll);
 		c->roll = aemsCreate(aemsClass("FX_ROADNOISE"), r);
 	}
