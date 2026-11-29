@@ -45,8 +45,8 @@ APP_AUTHOR		:= Octoblimp
 # 0.1.0: first boot-to-menu build (TASKS.md #40-#44). 0.2.0: in-game audio (#75).
 # MINOR has 6 bits (0..63), MICRO 4 (0..15).
 APP_VERSION_MAJOR	:= 0
-APP_VERSION_MINOR	:= 3
-APP_VERSION_MICRO	:= 5
+APP_VERSION_MINOR	:= 4
+APP_VERSION_MICRO	:= 0
 
 # The HOME Menu banner (a spinning 3D logo, CGFX), its stereo sound and the
 # icon, made from the PC data by tools/make_banner.py (build_cia.ps1 runs it
