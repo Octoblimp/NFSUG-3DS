@@ -288,6 +288,16 @@ static void opt_apply_volumes(void) {
 
 // The options file, "<name>.opt" (Speed.exe 0x41c7a0 / 0x41c680; after qr_reset_options).
 static void opt_write(const char* why);
+// PORT (the user, 2026-11-28: HOME > Close from the post-race screens hung on "closing
+// software"): once APT asks the app to close, the GPU is the HOME Menu's -- a frame or a GPU
+// transfer waits for ever. app_closing() says so (DebugQuitPost= fakes it); app_quit_now() saves
+// the options and leaves at once, with no more frames or loads.
+static bool g_dbgForceClose;
+static int g_dbgQuitPost;  // PORT test hook: DebugQuitPost=N acts as HOME > Close N frames into the post-race
+static bool app_closing(void) {
+	return g_dbgForceClose || aptShouldClose();
+}
+static void app_quit_now(const char* where);
 static const char* qr_lang(u32 hash);
 static void opt_read(void);
 static u32 opt_get(u32 pc);
@@ -377,6 +387,8 @@ static void load_config(int argc, char** argv) {
 			g_dbgTradeIn = atoi(line + 13);
 		} else if (!strncasecmp(line, "DebugJumpCam=", 13)) {
 			g_dbgJumpCam = atoi(line + 13);
+		} else if (!strncasecmp(line, "DebugQuitPost=", 14)) {
+			g_dbgQuitPost = atoi(line + 14);
 		} else if (!strncasecmp(line, "DebugGpuProbe=", 14)) {
 			g_dbgGpuProbe = atoi(line + 14);
 		} else if (!strncasecmp(line, "DebugJumpHold=", 14)) {
@@ -19756,7 +19768,7 @@ static void ld_draw(int pass) {
 // inside one (loadpump.h). C3D_FrameBegin refuses inside a frame (a read from inside the race's
 // draw) and, with NONBLOCK, while the GPU is still on the last one: then nothing is drawn.
 static void ld_frame_flags(u8 flags, int line) {
-	if (!s_ld.up)
+	if (!s_ld.up || app_closing())  // closing: no GPU (app_closing)
 		return;
 	const u64 k0 = svcGetSystemTick();
 	ld_tick();
@@ -20096,6 +20108,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	int frames = 0, lastCount = -1, result = QR_RACE_LEFT;
 	bool paused = false, post = false;
 	int slowLogged = 0;  // PORT (#105): the slow-frame lines this race
+	int postFrames = 0;  // DebugQuitPost's count
 	float gpuMean = 0.0f, cpuMean = 0.0f;  // PORT (#80): the 5 s sums
 	u64 tPrevEnd = 0;
 	float frameAvg = 0.0f;  // the frame's running mean (ms)
@@ -20109,6 +20122,11 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		if (dt > 0.1f)
 			dt = 0.1f;
 		if (post) {
+			if (g_dbgQuitPost > 0 && ++postFrames == g_dbgQuitPost) {
+				ulog("RaceStarter: DebugQuitPost -- as HOME > Close, %d frames into the post-race", postFrames);
+				g_dbgForceClose = true;
+				break;
+			}
 			const int act = post_frame(down);
 			if (act == POST_RESTART) {
 				result = QR_RACE_RESTART;
@@ -20325,6 +20343,8 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 			lastCount = cn;
 		}
 	}
+	if (app_closing())
+		app_quit_now(post ? "the post-race screens" : paused ? "the pause menu" : "a race");
 	stereo_set(false);  // the unload's screen and the front end are 2-D
 	if (paused)
 		pause_close();
@@ -23857,6 +23877,17 @@ static bool apt_take_pause_request(void) {
 	const bool r = s_aptPauseRace;
 	s_aptPauseRace = false;
 	return r;
+}
+
+// HOME > Close (or power off) mid-race: leave now. The options are saved as main's quit does; the
+// world, the threads and the buffers go with the process (libctru's __appExit tells APT). No
+// C3D_Fini: it waits for the GPU, which is not the app's any more.
+static void app_quit_now(const char* where) {
+	ulog("exit: the app is closing (HOME > Close) in %s -- leaving at once", where);
+	opt_write("exit, 0x41c3d0");
+	audioExit();
+	dbglog_exit();
+	exit(0);
 }
 
 // ---- main ----------------------------------------------------------------------------------
