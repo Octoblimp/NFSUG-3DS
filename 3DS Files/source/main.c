@@ -21242,16 +21242,33 @@ static const LanGame* ol_game_of_creator(int c) {
 	return NULL;
 }
 
-// The player's own car's name (QRCarSelectScreen's DrawCarName: "BRAND_NAME_<car>").
-static const char* ol_own_car(void) {
-	const u8* cfg = qr_current_config();
-	const u8* info = cfg ? cp_car_type_info(g_globalB, g_globalBLen, rd32le(cfg + 8)) : NULL;
+// A car type's name (QRCarSelectScreen's DrawCarName: "BRAND_NAME_<car>"), "" for none.
+static const char* ol_car_name(u32 type) {
+	const u8* info = type ? cp_car_type_info(g_globalB, g_globalBLen, type) : NULL;
 	if (!info)
 		return "";
 	char b[64];
 	snprintf(b, sizeof b, "BRAND_NAME_%s", (const char*)info + 0xc0);
 	const char* t = qr_lang(cp_hash(b));
 	return t ? t : (const char*)info;
+}
+
+// The player's own car's type (FECarConfig +8), 0 for none.
+static u32 ol_own_type(void) {
+	const u8* cfg = qr_current_config();
+	return cfg ? rd32le(cfg + 8) : 0;
+}
+
+static const char* ol_own_car(void) {
+	return ol_car_name(ol_own_type());
+}
+
+// A console's car in the room (PORT: the lobby's LAN_MSG_RIDE; this console's own straight
+// from its profile, the others' as the server last listed them).
+static const char* ol_console_car(int c) {
+	if (c < 0)
+		return "";
+	return c == g_lan.self ? ol_own_car() : ol_car_name(g_lan.ride[c]);
 }
 
 // A mode's name: the Quick Race mode select's labels (BuildModeList).
@@ -21524,6 +21541,7 @@ static u32 ol_lists_sig(void) {
 	h = ol_mix(h, g_lan.games, sizeof g_lan.games);
 	h = ol_mix(h, &g_lan.numGames, sizeof g_lan.numGames);
 	h = ol_mix(h, g_lan.name, sizeof g_lan.name);
+	h = ol_mix(h, g_lan.ride, sizeof g_lan.ride);
 	h = ol_mix(h, &g_lan.present, sizeof g_lan.present);
 	h = ol_mix(h, &g_lan.inGame, sizeof g_lan.inGame);
 	h = ol_mix(h, &s_ol.box, sizeof s_ol.box);
@@ -21553,7 +21571,7 @@ static void ol_room_draw(void) {
 		snprintf(b, sizeof b, "PlayersName_DATA_%02d", r + 1);
 		fe_printf(fe_hash_upper(b), "%s", on ? g_lan.name[c] : "");
 		snprintf(b, sizeof b, "CarName_DATA_%02d", r + 1);
-		fe_printf(fe_hash_upper(b), "%s", on && c == g_lan.self ? ol_own_car() : "");
+		fe_printf(fe_hash_upper(b), "%s", on ? ol_console_car(c) : "");
 		snprintf(b, sizeof b, "NumberOfPlayers_DATA_%02d", r + 1);
 		if (g)
 			fe_printf(fe_hash_upper(b), "%d/%d", ol_count_bits(g->members), g->set.maxPlayers);
@@ -21594,6 +21612,13 @@ static bool ol_room_enter(void) {
 		fe_set_visible(fe_hash_upper(b), false);
 		snprintf(b, sizeof b, "DISC_DATA_%02d", r);
 		fe_set_visible(fe_hash_upper(b), false);
+		// The CAR column's strings carry 0x80000000, which the port reads as "skip drawing"
+		// (fng.h); retail draws them in play (the bit hides only while execution is off), so
+		// it is cleared on this screen's fresh copy.
+		snprintf(b, sizeof b, "CarName_DATA_%02d", r);
+		const int ci = fe_find_object(fe_hash_upper(b));
+		if (ci >= 0)
+			g_screen->widgets[ci].flags &= ~0x80000000u;
 	}
 	fe_set_language_at(fe_find_object(fe_hash_upper("RaceMode_Area_Title_2")), 0xF4CA33B4u);  // UNRANKED GAME
 	const char* f = qr_lang(0xD1FC4E37u);  // "%s's room"
@@ -21605,6 +21630,7 @@ static bool ol_room_enter(void) {
 	fe_set_visible(fe_hash_upper("Generic_Title"), false);
 	g_optionCount = 0;
 	s_ol.row = 0;
+	lanlobby_set_ride(&g_lan, ol_own_type());  // the others' rooms show it (PORT: LAN_MSG_RIDE)
 	ol_room_draw();
 	gm_push();
 	gm_send(GM_MSG_SHOW_PKG);
@@ -21630,7 +21656,7 @@ static void ol_box_draw(void) {
 		snprintf(b, sizeof b, "PlayerName%02d", k + 1);
 		fe_printf(fe_hash_upper(b), "%s", c >= 0 ? g_lan.name[c] : "");
 		snprintf(b, sizeof b, "PlayerCarName%02d", k + 1);
-		fe_printf(fe_hash_upper(b), "%s", c >= 0 && c == g_lan.self ? ol_own_car() : "");
+		fe_printf(fe_hash_upper(b), "%s", ol_console_car(c));
 		snprintf(b, sizeof b, "CarTitle%02d", k + 1);
 		fe_set_visible(fe_hash_upper(b), c >= 0);
 	}
@@ -21807,6 +21833,11 @@ static const char* ol_room_run(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 				ulog("Online: the room: %d console(s), %d game(s)", ol_count_bits(g_lan.present), g_lan.numGames);
 			seenPresent = g_lan.present;
 			seenGames = g_lan.numGames;
+			static u32 seenRide[LAN_CONSOLES];
+			for (int c = 0; c < LAN_CONSOLES; c++)
+				if (c != g_lan.self && (g_lan.present & (1u << c)) && g_lan.ride[c] != seenRide[c] && g_lan.ride[c])
+					ulog("Online: console %d (%s) in the %s", c, g_lan.name[c], ol_car_name(g_lan.ride[c]));
+			memcpy(seenRide, g_lan.ride, sizeof seenRide);
 			ol_room_draw();
 			if (s_ol.box) {
 				if (!lanlobby_game(&g_lan, s_ol.boxGame) && s_ol.boxJoin)

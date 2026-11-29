@@ -203,6 +203,12 @@ MUTATIONS = [
     M("ll-server-lost", "        if (L->net->state(L->net->ctx) != WIRELESS_HOSTING) {",
       "        if (0) {"),
     M("ll-scan-tag", "h[i].appdata[0] != APPDATA_TAG ||", ""),
+    # -- each console's car (LAN_MSG_RIDE)
+    M("ll-ride-store", "            L->ride[from] = get32(d);\n", ""),
+    M("ll-ride-dirty", "            L->ride[from] = get32(d);\n            L->dirty = 1;\n",
+      "            L->ride[from] = get32(d);\n"),
+    M("ll-ride-gone", "    L->ride[console] = 0;\n", ""),
+    M("ll-ride-list", "            L->ride[i] = (L->present & (1u << i))\n                ? get32(d + 1 + LAN_CONSOLES * LAN_NAME_MAX + i * 4) : 0;\n", ""),
     M("ll-event-order", "    *out = L->ev[L->evHead];\n",
       "    *out = L->ev[(L->evHead + L->evCount - 1) % LAN_EVENTS];\n"),
 ]

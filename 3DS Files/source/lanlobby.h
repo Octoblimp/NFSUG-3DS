@@ -67,6 +67,7 @@ enum {
     LAN_MSG_GO      = 0x2a,  // server: the game is on: its seed and racers
     LAN_MSG_CAR     = 0x2b,  // client: the car it chose (Select Car)
     LAN_MSG_KICK    = 0x2c,  // the creator: a racer out ("Kicking %s")
+    LAN_MSG_RIDE    = 0x2d,  // client: its car's type, for the room's CAR column
 };
 
 // A game's settings: the PC's session block at 0x850080, as much of it as
@@ -187,6 +188,7 @@ typedef struct LanLobby {
     // The lists: the server's own, a client's as last sent.
     char          name[LAN_CONSOLES][LAN_NAME_MAX];
     uint8_t       present;                  // a bit per console id: its hello in
+    uint32_t      ride[LAN_CONSOLES];       // each console's car's type (0: none said)
     LanGame       games[LAN_MAX_GAMES];
     int           numGames;
     uint8_t       inGame;                   // this console's game, 0 none
@@ -234,6 +236,9 @@ void lanlobby_start(LanLobby *L);
 void lanlobby_kick(LanLobby *L, int console);
 // The car's class, for Evenly Matched (0: none chosen).
 void lanlobby_set_car(LanLobby *L, uint32_t carClass);
+// The car's type (UG1's FECarConfig +8), shown by every console's room
+// (PORT: retail's lobby server had each player's car; LAN_MSG_RIDE, NAMES).
+void lanlobby_set_ride(LanLobby *L, uint32_t carType);
 // Who takes the race's messages (lanrace_message), after lanlobby_init.
 void lanlobby_set_other(LanLobby *L, LanOtherFn fn, void *ctx);
 // The server's: a race runs (1) or none (0). While one runs, a game's

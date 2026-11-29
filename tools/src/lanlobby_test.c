@@ -819,6 +819,41 @@ static void s_names(void)
         FAULT("a stranger's network listed");
 }
 
+// Each console's car (LAN_MSG_RIDE) in every console's list; gone with its
+// console, a newcomer in its place without it.
+static void s_rides(void)
+{
+    LanServer sv[LAN_SCAN_MAX];
+    int i, c;
+
+    reset();
+    server_with(3);
+    for (c = 0; c < N; c++)
+        lanlobby_set_ride(&L[c], 0xC0DE0000u + (uint32_t)c);
+    frames(3, 16);
+    for (i = 0; i < N; i++)
+        for (c = 0; c < N; c++)
+            if (L[i].ride[c] != 0xC0DE0000u + (uint32_t)c)
+                FAULT("console %d sees console %d's car as %08lx", i, c,
+                      (unsigned long)L[i].ride[c]);
+    lanlobby_set_ride(&L[2], 0xBEEF);    // a car changed: listed again
+    frames(3, 16);
+    for (i = 0; i < N; i++)
+        if (L[i].ride[2] != 0xBEEF)
+            FAULT("console %d missed console 2's new car", i);
+    lanlobby_leave_server(&L[3]);
+    frames(3, 16);
+    for (i = 0; i < 3; i++)
+        if (L[i].ride[3] != 0)
+            FAULT("console %d still lists the gone console's car", i);
+    lanlobby_scan(&L[3], sv, LAN_SCAN_MAX);
+    lanlobby_join_server(&L[3], sv[0].scanIndex, "New", now);
+    frames(3, 16);
+    for (i = 0; i < N; i++)
+        if (L[i].ride[3] != 0)
+            FAULT("console %d gives the newcomer the old console's car", i);
+}
+
 static void s_link(void)
 {
     uint8_t g, b[LAN_SETTINGS_WIRE + LAN_PASSWORD_MAX];
@@ -880,6 +915,7 @@ int main(int argc, char **argv)
     printf("settings\n");        s_settings_clamped();
     printf("kick, busy\n");      s_kick_and_busy();
     printf("names\n");           s_names();
+    printf("rides\n");           s_rides();
     printf("link\n");            s_link();
     printf("faults %d\n", faults);
     return 0;

@@ -11,9 +11,20 @@
 #define APPDATA_VERSION 1
 #define APPDATA_SIZE    (2 + LAN_NAME_MAX)   // tag, version, the server's name
 
-#define NAMES_SIZE (1 + LAN_CONSOLES * LAN_NAME_MAX)
+#define NAMES_SIZE (1 + LAN_CONSOLES * LAN_NAME_MAX + LAN_CONSOLES * 4)   // present, names, rides
 #define GAME_WIRE  (6 + LAN_SETTINGS_WIRE)
 #define GO_SIZE    (1 + 4 + 1 + LAN_CONSOLES + LAN_SETTINGS_WIRE)
+
+static void put32(uint8_t *b, uint32_t v)
+{
+    b[0] = (uint8_t)v; b[1] = (uint8_t)(v >> 8);
+    b[2] = (uint8_t)(v >> 16); b[3] = (uint8_t)(v >> 24);
+}
+
+static uint32_t get32(const uint8_t *b)
+{
+    return (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+}
 
 static void logf_(LanLobby *L, const char *fmt, ...)
 {
@@ -288,6 +299,8 @@ static void broadcast_lists(LanLobby *L)
 
     names[0] = L->present;
     memcpy(names + 1, L->name, LAN_CONSOLES * LAN_NAME_MAX);
+    for (c = 0; c < LAN_CONSOLES; c++)
+        put32(names + 1 + LAN_CONSOLES * LAN_NAME_MAX + c * 4, L->ride[c]);
     ng = pack_games(L, games);
     for (c = 1; c < LAN_CONSOLES; c++)
         if (L->present & (1u << c)) {
@@ -332,6 +345,7 @@ static void server_console_gone(LanLobby *L, int console)
     server_leave_game(L, console, LAN_OK);
     L->present &= (uint8_t)~(1u << console);
     L->carSet  &= (uint8_t)~(1u << console);
+    L->ride[console] = 0;
     memset(L->name[console], 0, LAN_NAME_MAX);
     logf_(L, "lan: console %d gone", console);
     L->dirty = 1;
@@ -434,6 +448,12 @@ static void server_handle(LanLobby *L, int from, uint8_t type,
                 L->carSet |= (uint8_t)(1u << from);
             else
                 L->carSet &= (uint8_t)~(1u << from);
+        }
+        break;
+    case LAN_MSG_RIDE:
+        if (n >= 4 && get32(d) != L->ride[from]) {
+            L->ride[from] = get32(d);
+            L->dirty = 1;
         }
         break;
     case LAN_MSG_CREATE: {
@@ -641,6 +661,9 @@ static void client_handle(LanLobby *L, uint8_t type, const uint8_t *d, size_t n)
         L->present = d[0];
         memcpy(L->name, d + 1, LAN_CONSOLES * LAN_NAME_MAX);
         for (i = 0; i < LAN_CONSOLES; i++)
+            L->ride[i] = (L->present & (1u << i))
+                ? get32(d + 1 + LAN_CONSOLES * LAN_NAME_MAX + i * 4) : 0;
+        for (i = 0; i < LAN_CONSOLES; i++)
             L->name[i][LAN_NAME_MAX - 1] = 0;
         push_event(L, LAN_EV_LISTS, 0, LAN_OK);
         break;
@@ -762,6 +785,14 @@ void lanlobby_kick(LanLobby *L, int console)
     request(L, LAN_MSG_KICK, &b, 1);
 }
 
+void lanlobby_set_ride(LanLobby *L, uint32_t carType)
+{
+    uint8_t b[4];
+
+    put32(b, carType);
+    request(L, LAN_MSG_RIDE, b, 4);
+}
+
 void lanlobby_set_car(LanLobby *L, uint32_t carClass)
 {
     uint8_t b[4] = { (uint8_t)carClass, (uint8_t)(carClass >> 8),
@@ -798,6 +829,7 @@ static void reset_lists(LanLobby *L)
     memset(L->password, 0, sizeof L->password);
     memset(L->countdownEnd, 0, sizeof L->countdownEnd);
     memset(L->car, 0, sizeof L->car);
+    memset(L->ride, 0, sizeof L->ride);
     L->numGames = 0;
     L->present = L->carSet = 0;
     L->inGame = 0;
