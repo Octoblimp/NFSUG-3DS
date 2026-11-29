@@ -1876,6 +1876,11 @@ static void set_manual(CarSim* c, int mode) {
 	c->drvDesired = (mode == 1 || mode == 3) ? c->gear : -1;
 }
 
+// RealDriver::SetLowGear 0x800667c4: manual (1 / 3) -> first (2), else the automatic box (-1).
+static void set_low_gear(CarSim* c) {
+	c->drvDesired = (c->mode == 1 || c->mode == 3) ? 2 : -1;
+}
+
 // RealDriver::DoThrottleBrakeReverse 0x80066fac.
 static void throttle_brake_reverse(CarSim* c, float dt) {
 	if (c->idle)  // carsim_set_idle: no pedals at all (a held brake is the reverse's throttle below, #104)
@@ -1922,7 +1927,7 @@ static void throttle_brake_reverse(CarSim* c, float dt) {
 		}
 		c->drvThr = clampf(ft, 0.0f, 1.0f);
 		if (c->drvDesired == 0)  // SetLowGear 0x800667c4
-			c->drvDesired = (c->mode == 1 || c->mode == 3) ? 2 : -1;
+			set_low_gear(c);
 	} else {
 		c->drvThr = revThr;
 		c->drvDesired = 0;
@@ -2309,8 +2314,12 @@ void carsim_set_blinking(CarSim* c, bool blinking) {
 void carsim_set_hold(CarSim* c, bool hold) {
 	const bool was = c->hold != 0;
 	c->hold = hold ? 1 : 0;
+	// The GO: RealDriver::DisableStartLineState 0x80066720 clears the start-line state (+0x250) and
+	// calls the driver's SetLowGear (vtable +0x74; DragDriver's 0x800699e0 forwards to its
+	// RealDriver) -- a manual box goes from neutral into first by itself, as a drag race's
+	// always-manual one must (the user, 2026-11-28: the car sat in neutral at the green light).
 	if (was && !hold)
-		set_manual(c, c->mode);  // PORT: the race's release re-arms the gearbox (Player::InitForRace)
+		set_low_gear(c);
 }
 
 void carsim_position(const CarSim* c, float out[3]) {

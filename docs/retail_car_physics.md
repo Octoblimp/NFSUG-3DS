@@ -532,7 +532,7 @@ RealDriver ctor 0x80066010 fields:
 - Frames longer than 0.1 s are clipped.
 - `carsim_set_blinking`: the caller says whether Car::IsBlinking 0x80026914 holds (the 2 s after a reset); CheckDampingSuitability 0x800845ec then returns 0.
 - `carsim_rest_height` is the spawn height.
-- Releasing the grid hold re-runs SetManualTransmission (in retail, Player::InitForRace does it).
+- Releasing the grid hold is the GO: RealDriver::DisableStartLineState 0x80066720 clears +0x250 and calls the driver's SetLowGear (vtable +0x74; DragDriver 0x800699e0 forwards to its RealDriver at +0x228), so a manual box (modes 1 / 3) goes from neutral into first by itself, otherwise -1. (Until 2026-11-28 the port re-ran SetManualTransmission there, which kept neutral: a drag race, always manual, sat in neutral at the green light.)
 
 **Resets** (`carsim_reset`, the physics half of Car::ResetCore 0x80026330)
 - CarState::ResetCar, then the position, heading and speed.

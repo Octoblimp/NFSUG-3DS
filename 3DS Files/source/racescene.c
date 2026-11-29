@@ -2435,12 +2435,13 @@ static bool player_pre(u32 held, u32 down, CarSimInput* in, float dt) {
 		else
 			in->nitrous = sp > 20.0f;
 		// A drag race's box is manual: up-shift at the gear's optimal rpm (the perfect shift).
+		// Not out of neutral: the GO's SetLowGear does that (a player's pad does not either).
 		if (s_race.params.drag) {
 			const int g = carsim_gear(&s_sim);
 			static int wait;
 			if (wait > 0)
 				wait--;
-			else if (g == 1 || (g >= 2 && carsim_rpm(&s_sim) >= carsim_optimal_shift_up(&s_sim, g) - 50.0f)) {
+			else if (g >= 2 && carsim_rpm(&s_sim) >= carsim_optimal_shift_up(&s_sim, g) - 50.0f) {
 				in->shiftUp = true;
 				wait = 30;
 			}
