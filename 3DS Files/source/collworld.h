@@ -253,6 +253,10 @@ typedef struct CollWorldS {
 	// caller reads and clears `totalled`.
 	bool drag;
 	bool totalled[CW_MAX_CARS];
+	// NFSUG-3DS (#96c): a car slot the caller marks a ghost meets no other car (no witness either
+	// way): a remote racer's puppet, which its owner's console drives. It still meets the track
+	// and the smokeables. Kept across coll_world_set_car; coll_world_init clears it.
+	bool ghost[CW_MAX_CARS];
 } CollWorld;
 
 // One car's part of a multi-car step.

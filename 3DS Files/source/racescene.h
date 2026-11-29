@@ -106,3 +106,22 @@ int racescene_world_timer(void);
 bool racescene_map_camera(float dir[3], u16* lookback);
 int racescene_num_cars(void);
 bool racescene_map_car(int i, float pos[3], u16* heading, float fwd[3]);
+
+// #96c, a race over the local wireless link. racescene_set_net before racescene_load: every
+// opponent is another console's car (a puppet: its owner's pad, pulled toward the pose its owner
+// sends; a ghost to the other cars), no intro NIS, 1 s countdown steps, and the grid holds after
+// the load until racescene_net_go (the server's START). racescene_net_slot: the car slot of the
+// event's driver k (opponent k - 1), -1 none. racescene_net_waiting: loaded and held.
+struct LanRaceState;
+void racescene_set_net(bool on);
+int racescene_net_slot(int driverIndex);
+bool racescene_net_waiting(void);
+void racescene_net_go(void);
+// A state from a puppet's owner, `age` seconds old; this console's own car (false: none).
+void racescene_net_state(int slot, const struct LanRaceState* st, float age);
+bool racescene_net_own(struct LanRaceState* st);
+// The puppet's console left (it brakes and stays), or finished (`ms` after START, a drift score).
+void racescene_net_left(int slot);
+void racescene_net_finish(int slot, u32 ms, u32 score);
+// This console's finish time, ms after the GO (-1 not finished).
+int racescene_own_finish_ms(void);

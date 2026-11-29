@@ -202,8 +202,44 @@ static const LanNet s_net = {
     n_peer_count, n_peer_alive, n_send, n_recv,
 };
 
-// NFSUG-3DS #96b: NFSU2-3DS's race link (lannet_race, over lanrace.h)
-// comes with the race over the link, #96c.
+// The race's (lanrace.h): by console id. The server's console c is its
+// wireless peer c - 1; a client talks to the server, console 0, alone.
+static int racePeer(int console)
+{
+    if (wireless_is_host())
+        return console >= 1 ? console - 1 : -1;
+    return console == 0 ? 0 : -1;
+}
+
+static int r_send(void *c, int console, uint8_t type, const void *data, size_t n,
+                  int reliable)
+{
+    (void)c;
+    lock();
+    const int peer = racePeer(console);
+    WlLink *l = peer >= 0 ? wireless_peer_link(peer) : NULL;
+    int r = l && wl_link_send(l, type, data, n, reliable);
+    unlock();
+    return r;
+}
+
+static int r_alive(void *c, int console)
+{
+    (void)c;
+    lock();
+    const int peer = racePeer(console);
+    int a = peer >= 0 && peer < wireless_peer_count() && wireless_peer_alive(peer);
+    unlock();
+    return a;
+}
+
+static const LanRaceNet s_raceNet = { NULL, r_send, r_alive };
+
+const LanRaceNet *lannet_race(void)
+{
+    return &s_raceNet;
+}
+
 
 const LanNet *lannet_wireless(WirelessLogFn log)
 {

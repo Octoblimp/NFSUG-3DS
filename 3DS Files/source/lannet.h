@@ -9,9 +9,14 @@
 #include <stdint.h>
 
 #include "lanlobby.h"
+#include "lanrace.h"
 
 // The LanNet for lanlobby_init. `log` is wireless.c's, for wireless_start.
 const LanNet *lannet_wireless(WirelessLogFn log);
+
+// The race's link (lanrace.h, #96c), by console id: the server's console c
+// is its wireless peer c - 1; a client talks to the server, console 0, alone.
+const LanRaceNet *lannet_race(void);
 
 // Once a frame on the LAN screens and in a LAN race: the link's packets
 // in and its ticks (wireless_pump), then the lobby's frame.

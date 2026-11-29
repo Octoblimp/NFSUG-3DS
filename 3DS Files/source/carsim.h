@@ -335,6 +335,10 @@ void  carsim_move_physics(CarSim* c, float dt);             // PhysicsMover::Mov
 // DynamicCollisionBody::Backup 0x80071448's write: position, rotation rows, P = v * mass.
 void  carsim_set_state(CarSim* c, const float pos[3], const float R[3][3], const float v[3]);
 void  carsim_set_position(CarSim* c, const float pos[3]);   // RigidBody +0x18
+// NFSUG-3DS (#96c): a remote racer's car pulled toward its owner's state -- the CG `pos`, the
+// forward / up rows `k` of the way (0..1), the world velocity and angular velocity `kv` of the way.
+void  carsim_net_pull(CarSim* c, const float pos[3], const float fwd[3], const float up[3], const float vel[3],
+                      const float w[3], float k, float kv);
 void  carsim_recompute_auxiliaries(CarSim* c);              // PhysicsMover::ComputeAuxiliaries
 // RigidBody::ApplyImpulseWithScaledInverseInertiaTensor 0x80191564 (world J, arm r from the CG).
 void  carsim_apply_impulse_scaled(CarSim* c, const float j[3], const float r[3], float scale);

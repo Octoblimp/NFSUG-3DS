@@ -11636,6 +11636,18 @@ static bool open_main_menu(u32 button) {
 	layout_screen();
 	find_options();
 	ulog("MU_Main: MU_Main_PC.fng, %d drawn widgets, %d options", g_orderCount, g_optionCount);
+	// PORT (the user, 2026-11-29): the Online button plays over the local wireless link (#96), so
+	// its label says so.
+	for (int i = 0; i < g_screen->widgetCount; i++) {
+		const FngWidget* w = &g_screen->widgets[i];
+		if (w->type != FNG_TYPE_STRING)
+			continue;
+		const char* t = widget_text(w);
+		if (t && (strcasecmp(t, "PLAY ONLINE") == 0 || strcasecmp(t, "ONLINE") == 0)) {
+			ulog("MU_Main: object %d \"%s\" -> \"LOCAL MULTIPLAYER\"", i, t);
+			fe_printf_at(i, "LOCAL MULTIPLAYER");
+		}
+	}
 	// GameMainMenuScreen ctor (0x800c0b10): FEngSetCurrentButton on the button of the current
 	// major game mode, UndergroundMode (0xD7BA6011) by default -- the top option; back from a
 	// mode's screen, that mode's.
@@ -19830,6 +19842,7 @@ static void ld_frame_flags(u8 flags, int line) {
 	ld_draw(0);
 	C2D_SceneBegin(s_botTarget);
 	ld_draw(1);
+	ol_pump();  // #96c: the link stays up while a race over it loads
 	C3D_FrameEnd(0);
 	gpuwatch_mark_queue();
 	gpuwatch_frame();
@@ -19993,6 +20006,136 @@ static void race_commit_high_scores(const QrRaceEvent* ev, int type) {
 
 static bool apt_take_pause_request(void);  // HOME and sleep, by main
 
+// ---- #96c: the race over the local wireless link (lanrace.c) ----
+// GO in an online room (ol_race_run): each racer's car to the server, the cars' table back to
+// every racer, the race loaded with the others' cars as puppets (racescene_set_net) and held on
+// the grid until every racer has loaded (START); then each frame this console's car goes out and
+// the others' come in (NFSU2-3DS #321c's state sync), finishes and leavers reliably. The results
+// rank by each console's own finish time.
+static LanRace g_lr;
+static bool g_lrInit;
+static struct {
+	bool on;                    // qr_run_race runs the race over the link
+	bool cars, start, abort;    // lanrace's events, as ol_pump took them
+	bool started;               // START handed to the race
+	bool loadedSent, finishSent;
+	u8 finished, left;          // a bit per console: its FINISH / LEFT came
+	u8 finishedDone, leftDone;  // and went to the race
+	int slot[LAN_CONSOLES];     // console -> the race's car slot, -1 none
+	bool got[LAN_CONSOLES];     // a state applied
+	u16 seq[LAN_CONSOLES];      // the last state applied
+	u32 startMs;                // osGetTime at START
+	u16 ownSeq;
+	bool mapped;                // slot[] made car slots (racescene_net_slot)
+} s_lrr;
+
+// ol_pump's, every frame: lanrace's frame (a server keeps relaying after its own race) and its
+// events into s_lrr.
+static void lr_pump(void) {
+	if (!g_lrInit || g_lr.stage == LANRACE_OFF)
+		return;
+	lanrace_frame(&g_lr, (u32)osGetTime());
+	LanRaceEvent e;
+	while (lanrace_event(&g_lr, &e)) {
+		switch (e.kind) {
+		case LANRACE_EV_CARS:
+			s_lrr.cars = true;
+			break;
+		case LANRACE_EV_START:
+			s_lrr.start = true;
+			s_lrr.startMs = (u32)osGetTime();
+			break;
+		case LANRACE_EV_FINISH:
+			if (e.console < LAN_CONSOLES)
+				s_lrr.finished |= (u8)(1u << e.console);
+			break;
+		case LANRACE_EV_LEFT:
+			if (e.console < LAN_CONSOLES)
+				s_lrr.left |= (u8)(1u << e.console);
+			ulog("Online race: console %u left", e.console);
+			break;
+		case LANRACE_EV_ABORT:
+			s_lrr.abort = true;
+			ulog("Online race: no race (too few racers, or the server's link went)");
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+// Before the race's update: LOADED once held on the grid, START, the others' finishes, leavers and
+// states. True: leave the race now (no START will come).
+static bool lr_race_pre(void) {
+	if (!s_lrr.on)
+		return false;
+	if (s_lrr.abort && !s_lrr.started) {
+		ulog("Online race: aborted before START -- back to the room");
+		return true;
+	}
+	if (!s_lrr.mapped && racescene_ready()) {  // the drivers' car slots (the grid's order)
+		s_lrr.mapped = true;
+		for (int c = 0; c < LAN_CONSOLES; c++)
+			if (s_lrr.slot[c] > 0) {
+				const int d = s_lrr.slot[c];
+				s_lrr.slot[c] = racescene_net_slot(d);
+				ulog("Online race: console %d is driver %d, car slot %d", c, d, s_lrr.slot[c]);
+			}
+	}
+	if (!s_lrr.mapped)
+		return false;
+	if (!s_lrr.loadedSent && racescene_net_waiting()) {
+		lanrace_loaded(&g_lr);
+		s_lrr.loadedSent = true;
+		ulog("Online race: loaded, on the grid -- START waited for");
+	}
+	if (s_lrr.start && !s_lrr.started) {
+		racescene_net_go();
+		s_lrr.started = true;
+	}
+	const u32 now = (u32)osGetTime();
+	for (int c = 0; c < LAN_CONSOLES; c++) {
+		const int slot = s_lrr.slot[c];
+		if (slot < 1 || c == g_lr.self)
+			continue;
+		const u8 bit = (u8)(1u << c);
+		if (((s_lrr.left & bit) || s_lrr.abort) && !(s_lrr.leftDone & bit)) {
+			racescene_net_left(slot);
+			s_lrr.leftDone |= bit;
+		}
+		if ((s_lrr.finished & bit) && !(s_lrr.finishedDone & bit)) {
+			racescene_net_finish(slot, g_lr.finishMs[c], g_lr.finishScore[c]);
+			s_lrr.finishedDone |= bit;
+		}
+		if ((g_lr.stIn & bit) && !(s_lrr.leftDone & bit) && (!s_lrr.got[c] || g_lr.st[c].seq != s_lrr.seq[c])) {
+			s_lrr.got[c] = true;
+			s_lrr.seq[c] = g_lr.st[c].seq;
+			racescene_net_state(slot, &g_lr.st[c], (float)(now - g_lr.stAt[c]) / 1000.0f);
+		}
+	}
+	return false;
+}
+
+// After the race's update: this console's car out, and its finish once.
+static void lr_race_post(void) {
+	if (!s_lrr.on || !s_lrr.started)
+		return;
+	LanRaceState st;
+	if (!racescene_net_own(&st))
+		return;
+	st.seq = ++s_lrr.ownSeq;
+	st.ms = (u32)osGetTime() - s_lrr.startMs;
+	lanrace_put_state(&g_lr, &st);
+	if (!s_lrr.finishSent) {
+		const int ms = racescene_own_finish_ms();
+		if (ms >= 0) {
+			lanrace_finished(&g_lr, (u32)ms, st.score);
+			s_lrr.finishSent = true;
+			ulog("Online race: finished in %d ms -- FINISH to the others", ms);
+		}
+	}
+}
+
 static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	s_pauseEv = ev;
 	// BeginGameFlowLoadingTrackCommon 0x8004985c (Speed.exe 0x4492c5): FEngStartInteraction
@@ -20131,7 +20274,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	// NotifyStartNewRace 0x800b89cc: CommitHighScoresPreRace, but not for the career's event 0
 	// (g_raceNoResults: FEDatabase mode 1 with GetEventNumber 0).
 	const int hsType = hs_race_type(ti_flags(ev->trackInfo));
-	if (!g_raceNoResults)
+	if (!g_raceNoResults && !s_lrr.on)  // #96c: a race over the link keeps no high scores
 		hs_commit_pre_race(hsType, false);
 	racescene_debug_finish_after((float)g_dbgFinishRace);
 	racescene_debug_auto_drive(g_dbgAutoDrive != 0);
@@ -20163,7 +20306,9 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 				g_dbgForceClose = true;
 				break;
 			}
-			const int act = post_frame(down);
+			int act = post_frame(down);
+			if (s_lrr.on && (act == POST_RESTART || act == POST_RESTART_EVENT || act == POST_NEXT_RACE))
+				act = POST_QUIT;  // #96c: over the link, the results lead back to the room
 			if (act == POST_RESTART) {
 				result = QR_RACE_RESTART;
 				break;
@@ -20175,7 +20320,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 			if (act == POST_QUIT)
 				break;
 		} else if (racescene_post_race()) {
-			if (!g_raceNoResults)
+			if (!g_raceNoResults && !s_lrr.on)
 				race_commit_high_scores(ev, hsType);
 			if (g_raceNoResults) {  // the career's event 0: no results (NeedToSeePostRaceResults)
 				ulog("RaceStarter: race over -- no post-race results for this event");
@@ -20213,7 +20358,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 				audioSfxHold(false);
 				model3d_pause_anims(false);
 				femusic_pause(false);
-				if (act == PAUSE_RESTART) {
+				if (act == PAUSE_RESTART && !s_lrr.on) {  // #96c: no restart over the link
 					gametips_enable_post_race();  // FEng_PauseMenu::NotificationMessage 0x800a5bd8
 					result = QR_RACE_RESTART;
 					break;
@@ -20244,8 +20389,11 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		// the AI driving the car home is not yet, so it coasts.
 		const u64 tB = svcGetSystemTick();
 		gpuwatch_stage("race update");
+		if (lr_race_pre())
+			break;
 		if (!paused)
 			racescene_update(dt, post ? 0 : held);
+		lr_race_post();
 		const u64 tC = svcGetSystemTick();
 		// PORT: the HUD stops with the post-race screens (retail's HUD there: not yet checked).
 		if (!paused && !post)
@@ -20991,12 +21139,13 @@ static bool run_quick_race(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 //   - in a game the details stay up: the creator's Start Game starts the countdown (lanlobby's
 //     five seconds), the others are ready once in, Cancel leaves (the creator's closes the game);
 //   - SELECT CAR is the Quick Race car select alone.
-// The race over the link is #96c; GO is noted and the game left.
+// GO: the race over the link (#96c, ol_race_run), then the room again.
 
 
 #define OL_PKG_MENU "MU_OnlineMenu.fng"
 #define OL_PKG_ROOMS "MU_OnlineGameModeSelect.fng"
 #define OL_PKG_ROOM "MU_OnlineGameRoom.fng"
+#define OL_PKG_RACE "OL:RACE"  // PORT (#96c): GO's race (ol_race_run)
 #define OL_BOX "MU_Online4PlayerGameDialogueBox.fng"
 #define OL_ROOM_ROWS 6
 #define OL_LIST_ROWS 10
@@ -21031,6 +21180,7 @@ static void ol_pump(void) {
 	if (!s_ol.init || !g_lan.on)
 		return;
 	lannet_frame(&g_lan, (u32)osGetTime());
+	lr_pump();  // #96c: the race's messages came in through the lobby's "other" hook
 	LanEvent e;
 	while (lanlobby_event(&g_lan, &e)) {
 		switch (e.kind) {
@@ -21128,10 +21278,6 @@ static void ol_note(u32 text) {
 	ok_dialog_open(text, HELP_OK, 1, 1, NULL);
 }
 
-static void ol_note_text(const char* text) {
-	ulog("Online: note \"%s\"", text);
-	ok_dialog_open(0, HELP_OK, 1, 1, text);
-}
 
 // ---- MU_OnlineMenu.fng ----
 
@@ -21610,7 +21756,7 @@ static const char* ol_room_events(void) {
 		     go->set.mode, go->set.track, go->set.laps, (unsigned long)go->seed);
 		ol_box_close();
 		lanlobby_leave_game(&g_lan);
-		ol_note_text("PORT: the race over local wireless comes next (TASKS.md #96c).");
+		return OL_PKG_RACE;  // #96c: ol_race_run
 	}
 	if (s_ol.closed) {
 		const LanResult r = (LanResult)(s_ol.closed - 1);
@@ -21743,6 +21889,162 @@ static void ol_create_from_qr(void) {
 	}
 }
 
+static void lr_other(void* ctx, int console, uint8_t type, const uint8_t* d, size_t n) {
+	(void)ctx;
+	if (g_lrInit)
+		lanrace_message(&g_lr, console, type, d, n);
+}
+
+// The race's event from GO's settings and the cars' table (#96c): the Quick Race Setup* of the
+// mode, this console's car as the player's, every other racer's car (its FECarConfig: its parts,
+// paint, vinyls and performance) as an opponent, each on its grid place. No AI; traffic as set
+// (each console's own). False: no car of this console's.
+static bool lr_build_event(QrRaceEvent* ev, const LanGo* go) {
+	memset(ev, 0, sizeof *ev);
+	const LanSettings* set = &go->set;
+	ev->raceType = set->mode;
+	ev->track = set->track;
+	ev->direction = set->reverse ? 1 : 0;
+	ev->trackInfo = ti_get(ev->track);
+	ev->pointToPoint = ev->trackInfo ? ti_point_to_point(ev->trackInfo) : 0;
+	ev->stream = ev->trackInfo ? ti_region(ev->trackInfo) : NULL;
+	ev->numPlayers = 1;
+	ev->field44 = g_qrField44;
+	ev->aiSkill = 1;
+	ev->catchUp = 0;
+	ev->traffic = set->mode == QR_DRIFT ? 0 : set->traffic;
+	ev->field18 = 1;
+	ev->transmission = g_qrTransmission;
+	ev->cameraPov = k_optDriveCamPov[g_optDriveCam & 3];
+	ev->drivingStyle = g_optStability;
+	switch (set->mode) {
+	case QR_SPRINT: ev->laps = 1; break;
+	case QR_LAPKO: ev->field18 = 3; ev->laps = 3; break;
+	case QR_DRAG: ev->laps = 2; ev->dragLength = 1; break;  // the options' default length
+	default: ev->laps = set->laps >= 1 && set->laps <= 10 ? set->laps : 2; break;
+	}
+	const u8* cfg = qr_current_config();
+	const u8* info = cfg ? cp_car_type_info(g_globalB, g_globalBLen, rd32le(cfg + 8)) : NULL;
+	char pname[32];
+	u32 pskin = 0, pwheel = 0;
+	if (!cfg || !info || !cp_resolve_config(g_globalB, g_globalBLen, cfg, 0, pname, ev->playerParts, &pskin, &pwheel))
+		return false;
+	ev->carHandle = rd32le(g_userProfile.state + UP_S_CARDB);
+	ev->carConfig = cfg;
+	ev->carName = (const char*)info;
+	ev->carTypeInfo = info;
+	const int own = lanrace_grid(&g_lr, g_lr.self);
+	ev->playerStart = (u8)(own >= 0 ? own + 1 : 1);
+	ev->player2Start = 0;
+	ev->numDrivers = 0;
+	ev->driverStart[ev->numDrivers++] = ev->playerStart;
+	for (int c = 0; c < LAN_CONSOLES; c++)
+		s_lrr.slot[c] = -1;
+	int taken[1 + OPP_MAX];
+	int nTaken = 0;
+	taken[nTaken++] = (int)rd32le(info + 0xc50);
+	ev->numOpponents = 0;
+	for (int g = 0; g < g_lr.racers && g < LAN_CONSOLES; g++) {
+		const int c = g_lr.console[g];
+		if (c == g_lr.self || c >= LAN_CONSOLES || !((g_lr.carIn >> c) & 1) || ev->numOpponents >= OPP_MAX)
+			continue;
+		const u8* oc = g_lr.car[c].cfg;
+		QrOpponent* o = &ev->opponents[ev->numOpponents];
+		memset(o, 0, sizeof *o);
+		u32 skin = 0, wheel = 0;
+		const u8* cti = cp_car_type_info(g_globalB, g_globalBLen, rd32le(oc + 8));
+		if (!cti || !cp_resolve_config(g_globalB, g_globalBLen, oc, 1, o->car, o->parts, &skin, &wheel)) {
+			ulog("Online race: console %d's car is not in this game's data -- it races without one", c);
+			continue;
+		}
+		const int k = ev->numOpponents;
+		char b[32];
+		snprintf(b, sizeof b, "DUMMY_SKIN%d", k + 2);  // each car its own composite names
+		o->skinHash = cp_hash(b);
+		snprintf(b, sizeof b, "DUMMY_WHEEL%d", k + 2);
+		o->wheelHash = cp_hash(b);
+		o->number = 100 + k;
+		o->start = g + 1;
+		o->skill = 0;
+		o->name = g_lr.car[c].name;
+		o->cti = cti;
+		o->carType = (int)rd32le(cti + 0xc50);
+		memcpy(o->spec, oc + 0x2e0, RI_SPEC_SIZE);
+		u8 spec[RI_SPEC_SIZE];
+		memcpy(spec, o->spec, sizeof spec);
+		o->perf = ri_rebuild_physics(cti, spec, &o->carClass);
+		taken[nTaken++] = o->carType;
+		ev->numOpponents++;
+		ev->driverStart[ev->numDrivers++] = (u8)o->start;
+		ulog("Online race: console %d (%s) in the %s, grid %d -- driver %d", c, o->name, o->car, g + 1, ev->numDrivers - 1);
+		s_lrr.slot[c] = ev->numDrivers - 1;  // the driver index for now; the car slot after the load
+	}
+	ev->numAI = ev->numOpponents;
+	ev->numTraffic = 0;
+	if (ev->traffic > 0)
+		ev->numTraffic = qr_add_traffic_cars(g_globalB, g_globalBLen, ev->trackInfo, ev->direction, ev->traffic, taken,
+		                                     nTaken, ev->trafficCars);
+	return true;
+}
+
+// GO in the room (#96c): this console's car to the server, the cars' table, then the race over the
+// link; the room again after it.
+static const char* ol_race_run(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
+	const LanGo go = *lanlobby_go(&g_lan);
+	if (!g_lrInit) {
+		lanrace_init(&g_lr, lannet_race(), ol_log);
+		g_lrInit = true;
+	}
+	lanlobby_set_other(&g_lan, lr_other, NULL);
+	memset(&s_lrr, 0, sizeof s_lrr);
+	static LanRaceCar own;
+	memset(&own, 0, sizeof own);
+	const u8* cfg = qr_current_config();
+	if (cfg)
+		memcpy(own.cfg, cfg, LANRACE_CFG_SIZE);
+	snprintf(own.name, sizeof own.name, "%s", ol_name());
+	lanrace_begin(&g_lr, &go, g_lan.self, g_lan.server, cfg ? &own : NULL, (u32)osGetTime());
+	ulog("Online race: GO -- console %d of %d racers, %s; the cars' table waited for", g_lan.self, go.racers,
+	     g_lan.server ? "the server" : "a racer");
+	// The table: the room stays up meanwhile (LANRACE_PATIENCE_MS at most).
+	bool alive = true;
+	while ((alive = aptMainLoop()) && !s_lrr.cars && !s_lrr.abort && g_lan.on && g_lr.stage != LANRACE_OFF) {
+		hidScanInput();
+		fe_tick();
+		frame_begin(top, bot);
+		draw_backdrop();
+		C2D_SceneBegin(bot);
+		draw_menu_bg();
+		draw_screen();
+		frame_end();
+	}
+	if (!alive)
+		return NULL;
+	if (!s_lrr.cars) {
+		lanrace_leave(&g_lr);
+		ol_note(0x172D3929u);  // "Lost Connection To Host"
+		return g_lan.on ? OL_PKG_ROOM : OL_PKG_ROOMS;
+	}
+	static QrRaceEvent ev;
+	if (!lr_build_event(&ev, &go)) {
+		ulog("Online race: no car of this console's -- out of the race");
+		lanrace_leave(&g_lr);
+		return OL_PKG_ROOM;
+	}
+	qr_log_event(&ev);
+	s_lrr.on = true;
+	racescene_set_net(true);
+	// qr_run_race's load maps the drivers to car slots (the grid's order): the puppets' slots.
+	const int r = qr_run_race(&ev, ev.carConfig, false);
+	racescene_set_net(false);
+	s_lrr.on = false;
+	lanrace_leave(&g_lr);
+	ulog("Online race: over (%d) -- back to the room", r);
+	if (app_closing())
+		return NULL;
+	return g_lan.on ? OL_PKG_ROOM : OL_PKG_ROOMS;
+}
+
 // MU_Main's PLAY ONLINE: the screens by package name until one goes back to the main menu.
 // False when the app is closing.
 static bool run_online(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
@@ -21767,6 +22069,8 @@ static bool run_online(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 			next = ol_rooms_run(top, bot);
 		} else if (strcmp(pkg, OL_PKG_ROOM) == 0) {
 			next = ol_room_run(top, bot);
+		} else if (strcmp(pkg, OL_PKG_RACE) == 0) {
+			next = ol_race_run(top, bot);
 		} else if (strcmp(pkg, OL_PKG_CREATE) == 0) {
 			if (g_lan.on)
 				ol_create_from_qr();

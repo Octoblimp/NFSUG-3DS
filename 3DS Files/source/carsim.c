@@ -2549,6 +2549,43 @@ void carsim_set_state(CarSim* c, const float pos[3], const float R[3][3], const 
 		c->P[k] = v[k] * c->info.mass;
 }
 
+// NFSUG-3DS (#96c, NFSU2-3DS's carsim_net_pull): a remote racer's car pulled toward its owner's
+// last state. The CG and the forward / up rows go `k` of the way, the momenta `kv` of the way to
+// m v and to the angular momentum of w (L = R^T I R w: the body-frame w through the inverse of the
+// step's own inverse inertia), then the auxiliaries as after a collision's backup.
+void carsim_net_pull(CarSim* c, const float pos[3], const float fwd[3], const float up[3], const float vel[3],
+		const float w[3], float k, float kv) {
+	k = clampf(k, 0.0f, 1.0f);
+	kv = clampf(kv, 0.0f, 1.0f);
+	float f[3], u[3], l[3];
+	for (int i = 0; i < 3; i++) {
+		c->pos[i] += k * (pos[i] - c->pos[i]);
+		f[i] = c->R[0][i] + k * (fwd[i] - c->R[0][i]);
+		u[i] = c->R[2][i] + k * (up[i] - c->R[2][i]);
+	}
+	cross3(l, u, f);  // left = up x forward
+	if (len3(f) > 1e-3f && len3(l) > 1e-3f) {
+		memcpy(c->R[0], f, sizeof f);
+		memcpy(c->R[1], l, sizeof l);
+		orthonormalize(c->R);
+	}
+	float wv[3];
+	for (int i = 0; i < 3; i++) {
+		c->P[i] = (c->v[i] + kv * (vel[i] - c->v[i])) * c->info.mass;
+		wv[i] = c->w[i] + kv * (w[i] - c->w[i]);
+	}
+	float I[3][3];
+	if (inv3(I, c->zDamp ? c->invIz : c->invI)) {
+		float wb[3], lb[3];
+		to_car(c, wb, wv);
+		// rb_aux: wb[j] = sum_i lb[i] * ii[i][j], so lb[i] = sum_j wb[j] * I[j][i].
+		for (int i = 0; i < 3; i++)
+			lb[i] = wb[0] * I[0][i] + wb[1] * I[1][i] + wb[2] * I[2][i];
+		to_world(c, c->L, lb);
+	}
+	mover_aux(c);
+}
+
 // DynamicCollisionBody::SetPosition 0x80075950: RigidBody +0x18 only.
 void carsim_set_position(CarSim* c, const float pos[3]) {
 	memcpy(c->pos, pos, sizeof c->pos);

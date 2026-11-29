@@ -1679,6 +1679,7 @@ static void maybe_create_witnesses(CollWorld* w, int slot) {
 		// the other cars, then the track bodies, then the smokeables
 		const int h = j < 0 ? CW_CAR_HANDLE(-1 - j) : j < CW_MAX_BODIES ? j : CW_SMOKE_HANDLE(j - CW_MAX_BODIES);
 		if (h == self || (is_track(h) && !w->body[h].used) || (h < 0 && !hcar(w, h)->used) ||
+		    (h < 0 && (w->ghost[slot] || w->ghost[-1 - j])) ||  // NFSUG-3DS (#96c): a ghost
 		    (is_smoke(h) && !hsmoke(w, h)->used))
 			continue;
 		float mn[2], mx[2];

@@ -97,6 +97,7 @@
 #include "worldobj.h"
 #include "smokeable.h"
 #include "jumpcam.h"
+#include "lanrace.h"
 #include "testinput.h" // last: routes the hid calls through the test hook
 
 #define CAM_ASPECT (400.0f / 240.0f)
@@ -237,6 +238,19 @@ static TopoCoord s_groundCoord;  // the shadow's
 // racer's Car. Their driver is the AI (aidriver.c: AIDriver / PsychoDriver, opponents_pre).
 static CarSim s_oppSim[RACE_MAX_CARS];
 static bool s_oppOn[RACE_MAX_CARS];
+// #96c, a race over the local wireless link (racescene_set_net): every opponent is a puppet --
+// another console's car, driven here on its owner's pad and pulled toward the pose its owner
+// sends (carsim_net_pull, NFSU2-3DS #321c's). Puppets are ghosts to the other cars (CollWorld's
+// ghost[]), have no AIDriver (only an Avoidable, as the player's), and the race holds on the grid
+// until the server's START (racescene_net_go).
+static bool s_netWanted, s_netOn, s_netHold;
+static bool s_netPuppet[RACE_MAX_CARS], s_netGot[RACE_MAX_CARS], s_netLeft[RACE_MAX_CARS];
+static CarSimInput s_netIn[RACE_MAX_CARS];
+static AiAvoidable s_netAv[RACE_MAX_CARS];
+static int s_netFinishMs[RACE_MAX_CARS];  // the owner's FINISH, ms after START (-1 none)
+static u32 s_netScore[RACE_MAX_CARS];     // a drift race's points (the state's, then FINISH's)
+static CarSimInput s_netPin;              // this console's pad this frame (racescene_net_own)
+static int s_driver[RACE_MAX_CARS];       // car slot -> the event's driver (0 the player)
 // Each opponent's CarCollisionBody (COLL_DRIVER_AI) and its car's collision volumes buffer, as
 // the player's s_body / s_cvBuf; it is car slot i of the race's one CollWorld (s_big->coll, the
 // player's slot 0), so the cars collide with the track and with each other (cars_step).
@@ -599,6 +613,13 @@ static void opponents_ai_init(void) {
 	for (int i = 1; i < s_numCars && i < RACE_MAX_CARS; i++) {
 		if (!s_oppOn[i] || !tr_ready())
 			continue;
+		if (s_netPuppet[i]) {  // #96c: another console's car, as the AI sees a human's
+			ai_avoidable_init(&s_netAv[i], &s_oppSim[i], NULL, AI_DRIVER_HUMAN, s_oppCollOn[i] ? s_oppBody[i].bbMin : NULL,
+			                  s_oppCollOn[i] ? s_oppBody[i].bbMax : NULL, &s_tpc[i].dist);
+			ai_world_add_avoidable(&s_aiWorld, &s_netAv[i]);
+			rlog("net car %d: a puppet (driver %d)", i, s_driver[i]);
+			continue;
+		}
 		ai_init(&s_ai[i], &s_aiWorld, &s_oppSim[i], s_oppClass[i], s_oppSkill[i], n++, 0.0f);
 		if (s_oppCollOn[i])
 			ai_set_bounding_box(&s_ai[i], s_oppBody[i].bbMin, s_oppBody[i].bbMax);
@@ -1316,6 +1337,56 @@ static void coll_fx_hook(void* ctx, int ta, int tb, const float p[3], const floa
 		particles_terrain_effect(PTE_IMPACT, t, clamp01((jl - mn) / (mx - mn)), p, NULL);
 }
 
+// #96c: the results over the link, by each owner's word -- a puppet's finish time (or a drift
+// race's points) as its console sent it, this console's own as the race has it; a car whose
+// owner never sent FINISH goes after those that did, in the race's order. Ranks follow.
+static void net_rerank(void) {
+	const bool drift = s_race.params.drift;
+	const int laps = s_race.laps > 0 && s_race.laps <= 10 ? s_race.laps : 10;
+	int key[RACE_MAX_CARS];   // 0 its finish known, 1 not
+	long val[RACE_MAX_CARS];  // ticks (lower first) or -points
+	for (int j = 0; j < s_stats.count && j < RACE_MAX_CARS; j++) {
+		RaceStatsEntry* e = &s_stats.e[j];
+		const int slot = e->car;
+		const bool puppet = slot > 0 && slot < RACE_MAX_CARS && s_netPuppet[slot];
+		key[j] = 1;
+		val[j] = j;
+		if (puppet && s_netFinishMs[slot] >= 0) {
+			key[j] = 0;
+			if (drift) {
+				val[j] = -(long)s_netScore[slot];
+				e->lapScoreSum[laps] = (int)s_netScore[slot];
+			} else {
+				val[j] = (long)s_netFinishMs[slot] * 4;
+				e->raceTime = s_netFinishMs[slot] * 4;
+			}
+			e->status = RACE_FINISH_COMPLETED;
+		} else if (!puppet && e->status == RACE_FINISH_COMPLETED) {
+			key[j] = 0;
+			val[j] = drift ? -(long)e->lapScoreSum[laps] : (long)e->raceTime;
+		}
+	}
+	for (int a = 1; a < s_stats.count && a < RACE_MAX_CARS; a++)  // insertion sort, stable
+		for (int b = a; b > 0; b--) {
+			const bool swap = key[b] < key[b - 1] || (key[b] == 0 && key[b - 1] == 0 && val[b] < val[b - 1]);
+			if (!swap)
+				break;
+			RaceStatsEntry t = s_stats.e[b];
+			s_stats.e[b] = s_stats.e[b - 1];
+			s_stats.e[b - 1] = t;
+			int tk = key[b]; key[b] = key[b - 1]; key[b - 1] = tk;
+			long tv = val[b]; val[b] = val[b - 1]; val[b - 1] = tv;
+		}
+	for (int j = 0; j < s_stats.count && j < RACE_MAX_CARS; j++) {
+		s_stats.e[j].rank = j + 1;
+		for (int k = 0; k < s_race.numCars; k++)
+			if (s_race.cars[k].car == s_stats.e[j].car)
+				s_race.cars[k].finishRank = (int8_t)(j + 1);
+		rlog("net results: %d. car %d (%s) %ld", j + 1, s_stats.e[j].car,
+		     key[j] ? "no word from its console" : "finished", drift ? -val[j] : (long)s_stats.e[j].raceTime);
+	}
+}
+
 // The opponents' half of Car::Move after the move: an AI car's reset request, then what the race
 // and the renderer read off each car, as player_post does.
 static void opponents_post(void) {
@@ -1456,6 +1527,22 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		s_carOrigin[i][2] = pos[2] + carrender_ride_height(s_car[i]);
 	}
 	coll_world_init(&s_big->coll, NULL);  // the cars' bodies: player_car_init / opponent_car_init
+	// #96c: a race over the link -- every opponent another console's puppet, a ghost to the cars.
+	s_netOn = s_netWanted;
+	s_netHold = s_netWanted;
+	memset(s_netPuppet, 0, sizeof s_netPuppet);
+	memset(s_netGot, 0, sizeof s_netGot);
+	memset(s_netLeft, 0, sizeof s_netLeft);
+	memset(s_netIn, 0, sizeof s_netIn);
+	memset(&s_netPin, 0, sizeof s_netPin);
+	memset(s_netScore, 0, sizeof s_netScore);
+	for (int i = 0; i < RACE_MAX_CARS; i++) {
+		s_driver[i] = i < s_numCars ? driver[i] : -1;
+		s_netFinishMs[i] = -1;
+		s_netPuppet[i] = s_netOn && i > 0 && i < s_numCars;
+		if (i < CW_MAX_CARS)
+			s_big->coll.ghost[i] = s_netPuppet[i];
+	}
 	s_big->coll.impulseHook = style_collision_hook;  // Collision::AddImpulse's style points
 	s_big->coll.fxHook = coll_fx_hook;               // and its sparks and smoke (#100)
 	s_pfxRaceType = ev->raceType;
@@ -1502,6 +1589,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	rp.laps = ev->laps;
 	rp.numPlayers = ev->numPlayers;
 	rp.finishParam = ev->dragLength;
+	rp.online = s_netOn;  // the countdown's 1 s steps (#96c)
 	rp.drag = ev->raceType == QR_DRAG;
 	rp.drift = ev->raceType == QR_DRIFT;
 	race_clock_reset(&s_clock);  // ResetWorldTime, as the race loads
@@ -1577,7 +1665,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	jumpcam_reset();
 	s_nisMarker = ev->dragLength;
 	s_endOn = false;
-	if (s_introWanted && s_simOn && !s_drag && nis_load(gameDir)) {
+	if (s_introWanted && !s_netOn && s_simOn && !s_drag && nis_load(gameDir)) {
 		topo_coord_init(&s_big->nisCoord);
 		const int sec = s_dbgNis > 0 ? s_dbgNis : nis_pick_intro(s_numCars, ev->playerStart, rand());
 		if (sec && nis_begin(sec, ev->direction != 0, ev->dragLength)) {
@@ -1738,7 +1826,9 @@ static void race_step(float dt) {
 		// IsLoadingInProgress: the ending NIS's sections (PORT: the camera's, at most 10 s more).
 		const bool streaming = s_endOn && s_rcNext == RC_POST_RACE && s_rcLoadingSecs < 12.0f &&
 		                       trackworld_current_pending() > 0;
-		if (s_rcLoadingSecs > 2.0f && !streaming) {
+		// #96c: over the link, the grid holds until the server's START (racescene_net_go).
+		const bool netHold = s_netOn && s_netHold && s_rcNext == RC_RACE_IN_PROGRESS;
+		if (s_rcLoadingSecs > 2.0f && !streaming && !netHold) {
 			if (s_rcNext == RC_POST_RACE && s_endOn)
 				rlog("RaceCoordinator: loading done after %.1f s -- post-race, the ending NIS", (double)s_rcLoadingSecs);
 			if (s_rcNext == RC_POST_RACE) {  // ProcessRaceStage state 8: EnterPostRace
@@ -1818,6 +1908,8 @@ static void race_step(float dt) {
 		if (style_debug_apply() > 0)
 			rlog("PORT test hook: DebugStylePoints -- %d style points in all now", style_race_points());
 		racestats_construct(&s_stats, &s_race, s_race.params.drift ? &dr : NULL);
+		if (s_netOn)
+			net_rerank();
 		for (int i = 0; i < s_stats.count; i++)  // Construct 0x800ba2f8 / 0x800ba30c: the human's
 			if (s_stats.e[i].player == 0) {
 				s_stats.e[i].stylePoints = (float)style_race_points();
@@ -1829,7 +1921,7 @@ static void race_step(float dt) {
 			rlog("FinishedRaceStatsEntry: car %d rank %d status %d, top %.1f m/s, avg %.1f m/s",
 			     s_stats.e[i].car, s_stats.e[i].rank, s_stats.e[i].status,
 			     (double)s_stats.e[i].topSpeed, (double)s_stats.e[i].avgSpeed);
-		if (s_race.params.drift)  // CalculateUnofficialResultsRace's AddFakeDrifter(100..102)
+		if (s_race.params.drift && !s_netOn)  // CalculateUnofficialResultsRace's AddFakeDrifter(100..102)
 			for (int id = 100; id < 103; id++)
 				racestats_add_fake_drifter(&s_stats, id, drift_leaderboard_pos(id));
 		const RacingCar* rc = race_car(&s_race, 0);
@@ -1895,6 +1987,120 @@ void racescene_debug_nis(int section) {
 
 void racescene_debug_finish_after(float secs) {
 	s_dbgFinishSecs = secs;
+}
+
+// #96c: the race over the link.
+void racescene_set_net(bool on) {
+	s_netWanted = on;
+}
+
+int racescene_net_slot(int driverIndex) {
+	for (int i = 1; i < s_numCars && i < RACE_MAX_CARS; i++)
+		if (s_driver[i] == driverIndex)
+			return i;
+	return -1;
+}
+
+bool racescene_net_waiting(void) {
+	return s_ready && s_netOn && s_netHold && s_rcState == RC_LOADING && s_rcLoadingSecs > 2.0f;
+}
+
+void racescene_net_go(void) {
+	if (s_netOn && s_netHold) {
+		s_netHold = false;
+		rlog("net: START -- the countdown");
+	}
+}
+
+// A state from car `slot`'s owner, `age` seconds old: its pad for the puppet's RealDriver, and the
+// pull toward its pose run on as far as the age (at most 0.25 s). NFSU2-3DS #321c's pull: the
+// first state or one past 60 m away snaps; past 6 m half; else 0.35 of the pose, 0.7 of the motion.
+void racescene_net_state(int slot, const LanRaceState* st, float age) {
+	if (!s_ready || slot < 1 || slot >= s_numCars || slot >= RACE_MAX_CARS || !s_netPuppet[slot] || s_netLeft[slot])
+		return;
+	CarSimInput* in = &s_netIn[slot];
+	memset(in, 0, sizeof *in);
+	in->steer = (float)st->steer / 32767.0f;
+	in->throttle = (float)st->thr / 255.0f;
+	in->brake = (float)st->brake / 255.0f;
+	in->ebrake = (st->flags & LANRACE_ST_EBRAKE) ? 1.0f : 0.0f;
+	in->nitrous = (st->flags & LANRACE_ST_NITROUS) != 0;
+	s_netScore[slot] = st->score;
+	if (age < 0.0f)
+		age = 0.0f;
+	if (age > 0.25f)
+		age = 0.25f;
+	float pos[3];
+	for (int k = 0; k < 3; k++)
+		pos[k] = st->pos[k] + st->vel[k] * age;
+	CarSim* c = &s_oppSim[slot];
+	const float dx = pos[0] - c->pos[0], dy = pos[1] - c->pos[1], dz = pos[2] - c->pos[2];
+	const float d2 = dx * dx + dy * dy + dz * dz;
+	float k = 0.35f, kv = 0.7f;
+	if (!s_netGot[slot] || d2 > 60.0f * 60.0f)
+		k = kv = 1.0f;
+	else if (d2 > 6.0f * 6.0f) {
+		k = 0.5f;
+		kv = 1.0f;
+	}
+	if (!s_netGot[slot])
+		rlog("net car %d: first state (%.1f m off)", slot, (double)sqrtf(d2));
+	s_netGot[slot] = true;
+	carsim_net_pull(c, pos, st->fwd, st->up, st->vel, st->w, k, kv);
+}
+
+bool racescene_net_own(LanRaceState* st) {
+	if (!s_ready || !s_simOn)
+		return false;
+	memset(st, 0, sizeof *st);
+	const CarSim* c = &s_sim;
+	for (int k = 0; k < 3; k++) {
+		st->pos[k] = c->pos[k];
+		st->fwd[k] = c->R[0][k];
+		st->up[k] = c->R[2][k];
+		st->vel[k] = c->v[k];
+		st->w[k] = c->w[k];
+	}
+	const CarSimInput* in = &s_netPin;
+	const float steer = in->steer < -1.0f ? -1.0f : in->steer > 1.0f ? 1.0f : in->steer;
+	st->steer = (int16_t)(steer * 32767.0f);
+	st->thr = (uint8_t)(clamp01(in->throttle) * 255.0f + 0.5f);
+	st->brake = (uint8_t)(clamp01(in->brake) * 255.0f + 0.5f);
+	st->flags = (in->ebrake > 0.5f ? LANRACE_ST_EBRAKE : 0) | (in->nitrous ? LANRACE_ST_NITROUS : 0) |
+	            (in->manual ? LANRACE_ST_MANUAL : 0) | (car_is_blinking(0) ? LANRACE_ST_BLINKING : 0);
+	const RacingCar* rc = race_car(&s_race, 0);
+	if (rc && rc->finishReason != 0)
+		st->flags |= LANRACE_ST_FINISHED;
+	st->gear = (int8_t)carsim_gear(c);
+	st->rpm = (uint16_t)(c->displayRpm > 0.0f ? c->displayRpm : 0.0f);
+	st->lap = rc && rc->lapsDone > 0 ? (uint8_t)rc->lapsDone : 0;
+	const float ds = s_race.params.drift ? drift_player_score() : 0.0f;
+	st->score = ds > 0.0f ? (u32)ds : 0;
+	return true;
+}
+
+void racescene_net_left(int slot) {
+	if (slot < 1 || slot >= RACE_MAX_CARS || !s_netPuppet[slot])
+		return;
+	s_netLeft[slot] = true;
+	memset(&s_netIn[slot], 0, sizeof s_netIn[slot]);
+	s_netIn[slot].brake = 1.0f;
+	rlog("net car %d: its console left -- it stops", slot);
+}
+
+void racescene_net_finish(int slot, u32 ms, u32 score) {
+	if (slot < 1 || slot >= RACE_MAX_CARS || !s_netPuppet[slot])
+		return;
+	s_netFinishMs[slot] = (int)ms;
+	s_netScore[slot] = score;
+	rlog("net car %d: finished in %u ms (score %u)", slot, (unsigned)ms, (unsigned)score);
+}
+
+int racescene_own_finish_ms(void) {
+	const RacingCar* rc = s_ready ? race_car(&s_race, 0) : NULL;
+	if (!rc || rc->finishReason == 0 || s_race.stage < RACE_STAGE_RACING)
+		return -1;
+	return rc->raceTime / 4;  // 4000 ticks a second
 }
 
 void racescene_set_intro_nis(bool on) {
@@ -2584,7 +2790,7 @@ static void cars_step(float dt, const CarSimInput* pin, bool opp) {
 			if (!s_oppOn[i])
 				continue;
 			st[i].sim = &s_oppSim[i];
-			st[i].in = s_aiOn[i] ? NULL : &s_stand;  // NULL: no RealDriver::Drive
+			st[i].in = s_aiOn[i] ? NULL : s_netPuppet[i] ? &s_netIn[i] : &s_stand;  // NULL: no RealDriver::Drive
 			st[i].probe = ground_probe;
 			st[i].user = &s_big->oppProbe[i];
 		}
@@ -3014,6 +3220,7 @@ void racescene_update(float dt, u32 held) {
 	player_reset_button(down);  // the joy handler runs before the car moves
 	CarSimInput pin;
 	const bool pOn = player_pre(held, down, &pin, dt);
+	s_netPin = pOn ? pin : (CarSimInput){ 0 };  // #96c: racescene_net_own's pad
 	s_playerBrake = !pOn ? 0.0f : s_playerAiDriving ? s_playerAi.pd.brake : pin.brake;
 	const bool oOn = opponents_pre(dt);
 	cars_step(dt, pOn ? &pin : NULL, oOn);
