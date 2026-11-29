@@ -3214,6 +3214,34 @@ bool racescene_manual(void) {
 	return s_manual;
 }
 
+// The pause menu's options (main.c, PauseOptionsMenu): ToggleTransmission 0x800ccd94's
+// RealDriver::SetManualTransmission, ToggleHandling's driving style (Player +0x22, Car +0x3fc) and
+// ScrollDriveCamera 0x800cc5a4's Player::SetCameraMoverPovType (when the car's CameraInfo has the
+// POV: GetPov).
+void racescene_set_manual(bool on) {
+	s_manual = on;
+	rlog("pause options: %s transmission", on ? "manual" : "automatic");
+}
+
+void racescene_set_driving_style(int style) {
+	if (s_ready)
+		carsim_set_driving_style(&s_sim, style);
+	rlog("pause options: driving style %d", style);
+}
+
+int racescene_camera_pov(void) {
+	return s_ready ? s_dcam.povType : -1;
+}
+
+void racescene_set_camera_pov(int pov) {
+	if (!s_ready)
+		return;
+	DriveCamPov p;
+	if (drivecam_get_pov(s_dcam.cameraInfo, pov, &p))
+		drivecam_set_pov(&s_dcam, pov);
+	rlog("pause options: camera POV %d%s", pov, s_dcam.povType == pov ? "" : " (the car has none)");
+}
+
 const char* racescene_status(void) {
 	return s_ready ? s_status : "";
 }

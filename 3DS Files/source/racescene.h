@@ -90,6 +90,12 @@ bool racescene_debug_camera(void);
 // Player +0x20, the HUD mode the HUD button cycles (0 full, 1 the map, 3 the gauges, 2 none).
 int racescene_hud_mode(void);
 bool racescene_manual(void);
+// The pause menu's options (MU_PauseOptions_PC.fng): the player's transmission, driving style
+// (stability control) and drive camera POV, live.
+void racescene_set_manual(bool on);
+void racescene_set_driving_style(int style);
+int racescene_camera_pov(void);
+void racescene_set_camera_pov(int pov);
 
 // NFSUG-3DS (#63): what the HUD track map (trackmap.c) reads. The race's TrackInfo record; the
 // World timer (ticks, 4000 a second); the player view's camera direction and lookback angle

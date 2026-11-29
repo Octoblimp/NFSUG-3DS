@@ -458,6 +458,11 @@ static u8* g_globalB; // GLOBALB's: GenericDialog.fng, GenericOKDialog.fng, HELP
 static u32 g_globalBLen;
 static u8* g_inGameB; // INGAMEB's: the race's packages (MU_Pause_PC.fng, the HUD, the post-race screens)
 static u32 g_inGameBLen;
+// The pause menu's options packages: MU_PauseOptionsSelector.fng and MU_PauseOptions_PC.fng are
+// 0x30203 chunks (not compressed) of INGAMEB.BUN, not INGAMEB.LZC; pause_options_load copies
+// their chunks here while the pause menu is open.
+static u8* g_inGameBRaw;
+static u32 g_inGameBRawLen;
 
 #define STATUS_LINES 16
 static char g_status[STATUS_LINES][64];
@@ -812,6 +817,8 @@ static bool load_screen(const char* name) {
 	const u8* raw = NULL;  // a 0x30203 package (not compressed): GLOBALB's loading screens
 	if (!chunk && g_globalB)
 		raw = find_raw_package(g_globalB, 0, g_globalBLen, name, &size, 0);
+	if (!chunk && !raw && g_inGameBRaw)  // the pause menu's options (INGAMEB.BUN)
+		raw = find_raw_package(g_inGameBRaw, 0, g_inGameBRawLen, name, &size, 0);
 	if (!chunk && !raw) {
 		status("%s: not in FRONTB, GLOBALB or INGAMEB", name);
 		return false;
@@ -14950,7 +14957,7 @@ static void qr_draw_loading(const FfnFont* f);
 // its 0x7E9CCC8F quits. A choice first starts the Screen group's (0x798C7EFF) "FadeOut" (0x4ce5f0)
 // and acts on the tick (0xC98356BA) once it has run (0x4f6c80: the object's script is FadeOut and
 // its time is within its length).
-// Not yet: the options (MU_PauseOptions_PC.fng); the greyed rows (0x4cdb60 greys Restart online,
+// Options opens MU_PauseOptionsSelector.fng (below). Not yet: the greyed rows (0x4cdb60 greys Restart online,
 // 0x4cda80 greys Options on a player flag); the two-player restart text (0xB6583410) and the
 // tournament's / career's quit texts (0x0A1048AB, 0x5FCA71B2, 0x7E9CCC8F); retail's back check
 // 0x438840. PORT: the D-pad moves between the rows, A clicks, B / START is back, a tap clicks.
@@ -14966,6 +14973,545 @@ static bool fe_script_running(int obj, u32 hash) {
 		return false;
 	const int sc = g_fes.obj[obj].script;
 	return sc >= 0 && g_screen->scripts[sc].hash == hash && g_fes.obj[obj].time <= (s32)g_screen->scripts[sc].len;
+}
+
+// ---- the pause menu's options (MU_PauseOptionsSelector.fng, MU_PauseOptions_PC.fng) ----------
+// MU_Pause_PC's Options (Speed.exe 0x4cdca0) sets the category (0x777cb8; GC DAT_8033c4f8) to -1
+// and switches to MU_PauseOptionsSelector.fng: PauseOptionsSelectorMenu (GC ctor 0x800d06b8, PC
+// 0x4c2630, vtable 0x6c56b8) makes Debug (and Button_8) unselectable and invisible, and offline
+// shows 0xCDA0A66D and makes it a button (online it greys it). Its NotificationMessage (GC
+// 0x800d084c): a click (0x0C407210) on Audio 0x0272D751, Camera 0x541307A8, Car 0x00009955,
+// Controller 0x7F007E43, Display 0x368A0075 or Hud 0x0000B120 (Debug 0x02A053C6, hidden) sets the
+// category 0..5 (7) and pushes the options page (the PC's MU_PauseOptions_PC.fng, screen table
+// 0x6f9f50: ctor 0x4bd8a0 -> 0x4bd900, vtable 0x6c56c8, NotificationMessage 0x4bdd10, Setup
+// 0x4c0b60); back (0x911AB364) goes to MU_Pause.fng again.
+// PauseOptionsMenu (GC 0x800cbab4 / 0x800cef40; the PC's Setup 0x4c0b60) hides rows 1..10 and the
+// five sliders, then the category's Setup* shows its rows (SetupSingleButton: OptionName_n,
+// OptionText_n and, with a value, OptionData_n; the PC's 0x4c13b0 and 0x4c1470 also the arrows and
+// buttons) and DrawOptionTitle puts "MU_PAUSE_<category>" (FEHashUpper) in OptionTitle. Each row's
+// name goes in OptionNametext_n ("%s%1d" with "OptionNametext_"), its value in OptionData_n. Left
+// (0x9120409E) and right (0xB5971BF1) on OptionName_n run the row's handler, which changes the
+// player's own settings live (and the profile's copy), redraws and sounds
+// (TranslateLeftRightIntoSound(msg, 10, 11)). Back (0xB5AF2461; the PC's) goes to the selector.
+// The rows (one player, offline; GC Setup*):
+//   Audio      Master 0xD677FCF8, Music 0x1283F74E, Speech 0x13B655C5: cSliders, 0..1 by 0.1
+//              (the PC's be230 / be0c0 / be3a0 set 0x7588fc / 0x758904 / 0x758900 and
+//              UpdateVolumes); PORT: their SliderBase_4 / _5 / _3 by where the bases sit (rows 1,
+//              2, 3), the ctor's names being lost in the PC decompile.
+//   Camera     Favorite Drive Camera 0xCADB45D2 (ScrollDriveCamera 0x800cc5a4: the profile's
+//              index 0..2, 0..3 in a drift race, and the player's POV from it, SetCameraMoverPovType
+//              when the car has it; DrawDriveCamera prints the player's POV), Jump Cameras
+//              0xEE3EA0D4 (Slider_1 on SliderBase_1, as the front end's).
+//   Car        Transmission 0x30003D27 (ToggleTransmission 0x800ccd94: the player's RealDriver
+//              SetManualTransmission, 0 <-> 1, not the profile), Stability Control 0x15AA8262
+//              (ToggleHandling 0x800ccfa4: the player's driving style and the profile's). A drag
+//              race has Damage 0x574DD47C alone (DrawDamage: On / Off by DAT_802f571c);
+//              PORT: no car damage, so the row shows Off, greyed.
+//   Controller Vibration 0x358CDBD4 (the PC's Force Feedback, 0x4bf0c0); PORT: greyed, as the
+//              front end's, no rumble on a 3DS.
+//   Display    Gauges 0x5E51CAB9 (ToggleGauges 0x800cd65c), then (not in a drag race) the Track
+//              Map 0xD67D2086 (ScrollTrackMap 0x800cd7f0, the front end's row). Not here: the PC's
+//              row 2 (PC_Customize_Graphics.fng, 0x4bf770; the 3DS has no such settings in a race)
+//              and Rearview 0xD02C18BC (a bumper camera's mirror; the port draws none).
+//   Hud        by race (SetupHud 0x800cfaac): Split Time 0xE6ADC177 (CycleSplitTime -1 / +1 over
+//              0..4), Position 0xB97124D2, Leader Board 0xA9877C52, Lap Info 0xCD432BE5, Score
+//              0x51493C59 -- drag: split, position, score; drift: all five; free run: split, lap
+//              info on a track without TrackInfo +0x74 bit 4; +0x74 bit 4: split, position, leader
+//              board, score; a time trial (RaceParameters +0x24 set): split, position, score;
+//              else all five.
+// PORT: the D-pad moves and changes (A also changes a row), B goes back, a tap on a selector row
+// clicks it; the .opt is written when the options close.
+enum { PO_NONE, PO_MASTER, PO_MUSIC, PO_SPEECH, PO_DRIVECAM, PO_JUMPCAM, PO_TRANSMISSION, PO_STABILITY,
+	PO_DAMAGE, PO_VIBRATION, PO_GAUGES, PO_TRACKMAP, PO_SPLIT, PO_POSITION, PO_LEADERBOARD, PO_LAPINFO,
+	PO_SCORE };
+#define PO_ROWS 5
+#define PO_CATEGORIES 6
+static struct {
+	int sub;               // 0 the pause menu, 1 the selector, 2 a category's page
+	int category;          // 0 Audio .. 5 Hud
+	int selObj[PO_CATEGORIES];
+	int row[PO_ROWS], rowObj[PO_ROWS], rows, cur;
+	CSlider vol[3];        // Master, Music, Speech
+	bool changed;
+} s_po;
+static const QrRaceEvent* s_pauseEv;  // the race being paused (qr_run_race)
+
+// Copies INGAMEB.BUN's 0x30203 package chunks named `names` (with their headers) into
+// g_inGameBRaw, walking the file's chunks without reading the rest.
+static void po_collect(FILE* f, u32 o, u32 end, int depth) {
+	static const char* const names[] = { "MU_PauseOptionsSelector.fng", "MU_PauseOptions_PC.fng" };
+	while (o + 8 <= end) {
+		u8 h[8];
+		if (fseek(f, (long)o, SEEK_SET) || fread(h, 1, 8, f) != 8)
+			return;
+		const u32 id = rd32le(h), sz = rd32le(h + 4);
+		if (o + 8 + sz > end)
+			return;
+		if (id == 0x30203u && sz > 0x60) {
+			u8 head[0x60];
+			if (fread(head, 1, sizeof head, f) == sizeof head && memcmp(head, "FEn\xe7", 4) == 0) {
+				for (size_t k = 0; k < sizeof names / sizeof names[0]; k++) {
+					if (strncasecmp((const char*)head + 0x28, names[k], 0x38) != 0)
+						continue;
+					u8* grown = realloc(g_inGameBRaw, g_inGameBRawLen + 8 + sz);
+					if (!grown)
+						return;
+					g_inGameBRaw = grown;
+					memcpy(g_inGameBRaw + g_inGameBRawLen, h, 8);
+					if (fseek(f, (long)(o + 8), SEEK_SET) == 0 &&
+					    fread(g_inGameBRaw + g_inGameBRawLen + 8, 1, sz, f) == sz)
+						g_inGameBRawLen += 8 + sz;
+				}
+			}
+		} else if ((id & 0x80000000u) && depth < 6) {
+			po_collect(f, o + 8, o + 8 + sz, depth + 1);
+		}
+		o += 8 + sz;
+	}
+}
+
+static bool pause_options_load(void) {
+	if (g_inGameBRaw)
+		return true;
+	char path[300];
+	game_path(path, sizeof path, "GLOBAL/INGAMEB.BUN");
+	FILE* f = fopen(path, "rb");
+	if (!f) {
+		ulog("MU_PauseOptions: %s missing", path);
+		return false;
+	}
+	fseek(f, 0, SEEK_END);
+	const long len = ftell(f);
+	po_collect(f, 0, len > 0 ? (u32)len : 0, 0);
+	fclose(f);
+	ulog("MU_PauseOptions: INGAMEB.BUN's options packages, %lu bytes", (unsigned long)g_inGameBRawLen);
+	return g_inGameBRaw != NULL;
+}
+
+static void pause_options_free(void) {
+	free(g_inGameBRaw);
+	g_inGameBRaw = NULL;
+	g_inGameBRawLen = 0;
+}
+
+static const u32 k_poSelector[PO_CATEGORIES] = { 0x0272D751u, 0x541307A8u, 0x00009955u, 0x7F007E43u, 0x368A0075u,
+	0x0000B120u };
+
+static bool po_open_selector(void) {
+	g_layer = IG_LAYER;
+	if (!pause_options_load() || !load_screen("MU_PauseOptionsSelector.fng")) {
+		g_layer = 0;
+		return false;
+	}
+	fe_set_visible(fe_hash_upper("Button_8"), false);
+	fe_set_visible(fe_hash_upper("Debug"), false);
+	fe_set_visible(0xCDA0A66Du, true);  // offline
+	for (int k = 0; k < PO_CATEGORIES; k++)
+		s_po.selObj[k] = fe_find_object(k_poSelector[k]);
+	if (s_po.category < 0 || s_po.category >= PO_CATEGORIES)
+		s_po.category = 0;
+	if (s_po.selObj[s_po.category] >= 0)
+		fes_set_current_button(&g_fes, s_po.selObj[s_po.category]);
+	layout_screen();
+	g_layer = 0;
+	s_po.sub = 1;
+	ulog("MU_PauseOptionsSelector.fng: open (category %d)", s_po.category);
+	return true;
+}
+
+static bool po_is_drag(void) {
+	return s_pauseEv && s_pauseEv->raceType == QR_DRAG;
+}
+
+static bool po_is_drift(void) {
+	return s_pauseEv && s_pauseEv->raceType == QR_DRIFT;
+}
+
+// The rows of category `c` (the GC Setup* above).
+static int po_rows_for(int c, int row[PO_ROWS]) {
+	int n = 0;
+	switch (c) {
+	case 0:
+		row[n++] = PO_MASTER;
+		row[n++] = PO_MUSIC;
+		row[n++] = PO_SPEECH;
+		break;
+	case 1:
+		row[n++] = PO_DRIVECAM;
+		row[n++] = PO_JUMPCAM;
+		break;
+	case 2:
+		if (po_is_drag()) {
+			row[n++] = PO_DAMAGE;
+		} else {
+			row[n++] = PO_TRANSMISSION;
+			row[n++] = PO_STABILITY;
+		}
+		break;
+	case 3:
+		row[n++] = PO_VIBRATION;
+		break;
+	case 4:
+		row[n++] = PO_GAUGES;
+		if (!po_is_drag())
+			row[n++] = PO_TRACKMAP;
+		break;
+	default: {
+		const u32 use = s_pauseEv && s_pauseEv->trackInfo ? rd32le(s_pauseEv->trackInfo + 0x74) : 0;
+		row[n++] = PO_SPLIT;
+		if (po_is_drag()) {
+			row[n++] = PO_POSITION;
+			row[n++] = PO_SCORE;
+		} else if (s_pauseEv && s_pauseEv->raceType == QR_FREERUN) {
+			if (s_pauseEv->trackInfo && !(use & 4))
+				row[n++] = PO_LAPINFO;
+		} else if (!po_is_drift() && (use & 4)) {
+			row[n++] = PO_POSITION;
+			row[n++] = PO_LEADERBOARD;
+			row[n++] = PO_SCORE;
+		} else if (!po_is_drift() && s_pauseEv && s_pauseEv->goalTime != 0 && s_pauseEv->goalTime != 0x7fffffff) {
+			row[n++] = PO_POSITION;
+			row[n++] = PO_SCORE;
+		} else {
+			row[n++] = PO_POSITION;
+			row[n++] = PO_LEADERBOARD;
+			row[n++] = PO_LAPINFO;
+			row[n++] = PO_SCORE;
+		}
+		break;
+	}
+	}
+	return n;
+}
+
+static bool po_row_disabled(int row) {
+	return row == PO_DAMAGE || (row == PO_VIBRATION && !k_optForceFeedbackDevice);
+}
+
+static bool po_row_slider(int row) {
+	return row == PO_MASTER || row == PO_MUSIC || row == PO_SPEECH || row == PO_JUMPCAM;
+}
+
+static const int k_poVol[3] = { OPT_VOL_MASTER, OPT_VOL_MUSIC, OPT_VOL_SPEECH };
+
+static void po_draw_row(int row, int n) {
+	const int name = opt_obj("OptionNametext_%d", n), data = opt_obj("OptionData_%d", n);
+	u32 h = 0;
+	switch (row) {
+	case PO_MASTER:
+	case PO_MUSIC:
+	case PO_SPEECH: {
+		static const u32 k_name[3] = { 0xD677FCF8u, 0x1283F74Eu, 0x13B655C5u };
+		fe_set_language_at(name, k_name[row - PO_MASTER]);
+		cs_draw(&s_po.vol[row - PO_MASTER]);
+		return;
+	}
+	case PO_DRIVECAM:
+		fe_set_language_at(name, 0xCADB45D2u);
+		switch (racescene_camera_pov()) {
+		case 0: h = 0x0000A618u; break;
+		case 1: h = 0x029248F5u; break;
+		case 2: h = 0xF7A348FAu; break;
+		case 4: h = 0x02A79098u; break;
+		default: fe_printf_at(data, "NOT DRAWING ANYTHING"); return;
+		}
+		break;
+	case PO_JUMPCAM:
+		fe_set_language_at(name, 0xEE3EA0D4u);
+		cs_draw(&s_jumpSlider);
+		return;
+	case PO_TRANSMISSION:
+		fe_set_language_at(name, 0x30003D27u);
+		h = racescene_manual() ? 0x1B3A2485u : 0x61CB0720u;
+		break;
+	case PO_STABILITY:
+		fe_set_language_at(name, 0x15AA8262u);
+		h = g_optStability == 0 ? 0xE7286E8Du : 0x9B3A5569u;
+		break;
+	case PO_DAMAGE:
+		fe_set_language_at(name, 0x574DD47Cu);
+		h = 0x0000CCFAu;
+		break;
+	case PO_VIBRATION:
+		fe_set_language_at(name, 0x358CDBD4u);
+		h = g_optForceFeedback ? 0x0000063Cu : 0x0000CCFAu;
+		break;
+	case PO_GAUGES:
+		fe_set_language_at(name, 0x5E51CAB9u);
+		h = g_optHud[0][OPT_HUD_GAUGES] ? 0x0000063Cu : 0x0000CCFAu;
+		break;
+	case PO_TRACKMAP:
+		opt_draw_row(OPR_TRACKMAP, n);
+		return;
+	case PO_SPLIT: {
+		static const u32 k_split[5] = { 0x6AEE5CCAu, 0x0988AA9Eu, 0x5D645ACDu, 0x640DB893u, 0x0000CCFAu };
+		fe_set_language_at(name, 0xE6ADC177u);
+		if (g_optSplitTime[0] < 0 || g_optSplitTime[0] > 4)
+			return;
+		h = k_split[g_optSplitTime[0]];
+		break;
+	}
+	case PO_POSITION:
+		fe_set_language_at(name, 0xB97124D2u);
+		h = g_optHud[0][OPT_HUD_POSITION] ? 0x0000063Cu : 0x0000CCFAu;
+		break;
+	case PO_LEADERBOARD:
+		fe_set_language_at(name, 0xA9877C52u);
+		h = g_optLeaderBoard ? 0x0000063Cu : 0x0000CCFAu;
+		break;
+	case PO_LAPINFO:
+		fe_set_language_at(name, 0xCD432BE5u);
+		h = g_optHud[0][OPT_HUD_LAPINFO] ? 0x0000063Cu : 0x0000CCFAu;
+		break;
+	case PO_SCORE:
+		fe_set_language_at(name, 0x51493C59u);
+		h = g_optHud[0][OPT_HUD_SCORE] ? 0x0000063Cu : 0x0000CCFAu;
+		break;
+	default:
+		return;
+	}
+	fe_set_language_at(data, h);
+}
+
+// Left (d -1) / right (+1) on a row: its handler, the redraw, the sound.
+static void po_scroll_row(int row, int n, int d) {
+	if (!d || po_row_disabled(row))
+		return;
+	switch (row) {
+	case PO_MASTER:
+	case PO_MUSIC:
+	case PO_SPEECH: {
+		CSlider* c = &s_po.vol[row - PO_MASTER];
+		const float was = c->cur;
+		c->cur = was + (d < 0 ? -c->step : c->step);
+		if (c->cur > c->max)
+			c->cur = c->max;
+		if (c->cur < c->min)
+			c->cur = c->min;
+		g_optVol[k_poVol[row - PO_MASTER]] = c->cur;
+		opt_apply_volumes();
+		po_draw_row(row, n);
+		if (was != c->cur)
+			fesound_event(d < 0 ? FE_SOUND_MENU_LEFT : FE_SOUND_MENU_RIGHT);
+		ulog("MU_PauseOptions_PC.fng: volume %d = %.2f", k_poVol[row - PO_MASTER], (double)c->cur);
+		s_po.changed = true;
+		return;
+	}
+	case PO_JUMPCAM:
+		opt_scroll_row(OPR_JUMPCAM, n, d);
+		racescene_set_jump_cam(g_optJumpCam);  // TheRaceParameters +0x122
+		s_po.changed = true;
+		return;
+	case PO_DRIVECAM: {
+		const int top = po_is_drift() ? 3 : 2;
+		int i = g_optDriveCam + d;
+		if (i < 0)
+			i = top;
+		if (i > top)
+			i = 0;
+		g_optDriveCam = i;
+		racescene_set_camera_pov(k_optDriveCamPov[i & 3]);
+		break;
+	}
+	case PO_TRANSMISSION:
+		racescene_set_manual(!racescene_manual());
+		break;
+	case PO_STABILITY:
+		g_optStability = g_optStability == 0;
+		racescene_set_driving_style(g_optStability);
+		break;
+	case PO_GAUGES:
+		g_optHud[0][OPT_HUD_GAUGES] ^= true;
+		break;
+	case PO_TRACKMAP:
+		opt_scroll_row(OPR_TRACKMAP, n, d);
+		s_po.changed = true;
+		return;
+	case PO_SPLIT: {
+		const int v = g_optSplitTime[0] + d;
+		g_optSplitTime[0] = v > 4 ? 0 : v < 0 ? 4 : v;
+		break;
+	}
+	case PO_POSITION:
+		g_optHud[0][OPT_HUD_POSITION] ^= true;
+		break;
+	case PO_LEADERBOARD:
+		g_optLeaderBoard = !g_optLeaderBoard;
+		break;
+	case PO_LAPINFO:
+		g_optHud[0][OPT_HUD_LAPINFO] ^= true;
+		break;
+	case PO_SCORE:
+		g_optHud[0][OPT_HUD_SCORE] ^= true;
+		break;
+	default:
+		return;
+	}
+	s_po.changed = true;
+	po_draw_row(row, n);
+	fesound_event(d < 0 ? FE_SOUND_MENU_LEFT : FE_SOUND_MENU_RIGHT);
+	ulog("MU_PauseOptions_PC.fng: row %d -- camera %d (POV %d), %s, stability %s, gauges %d, split %d, "
+	     "position %d, leader board %d, lap info %d, score %d", row, g_optDriveCam, racescene_camera_pov(),
+	     racescene_manual() ? "manual" : "automatic", g_optStability ? "off" : "on", g_optHud[0][OPT_HUD_GAUGES],
+	     g_optSplitTime[0], g_optHud[0][OPT_HUD_POSITION], g_optLeaderBoard, g_optHud[0][OPT_HUD_LAPINFO],
+	     g_optHud[0][OPT_HUD_SCORE]);
+}
+
+static bool po_open_page(int category) {
+	g_layer = IG_LAYER;
+	if (!load_screen("MU_PauseOptions_PC.fng")) {
+		g_layer = 0;
+		return false;
+	}
+	s_po.category = category;
+	// Setup 0x4c0b60: rows 1..10 and the sliders hidden.
+	static const char* const k_rowObjs[] = { "OptionData_%d", "OptionName_%d", "OptionNametext_%d",
+		"OptionText_%d", "LeftArrow_%d", "RightArrow_%d", "option_buttonL_%02d", "option_buttonR_%02d",
+		"minus_%02d", "plus_%02d" };
+	char b[32];
+	for (int n = 1; n <= 10; n++)
+		for (size_t k = 0; k < sizeof k_rowObjs / sizeof k_rowObjs[0]; k++) {
+			snprintf(b, sizeof b, k_rowObjs[k], n);
+			fe_set_visible(fe_hash_upper(b), false);
+		}
+	for (int n = 1; n <= 5; n++) {
+		snprintf(b, sizeof b, "SliderBase_%d", n);
+		fe_set_visible(fe_hash_upper(b), false);
+		snprintf(b, sizeof b, "Slider_%d", n);
+		fe_set_visible(fe_hash_upper(b), false);
+	}
+	// The ctor's cSliders: Jump Cameras (SliderBase_1, 0..255 by 64, margin 10, the profile's
+	// byte) and the three volumes (0..1 by 0.1, margin 10).
+	cs_init(&s_jumpSlider, "SliderBase_1", "Slider_1", 0.0f, 255.0f, (float)g_optJumpCam, 64.0f, 10.0f);
+	static const char* const k_volBase[3][2] = { { "SliderBase_4", "Slider_4" }, { "SliderBase_5", "Slider_5" },
+		{ "SliderBase_3", "Slider_3" } };
+	for (int k = 0; k < 3; k++)
+		cs_init(&s_po.vol[k], k_volBase[k][0], k_volBase[k][1], 0.0f, 1.0f, g_optVol[k_poVol[k]], 0.1f, 10.0f);
+	// DrawOptionTitle 0x800cedf8.
+	static const char* const k_title[PO_CATEGORIES] = { "MU_PAUSE_AUDIO", "MU_PAUSE_CAMERA", "MU_PAUSE_CAR",
+		"MU_PAUSE_CONTROLLER", "MU_PAUSE_DISPLAY", "MU_PAUSE_HUD" };
+	fe_set_language_at(fe_find_object(fe_hash_upper("OptionTitle")), fe_hash_upper(k_title[category]));
+	s_po.rows = po_rows_for(category, s_po.row);
+	s_po.cur = -1;
+	for (int i = 0; i < s_po.rows; i++) {
+		const int n = i + 1, row = s_po.row[i];
+		opt_show("OptionName_%d", n);
+		opt_show("OptionNametext_%d", n);
+		opt_show("OptionText_%d", n);
+		opt_show("option_buttonL_%02d", n);
+		opt_show("option_buttonR_%02d", n);
+		if (po_row_slider(row)) {
+			if (row == PO_JUMPCAM) {
+				cs_toggle(&s_jumpSlider, true);
+			} else {
+				opt_show("minus_%02d", n);
+				opt_show("plus_%02d", n);
+				cs_toggle(&s_po.vol[row - PO_MASTER], true);
+			}
+		} else {
+			opt_show("OptionData_%d", n);
+			opt_show("LeftArrow_%d", n);
+			opt_show("RightArrow_%d", n);
+		}
+		s_po.rowObj[i] = opt_obj("OptionName_%d", n);
+		po_draw_row(row, n);
+		if (po_row_disabled(row)) {
+			static const char* const k_grey[] = { "OptionNametext_%d", "OptionData_%d", "LeftArrow_%d",
+				"RightArrow_%d" };
+			for (size_t k = 0; k < sizeof k_grey / sizeof k_grey[0]; k++)
+				gm_set_color(opt_obj(k_grey[k], n), 0xFF606060u);
+		} else if (s_po.cur < 0) {
+			s_po.cur = i;
+		}
+	}
+	if (s_po.cur < 0)
+		s_po.cur = 0;
+	if (s_po.rows && s_po.rowObj[s_po.cur] >= 0)
+		fes_set_current_button(&g_fes, s_po.rowObj[s_po.cur]);
+	layout_screen();
+	g_layer = 0;
+	s_po.sub = 2;
+	ulog("MU_PauseOptions_PC.fng: category %d, %d rows (%d %d %d %d %d)", category, s_po.rows, s_po.row[0],
+	     s_po.rows > 1 ? s_po.row[1] : 0, s_po.rows > 2 ? s_po.row[2] : 0, s_po.rows > 3 ? s_po.row[3] : 0,
+	     s_po.rows > 4 ? s_po.row[4] : 0);
+	return true;
+}
+
+static bool pause_open(void);
+
+// One frame of the selector or a page. Back from the selector reopens MU_Pause_PC.fng.
+static void pause_options_frame(u32 down) {
+	g_layer = IG_LAYER;
+	fe_tick();
+	u32 m;
+	int from;
+	while (fes_pop_game_message(&g_fes, &m, &from)) {
+	}
+	if (s_po.sub == 1) {
+		int to = -1;
+		if (down & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT)) {
+			const int step = (down & (KEY_DOWN | KEY_RIGHT)) ? 1 : PO_CATEGORIES - 1;
+			to = (s_po.category + step) % PO_CATEGORIES;
+			s_po.category = to;
+			if (s_po.selObj[to] >= 0)
+				fes_set_current_button(&g_fes, s_po.selObj[to]);
+			fesound_event((down & (KEY_DOWN | KEY_RIGHT)) ? FE_SOUND_MENU_DOWN : FE_SOUND_MENU_UP);
+		}
+		int click = (down & KEY_A) ? s_po.category : -1;
+		if (down & KEY_TOUCH) {
+			touchPosition tp;
+			hidTouchRead(&tp);
+			for (int k = 0; k < PO_CATEGORIES; k++) {
+				float r[4];
+				if (s_po.selObj[k] >= 0 && text_rect(s_po.selObj[k], r) && tp.px >= r[0] - MAIN_TOUCH_PAD &&
+				    tp.px <= r[2] + MAIN_TOUCH_PAD && tp.py >= r[1] - MAIN_TOUCH_PAD && tp.py <= r[3] + MAIN_TOUCH_PAD)
+					click = k;
+			}
+		}
+		g_layer = 0;
+		if (click >= 0) {
+			static const char* const k_name[PO_CATEGORIES] = { "Audio", "Camera", "Car", "Controller", "Display",
+				"Hud" };
+			ulog("MU_PauseOptionsSelector.fng: %s -- MU_PauseOptions_PC.fng", k_name[click]);
+			fesound_event(FE_SOUND_MENU_SELECT);
+			if (!po_open_page(click))
+				po_open_selector();
+		} else if (down & (KEY_B | KEY_START)) {
+			ulog("MU_PauseOptionsSelector.fng: back -- MU_Pause_PC.fng");
+			fesound_event(FE_SOUND_MENU_BACK);
+			if (s_po.changed) {
+				opt_write("PORT: leaving the pause menu's options");
+				s_po.changed = false;
+			}
+			s_po.sub = 0;
+			pause_open();
+		}
+		return;
+	}
+	if (s_po.rows && (down & (KEY_UP | KEY_DOWN))) {
+		int to = s_po.cur;
+		for (int k = 1; k < s_po.rows; k++) {
+			const int c = (s_po.cur + ((down & KEY_DOWN) ? k : s_po.rows - k)) % s_po.rows;
+			if (!po_row_disabled(s_po.row[c])) {
+				to = c;
+				break;
+			}
+		}
+		if (to != s_po.cur) {
+			s_po.cur = to;
+			if (s_po.rowObj[to] >= 0)
+				fes_set_current_button(&g_fes, s_po.rowObj[to]);
+			fesound_event((down & KEY_DOWN) ? FE_SOUND_MENU_DOWN : FE_SOUND_MENU_UP);
+		}
+	}
+	if (s_po.rows && (down & (KEY_LEFT | KEY_RIGHT | KEY_A)))
+		po_scroll_row(s_po.row[s_po.cur], s_po.cur + 1, (down & KEY_LEFT) ? -1 : 1);
+	g_layer = 0;
+	if (down & (KEY_B | KEY_START)) {
+		ulog("MU_PauseOptions_PC.fng: back -- MU_PauseOptionsSelector.fng");
+		fesound_event(FE_SOUND_MENU_BACK);
+		po_open_selector();
+	}
 }
 
 static bool pause_open(void) {
@@ -15013,6 +15559,11 @@ static void pause_close(void) {
 	g_layer = 0;
 	g_dlgLayer = 1;
 	s_pause.open = false;
+	if (s_po.changed)
+		opt_write("PORT: leaving the pause menu's options");
+	s_po.changed = false;
+	s_po.sub = 0;
+	pause_options_free();
 }
 
 static void pause_click(int k) {
@@ -15025,7 +15576,8 @@ static void pause_click(int k) {
 		const DialogConfig c = { 0xE1A57D51u, 0x639u, 0xE1A57D51u, 0x541389E5u, 0, 0x7F9CCC8Fu, DLG_BUTTON2 };
 		dialog_open("MU_PauseConfirm.fng", &c, NULL);
 	} else if (k == 2) {
-		ulog("MU_Pause_PC.fng: the options (MU_PauseOptions_PC.fng) -- not yet");
+		if (!po_open_selector())
+			pause_open();
 	} else {
 		const DialogConfig c = { 0x7D11E4D1u, 0x639u, 0x7E9CCC8Fu, 0x541389E5u, 0, 1, DLG_BUTTON2 };
 		dialog_open("MU_PauseConfirm.fng", &c, NULL);
@@ -15034,6 +15586,10 @@ static void pause_click(int k) {
 
 // One paused frame; what the menu chose once its FadeOut has run (PAUSE_NONE until then).
 static int pause_frame(u32 down) {
+	if (s_po.sub) {
+		pause_options_frame(down);
+		return PAUSE_NONE;
+	}
 	g_layer = IG_LAYER;
 	fe_tick();
 	u32 m;
@@ -19318,6 +19874,7 @@ static void race_commit_high_scores(const QrRaceEvent* ev, int type) {
 static bool apt_take_pause_request(void);  // HOME and sleep, by main
 
 static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
+	s_pauseEv = ev;
 	// BeginGameFlowLoadingTrackCommon 0x8004985c (Speed.exe 0x4492c5): FEngStartInteraction
 	// (PC_Loading.fng). A restart: RCStateLoadingCallback's message 1 (0x800216fc; Speed.exe
 	// 0x422eb0) pushes it again, the game flow then racing.
