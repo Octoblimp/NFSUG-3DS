@@ -20,8 +20,9 @@
 ; CPU side precomputes:
 ;   mvp    - projection * view, one combined 4x4 (scene vertices are already in
 ;            world space -- scene_pack.py folded each part's translation in)
-;   shade  - x = ambient lift, y = gain, z = 1/gamma, w = 1 when the colour
-;            slot carries the vertex alpha (a room's disc shadow, #105), else 0
+;   shade  - x, y, z unused since NFSUG-3DS #80 (were ambient lift, gain,
+;            1/gamma); w = 1 when the colour slot carries the vertex alpha (a
+;            room's disc shadow, #105), else 0
 ;
 ; The frontend rooms no longer use them: SPEED2.EXE's FE effect hands the baked
 ; colour through as it is and its pixel shader doubles texture times colour,
@@ -60,10 +61,8 @@
 .fvec posoff
 
 .constf myconst(0.0, 1.0, -1.0, 0.5)
-.constf tonec(0.000001, 0.0, 0.0, 0.0)
 .alias  zeros myconst.xxxx
 .alias  ones  myconst.yyyy
-.alias  tiny  tonec.xxxx
 
 .out outpos position
 .out outtc0 texcoord0
@@ -84,30 +83,16 @@
 	dp4 r1.w, mvp[3], r0
 	mov outpos, r1
 
-	; colour = min(1, baked^shade.z * gain + ambient). `shade` is copied into
-	; a temporary first for the same PICA200 reason car.v.pica documents: an
-	; arithmetic op reads at most one uniform, and mad would otherwise want
-	; two of its three sources from it. A constant likewise has to be src1
-	; (src2 must be a temp/input), which is why `tiny` and `ones` lead.
+	; NFSUG-3DS (#80): colour = min(1, baked). Every caller passes ambient 0,
+	; gain 1 and 1/gamma 1 (model3d.c), so NFSU2-3DS's lift / gain / power
+	; (max, three lg2, mul, three ex2, mad: nine of 23 instructions, run for
+	; every world, env-face and garage vertex) left the colour as it was and
+	; only cost the vertex units. shade.xyz is unused; shade.w still picks the
+	; alpha below. `shade` is copied into a temporary first for the PICA200
+	; reason car.v.pica documents (an arithmetic op reads at most one
+	; uniform); a constant has to be src1, which is why `ones` leads.
 	mov r6, shade
-
-	; The power runs through the scalar unit: lg2 and ex2 each take one
-	; component and there is no vector pow, so it is three of each. lg2(0) is
-	; -inf, hence the floor -- 1e-6 raised to any 1/gamma in use here is still
-	; under 0.001, which is below one step of the 8-bit output and so keeps
-	; black black. Every op is masked to xyz; alpha is written separately.
-	max r4.xyz, tiny, inclr
-	lg2 r3.x, r4.xxxx
-	lg2 r3.y, r4.yyyy
-	lg2 r3.z, r4.zzzz
-	mul r3.xyz, r3, r6.zzzz
-	ex2 r5.x, r3.xxxx
-	ex2 r5.y, r3.yyyy
-	ex2 r5.z, r3.zzzz
-
-	mad r5.xyz, r5, r6.yyyy, r6.xxxx
-	min r5.xyz, ones, r5
-
+	min r5.xyz, ones, inclr
 	mov outclr.xyz, r5
 	; alpha = 1 + shade.w * (slot.x - 1): 1 for everything, the slot's own
 	; value for a batch scene_pack.py tagged BATCH_FE_VALPHA (#105).
