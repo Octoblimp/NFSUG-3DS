@@ -3399,9 +3399,59 @@ static void draw_env_face(void* ctx, const C3D_Mtx* vp, const float eye[3], cons
 	worldflares_draw(&fv);
 }
 
+// NFSUG-3DS (PORT, #80 performance): each pass's draw calls, indices (the vertex shader's work)
+// and the CPU's time submitting it, per frame over 300 (both eyes in stereo). Azahar runs the
+// same work as the 3DS, so its counts say which pass weighs most on the GPU.
+enum { PP_ENV, PP_REFL, PP_SKY, PP_WORLD, PP_SHADOW, PP_CARS, PP_TRAFFIC, PP_CROWD, PP_PARTICLES,
+	PP_FLARES, PP_SMEAR, PP_N };
+static const char* const kPassName[PP_N] = { "env faces", "reflection", "sky", "world", "shadows",
+	"cars", "traffic", "crowd", "particles", "flares", "motion blur" };
+static struct {
+	u32 draws, idx;
+	u64 ticks;
+} s_pass[PP_N];
+static Model3DStats s_passAt;
+static u64 s_passT;
+static int s_passFrames;
+
+static void pass_start(void) {
+	model3d_stats_peek(&s_passAt);
+	s_passT = svcGetSystemTick();
+}
+
+static void pass_mark(int p) {
+	Model3DStats m;
+	model3d_stats_peek(&m);
+	const u64 t = svcGetSystemTick();
+	s_pass[p].draws += m.draws - s_passAt.draws;
+	s_pass[p].idx += m.idx - s_passAt.idx;
+	s_pass[p].ticks += t - s_passT;
+	s_passAt = m;
+	s_passT = t;
+}
+
+static void pass_log(void) {
+	if (++s_passFrames < 300)
+		return;
+	char b[400];
+	int o = snprintf(b, sizeof(b), "passes a frame (draws / tris / CPU ms):");
+	u32 draws = 0, idx = 0;
+	for (int p = 0; p < PP_N && o < (int)sizeof(b); p++) {
+		draws += s_pass[p].draws;
+		idx += s_pass[p].idx;
+		o += snprintf(b + o, sizeof(b) - o, " %s %u / %u / %.2f%s", kPassName[p],
+			(unsigned)(s_pass[p].draws / 300), (unsigned)(s_pass[p].idx / 900),
+			(double)(ticks_ms(s_pass[p].ticks) / 300.0f), p + 1 < PP_N ? "," : "");
+	}
+	rlog("%s; total %u / %u", b, (unsigned)(draws / 300), (unsigned)(idx / 900));
+	memset(s_pass, 0, sizeof(s_pass));
+	s_passFrames = 0;
+}
+
 void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	if (!s_ready)
 		return;
+	pass_start();
 	carrender_set_grid(GFX(SHADOW) != 0);  // SHADOW 0: no grid, no neon (0x56dc30)
 	carrender_set_min_lod(GFX(CARLOD) == 0 ? 1 : 0);  // CarLOD 0: never LOD A (0x40a580)
 	particles_set_world_lod(GFX(WORLDLOD));           // WorldLOD < 2: half the particles
@@ -3465,6 +3515,7 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 		model3d_set_car_env(envmap_sphere(s_env), viewRot);
 	} else
 		model3d_set_car_env(NULL, NULL);
+	pass_mark(PP_ENV);
 	// The camera's frame (bWare's right, down, forward) for the front end's light rig.
 	float f[3] = { look[0] - eye[0], look[1] - eye[1], look[2] - eye[2] };
 	norm3(f);
@@ -3525,10 +3576,12 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 		}
 		model3d_end();
 	}
+	pass_mark(PP_REFL);
 	C3D_FrameDrawOn(top);
 	model3d_begin();
 	// eDisplayFrame 0x80004fc0: StuffSky before StuffScenery.
 	skyrender_draw(&vp);
+	pass_mark(PP_SKY);
 	model3d_set_wet(s_wetTarget && refl > 0 ? &s_wetTex : NULL, s_wetST);
 	// HEADLIGHTS (Speed.exe 0x408f00 adds view 7 only when 0x700e80 != 0; 0x409580 then tags).
 	headlight_set(GFX(HEADLIGHTS) != 0);
@@ -3537,6 +3590,7 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	worldobj_draw(&vp, eye);
 	smokeable_draw(&vp, eye);
 	model3d_set_wet(NULL, NULL);
+	pass_mark(PP_WORLD);
 	s_fWorld = svcGetSystemTick() - t0;
 	s_prof.world += s_fWorld;
 	t0 = svcGetSystemTick();
@@ -3588,11 +3642,14 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 			rlog("car shadow: %d point(s), LOD %d, %d px", carshadow_last_count(), carrender_lod(s_car[i]), px[i]);
 	}
 	carshadow_end();
+	pass_mark(PP_SHADOW);
 	for (int i = 0; i < s_numCars; i++)
 		if (s_car[i] && !car_blinked_out(i) && !(i == 0 && hidePlayer))
 			carrender_draw(s_car[i], &vp, (const float (*)[3])s_carRot[i], s_carOrigin[i], s_ground[i], eye,
 				&light, NULL, s_seconds);
+	pass_mark(PP_CARS);
 	traffic_draw(&vp, H, eye, f, &light);  // the traffic cars (the "traffic" section)
+	pass_mark(PP_TRAFFIC);
 	// #104: the NIS scene's people (WorldObjects, drawn with the world's other models).
 	// CROWD 0 (#100): Speed.exe's WorldModel render 0x591e40 returns for a model whose SpaceNode
 	// (+0x60) hangs on a parent (+0xe8) -- the NIS scene's people, placed from its starting
@@ -3607,12 +3664,14 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 				rlog("NIS crowd: %d people, %d in view, skinned in %.2f ms", n, seen, (double)ms);
 		}
 	}
+	pass_mark(PP_CROWD);
 	// eDisplayFrame: RenderEffects(view) after RenderCars (#100).
 	if (GFX(PARTICLESYSTEMS) > 0) {
 		if (!second)
 			particles_set_eye(eye);  // UpdateInterestPoints: the view's camera
 		particles_draw(&vp, eye, r, dn, f);
 	}
+	pass_mark(PP_PARTICLES);
 	// RenderFlares 0x801755c8 (after the cars): each car ShouldCarBeRendered passes, up to 99,
 	// its headlights and brake lights (CarRenderInfo::RenderFlare 0x801717cc).
 	FlareView fv = { .vp = &vp, .h = H, .type = FLARE_VIEW_MAIN };
@@ -3642,6 +3701,7 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 		trails_end(top, teye);
 		model3d_resume();
 	}
+	pass_mark(PP_FLARES);
 	s_fCars = svcGetSystemTick() - t0;
 	s_prof.cars += s_fCars;
 	if (!second)
@@ -3665,6 +3725,9 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 		}
 	}
 	smear_draw(top);
+	pass_mark(PP_SMEAR);
+	if (!second)
+		pass_log();
 }
 
 // ---- what the HUD track map reads (trackmap.c, NFSUG-3DS #63) ----------------------------------

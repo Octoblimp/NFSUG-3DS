@@ -129,6 +129,76 @@ static int g_dbgLightStreaks;  // PORT test hook: DebugLightStreaks=1 (racescene
 static int g_dbgWorldEnvMap;   // PORT test hook: DebugWorldEnvMap=1 (racescene_debug_world_env_map)
 static char g_dbgGfx[8][24];   // PORT test hook: DebugGfx=KEY:value (a setting forced in races)
 static int g_dbgGfxN;
+// PORT (#80, performance): DebugGpuProbe=1 in nfsug_config.txt. In a race, from frame 600, the
+// display settings are changed one at a time for 90 frames each (two rounds), and the GPU's mean
+// over each window's last 60 frames is logged against the settings as chosen, so a hardware run
+// says what each costs. The settings are put back after (and when the race ends).
+static int g_dbgGpuProbe;
+enum { GP_WIN = 90, GP_SKIP = 30, GP_ROUNDS = 2 };
+static const struct {
+	const char* name;
+	int key, val;  // key < 0: the settings as chosen
+} kGpuProbe[] = {
+	{ "as chosen", -1, 0 },
+	{ "ENVMAP 0", GFX_ENVMAP, 0 },
+	{ "WORLDENVMAP 0", GFX_WORLDENVMAP, 0 },
+	{ "ROADREFLECTION 0", GFX_ROADREFLECTION, 0 },
+	{ "ROADREFLECTION 1", GFX_ROADREFLECTION, 1 },
+	{ "HEADLIGHTS 0", GFX_HEADLIGHTS, 0 },
+	{ "SHADOW 0", GFX_SHADOW, 0 },
+	{ "PARTICLESYSTEMS 0", GFX_PARTICLESYSTEMS, 0 },
+	{ "LIGHTGLOW 0", GFX_LIGHTGLOW, 0 },
+	{ "LIGHTSTREAKS 0", GFX_LIGHTSTREAKS, 0 },
+	{ "MOTIONBLUR 0", GFX_MOTIONBLUR, 0 },
+	{ "RES 400 x 240", GFX_RES, DISPLAY_RES_400 },
+};
+enum { GP_STATES = (int)(sizeof(kGpuProbe) / sizeof(kGpuProbe[0])) };
+static struct {
+	bool on, done;
+	int start;
+	s32 saved[GFX_COUNT];
+	float gpu, cpu;
+	int n;
+} s_gp;
+
+static void gpuprobe_restore(void) {
+	if (s_gp.on)
+		memcpy(g_display.v, s_gp.saved, sizeof(s_gp.saved));
+	s_gp.on = false;
+}
+
+// Called once a race frame, after the frame is out.
+static void gpuprobe_frame(int frames) {
+	if (!g_dbgGpuProbe || s_gp.done || frames < 600)
+		return;
+	if (!s_gp.on) {
+		memcpy(s_gp.saved, g_display.v, sizeof(s_gp.saved));
+		s_gp.on = true;
+		s_gp.start = frames;
+		ulog("GPU probe: %d settings x %d frames, %d rounds", GP_STATES, GP_WIN, GP_ROUNDS);
+	}
+	const int t = frames - s_gp.start;
+	const int st = (t / GP_WIN) % GP_STATES, in = t % GP_WIN;
+	if (t >= GP_WIN * GP_STATES * GP_ROUNDS) {
+		gpuprobe_restore();
+		s_gp.done = true;
+		ulog("GPU probe: done, the settings put back");
+		return;
+	}
+	if (in == 0) {
+		memcpy(g_display.v, s_gp.saved, sizeof(s_gp.saved));
+		if (kGpuProbe[st].key >= 0)
+			g_display.v[kGpuProbe[st].key] = kGpuProbe[st].val;
+		s_gp.gpu = s_gp.cpu = 0.0f;
+		s_gp.n = 0;
+	} else if (in >= GP_SKIP) {
+		s_gp.gpu += C3D_GetDrawingTime();
+		s_gp.cpu += C3D_GetProcessingTime();
+		if (++s_gp.n == GP_WIN - GP_SKIP)
+			ulog("GPU probe %d: %-18s GPU %.2f ms, CPU %.2f ms (mean of %d)", t / (GP_WIN * GP_STATES),
+			     kGpuProbe[st].name, (double)(s_gp.gpu / s_gp.n), (double)(s_gp.cpu / s_gp.n), s_gp.n);
+	}
+}
 static int g_dbgJumpCam = -1;  // PORT test hook: DebugJumpCam= forces the Jump Cameras slider (0..255)
 static int g_dbgChyronEvery; // PORT test hook: DebugChyronEvery=N: the chyron again every N s
 static int g_dbgChyronSong = -1; // PORT test hook: DebugChyronSong=N: every chyron shows song N
@@ -307,6 +377,8 @@ static void load_config(int argc, char** argv) {
 			g_dbgTradeIn = atoi(line + 13);
 		} else if (!strncasecmp(line, "DebugJumpCam=", 13)) {
 			g_dbgJumpCam = atoi(line + 13);
+		} else if (!strncasecmp(line, "DebugGpuProbe=", 14)) {
+			g_dbgGpuProbe = atoi(line + 14);
 		} else if (!strncasecmp(line, "DebugJumpHold=", 14)) {
 			jumpcam_set_test_hold(atoi(line + 14) != 0);
 		} else if (!strncasecmp(line, "DebugAutoDrive=", 15)) {
@@ -20024,6 +20096,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	int frames = 0, lastCount = -1, result = QR_RACE_LEFT;
 	bool paused = false, post = false;
 	int slowLogged = 0;  // PORT (#105): the slow-frame lines this race
+	float gpuMean = 0.0f, cpuMean = 0.0f;  // PORT (#80): the 5 s sums
 	u64 tPrevEnd = 0;
 	float frameAvg = 0.0f;  // the frame's running mean (ms)
 	while (aptMainLoop()) {
@@ -20232,9 +20305,19 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		if (++frames == 60)
 			ulog("RaceStarter: 60 frames -- %s", racescene_status());
 		// PORT: the frame's cost (citro3d's CPU processing and GPU drawing times), every 5 s.
-		if (frames % 300 == 0)
-			ulog("RaceStarter: frame %d -- CPU %.2f ms, GPU %.2f ms", frames, (double)C3D_GetProcessingTime(),
-			     (double)C3D_GetDrawingTime());
+		// The 5 s means too (one frame's figure swings): a probe window's are its own.
+		gpuMean += C3D_GetDrawingTime();
+		cpuMean += C3D_GetProcessingTime();
+		if (frames % 300 == 0) {
+			ulog("RaceStarter: frame %d -- CPU %.2f ms, GPU %.2f ms (5 s means: CPU %.2f, GPU %.2f)", frames,
+			     (double)C3D_GetProcessingTime(), (double)C3D_GetDrawingTime(), (double)(cpuMean / 300.0f),
+			     (double)(gpuMean / 300.0f));
+			gpuMean = cpuMean = 0.0f;
+		}
+		if (!paused && !post && !s_ld.up)
+			gpuprobe_frame(frames);
+		else
+			gpuprobe_restore();
 		const Race* rr = racescene_race();
 		const int cn = rr ? race_countdown_number(rr) : 0;
 		if (rr && cn != lastCount) {
@@ -20261,6 +20344,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		s_raceFinishRank = fc && fc->finishReason == RACE_FINISH_COMPLETED ? fc->finishRank : 0;
 		s_raceBestLap = fc ? fc->bestSplit[racescene_race()->finishBoundary] : 0;
 	}
+	gpuprobe_restore();  // PORT (#80): DebugGpuProbe's settings put back
 	racescene_free();
 	lin_step("race unload: world freed");
 	if (result != QR_RACE_RESTART)

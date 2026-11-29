@@ -158,6 +158,10 @@ void model3d_stats_take(Model3DStats* out) {
 	memset(&s_stats, 0, sizeof(s_stats));
 }
 
+void model3d_stats_peek(Model3DStats* out) {
+	*out = s_stats;
+}
+
 static inline void sc_forget(void) {
 	s_sc.at = s_sc.ab = s_sc.dt = 0;
 	s_sc.tex0 = NULL;
@@ -756,6 +760,7 @@ static void drawRange(const Model3D* m, int texIdx, const Batch* b) {
 	sc_tex0(&m->tex[animTexIdx(m, texIdx)]);
 	C3D_DrawElements(GPU_TRIANGLES, (int)b->indexCount, C3D_UNSIGNED_SHORT, m->indices + b->firstIndex);
 	s_stats.draws++;
+	s_stats.idx += b->indexCount;
 }
 
 // The batches a draw takes: [lo0, hi0) and [lo1, hi1) (NFSUG-3DS #67; model3d_draw takes all).
@@ -823,6 +828,7 @@ static void drawWet(const Model3D* m, const Runs* r) {
 		C3D_TexBind(1, (C3D_Tex*)road);
 		C3D_DrawElements(GPU_TRIANGLES, (int)b->indexCount, C3D_UNSIGNED_SHORT, m->indices + b->firstIndex);
 		s_stats.draws++;
+		s_stats.idx += b->indexCount;
 		s_wetDrawn++;
 	}
 	// Not C3D_TexBind(1, NULL): citro3d 1.7.1 reads the texture there first, a NULL faults on
@@ -1001,6 +1007,7 @@ void model3d_draw_headlight_list(const Model3D* m, const C3D_Mtx* mvp, const u16
 		}
 		C3D_DrawElements(GPU_TRIANGLES, (int)b->indexCount, C3D_UNSIGNED_SHORT, m->indices + b->firstIndex);
 		s_stats.draws++;
+		s_stats.idx += b->indexCount;
 		s_hlDrawn++;
 	}
 	// As drawWet: never C3D_TexBind(1, NULL).
@@ -1152,6 +1159,8 @@ void model3d_flare_quad(const C3D_Tex* tex, const float v[4][3], u32 rgba) {
 		C3D_ImmSendAttrib(kUv[k][0], kUv[k][1], 0.0f, 0.0f);
 	}
 	C3D_ImmDrawEnd();
+	s_stats.draws++;
+	s_stats.idx += (u32)(4 - 2) * 3;
 }
 
 void model3d_flares_end(void) {
@@ -1216,6 +1225,8 @@ void model3d_decal_strip(const C3D_Tex* tex, const float (*v)[3], const float (*
 		C3D_ImmSendAttrib(uv[k][0], -uv[k][1], 0.0f, 0.0f);  // V negated, as the packs store it
 	}
 	C3D_ImmDrawEnd();
+	s_stats.draws++;
+	s_stats.idx += (u32)(n - 2) * 3;
 }
 
 void model3d_decal_end(void) {
@@ -1287,6 +1298,8 @@ void model3d_particle_quad(const float v[4][3], const float uv[4][2], u32 rgba) 
 		C3D_ImmSendAttrib(uv[k][0], -uv[k][1], 0.0f, 0.0f);  // V negated, as the packs store it
 	}
 	C3D_ImmDrawEnd();
+	s_stats.draws++;
+	s_stats.idx += (u32)(4 - 2) * 3;
 }
 
 void model3d_particles_end(void) {
@@ -1378,6 +1391,8 @@ void model3d_hud_poly(const C3D_Tex* tex, const Model3DHudVert* v, int n, int al
 		C3D_ImmSendAttrib(v[k].s * w, v[k].t * w, 0.0f, 0.0f);
 	}
 	C3D_ImmDrawEnd();
+	s_stats.draws++;
+	s_stats.idx += (u32)(n - 2) * 3;
 }
 
 void model3d_hud_end(void) {

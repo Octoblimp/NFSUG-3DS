@@ -190,8 +190,11 @@ void model3d_hud_end(void);
 // them. (Timed once, run 12: ~15 us a C3D_DrawElements on Azahar, so the draw count is the cost.)
 typedef struct {
 	u32 draws, binds, tevs, mats, lits;
+	u32 idx;  // indices drawn (3 a triangle): the vertex shader's work
 } Model3DStats;
 void model3d_stats_take(Model3DStats* out);
+// The counts so far, not reset (the race's per-pass log takes differences).
+void model3d_stats_peek(Model3DStats* out);
 
 // Puts back citro3d's default blend and alpha test, which citro2d relies on (C2D_Prepare does
 // not set them); call after the last model3d_draw, before C2D_Prepare.
