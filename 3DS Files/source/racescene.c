@@ -136,6 +136,10 @@ static int s_rcState, s_rcNext;
 // The intro NIS (#104, nis.c): InitForRace's PreRace state (2, stage 1) and the
 // IntroNisCameraCoordinator. s_introWanted: main.c's (not on a restart).
 static bool s_introWanted = true, s_nisOn, s_nisSkip, s_nisCamOn;
+// The intro's people after its camera has handed off: IntroNisCameraCoordinator lives on (its
+// clock through the countdown and past the GO) until IsNisFinished 0x8008b5c0, the scene's end
+// frame; its dtor 0x8008b3bc ClearCohort's them. The flag girl waves the GO at the go frame.
+static bool s_nisTail;
 static int s_hudMode;  // Player +0x20 (player_hud_button)
 static bool s_introCrowd; // #100: this race's start had the intro NIS (its people), for CROWD
 static float s_nisEye[3], s_nisLook[3], s_nisUp[3];
@@ -1557,7 +1561,9 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	// stage 3. RCStateLoading's LoadIntroNis 0x80086890 picks the scene; the coordinator's ctor
 	// 0x8008b1a0 sets the countdown's step from its frames: ((GO - cars done) / 30) / 3.
 	// PORT: not on a restart (main.c), nor in a drag race (its two lanes).
-	s_nisOn = s_nisSkip = s_nisCamOn = s_introCrowd = false;
+	if (s_nisTail)
+		nis_end();
+	s_nisOn = s_nisSkip = s_nisCamOn = s_introCrowd = s_nisTail = false;
 	s_hudMode = 0;  // a new Player: cPlayerSettings' full HUD
 	snprintf(s_nisDir, sizeof s_nisDir, "%s", gameDir);
 	s_nisTrack = ev->track;
@@ -1644,6 +1650,10 @@ static void nis_pose_cars(bool grid) {
 // cars by finishing order; one player not first: the player is ZPM_Car1, the rest move up), the
 // player's camera on the scene, MakeAllTrafficCarsDisappear. PORT: no drag race (as the intro).
 static void ending_nis_setup(void) {
+	if (s_nisTail) {
+		nis_end();
+		s_nisTail = false;
+	}
 	s_endOn = false;
 	s_endSec = 0;
 	if (!s_simOn || s_drag || !nis_load(s_nisDir))
@@ -1732,10 +1742,20 @@ static void race_step(float dt) {
 		nis_update(dt);
 		nis_jump_to_countdown();
 		if (s_race.stage >= RACE_STAGE_RACING || nis_time() >= (float)nis_end_frame() / 30.0f || !s_nisCamOn) {
-			rlog("intro NIS: done at %.2f s (%s) -- the drive camera", (double)nis_time(),
-				s_race.stage >= RACE_STAGE_RACING ? "GO" : s_nisCamOn ? "its end" : "its cuts are over");
-			nis_end();
+			rlog("intro NIS: done at %.2f s (%s) -- the drive camera; its people until frame %d", (double)nis_time(),
+				s_race.stage >= RACE_STAGE_RACING ? "GO" : s_nisCamOn ? "its end" : "its cuts are over", nis_end_frame());
 			s_nisOn = s_nisCamOn = false;
+			s_nisTail = true;
+		}
+	} else if (s_nisTail) {
+		// Update 0x8008b5f0: the clock on (the countdown's jump, then dt); IsNisFinished at the end
+		// frame -> the coordinator deleted (RCStateRaceInProgressCallback), its cohort cleared.
+		nis_update(dt);
+		nis_jump_to_countdown();
+		if (nis_time() >= (float)nis_end_frame() / 30.0f || s_rcState != RC_RACE_IN_PROGRESS) {
+			rlog("intro NIS: its people cleared at %.2f s (frame %d)", (double)nis_time(), nis_end_frame());
+			nis_end();
+			s_nisTail = false;
 		}
 	}
 	s_nisSkip = false;
@@ -1940,7 +1960,7 @@ void racescene_free(void) {
 	carrender_set_grid(true);  // the front end's car keeps its grid
 	carrender_set_min_lod(0);
 	nis_free();
-	s_nisOn = s_nisCamOn = s_endOn = false;
+	s_nisOn = s_nisCamOn = s_endOn = s_nisTail = false;
 	ugengine_stop();
 	ugengine_post_race(false);
 	mixmgr_init(MIX_PAUSE);  // back to the front end's mix (LoadAemsFrontEnd)
@@ -3576,7 +3596,7 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	// CROWD 0 (#100): Speed.exe's WorldModel render 0x591e40 returns for a model whose SpaceNode
 	// (+0x60) hangs on a parent (+0xe8) -- the NIS scene's people, placed from its starting
 	// matrix; the cohort's props (worldobj.c) have none and still draw.
-	if (s_nisOn && GFX(CROWD) != 0) {
+	if ((s_nisOn || s_nisTail) && GFX(CROWD) != 0) {
 		nis_draw_crowd(&vp, eye, &light);
 		if (s_frames % 60 == 59 && !second) {
 			int seen = 0;

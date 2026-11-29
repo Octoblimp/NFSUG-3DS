@@ -528,10 +528,11 @@ void crowd_draw(Crowd* c, float t, const C3D_Mtx* vp, const float scene[4][3], c
 			continue;
 		seen[i] = true;
 		c->inView++;
-		// PORT (the 3DS's CPU): half the people are re-posed a frame, in turn -- each 15 times a
-		// second at 30 fps, about the rate its anim's keys pass (speed ~0.5 x 30); one never posed
-		// is posed at once.
-		if (e->posedT < 0.0f || (e->posedT != t && ((c->tick + (u32)i) & 1u) == 0)) {
+		// Each person in view re-posed every frame (UpdateAnimPose). The half-a-frame rotation
+		// this replaced animated them at half the frame rate, choppy on hardware (the user,
+		// 2026-11-28: ~9 Hz at the NIS's 18 fps); the skinning is CPU (~3 ms for 22 in view on
+		// hardware) while the frame waits on the GPU (~40 ms).
+		if (e->posedT != t) {
 			skinEnt(c, e, t);
 			e->posedT = t;
 		}

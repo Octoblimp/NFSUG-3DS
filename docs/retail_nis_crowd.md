@@ -121,8 +121,20 @@ section, W0, INGAMEB or GLOBALB): retail draws that subset as DEFAULTALPHA, noth
   TRACKB 1001's for every track: all 31 TRACKBs hold the same NIS cohorts (2301..2338, the same
   counts each); only cohort 0, the track's own props, differs.
   The NISCrowd ctor's 50 % cap / dreads texture swap is not done.
-- PORT (the 3DS's CPU): half the people are re-posed a frame, in turn (each at 15 Hz, about the
-  rate their anims' keys pass at speed ~0.5). Azahar, scene 2304: 23 in view, 3.98 ms (7.81 ms
-  posing all each frame).
+- Every person in view is re-posed each frame. (Until 2026-11-28 half were, in turn: on hardware,
+  at the NIS's ~18 fps, that animated them at ~9 Hz, choppy. The skinning is CPU, ~3 ms for 22 in
+  view on hardware, while the frame waits ~40 ms on the GPU.)
+
+## 9. The people's lifetime (IntroNisCameraCoordinator)
+
+- The ctor 0x8008b1a0 LaunchCohort's the scene's people; the dtor 0x8008b3bc ClearCohort's them.
+- Update 0x8008b5f0: the clock (+0x2c) follows the countdown (r13-0x7620 / 30) while it runs, then
+  advances by dt. Once the camera mover's cuts are over (mover +0x2c 0) or IsNisFinished, +0x20 is
+  cleared and every player gets DefaultDriveCamera -- but the coordinator lives on.
+- RCStateRaceInProgressCallback 0x80021d10 deletes the coordinator only when IsNisFinished 0x8008b5c0:
+  +0x28 (the header's end frame / 30) <= +0x2c. So the crowd and the flag girl stay through the
+  countdown and past the GO, to the end frame (scene 2304: cars done 202, GO 335, end 470 -- the
+  flag girl's wave is timed to the GO). Port: racescene.c's s_nisTail (2026-11-28; before, the
+  people went with the camera's cuts, so the flag girl was never seen).
 - Test: nfsug_config.txt DebugNis=N plays scene N before every fresh race
   (run_azahar_test_quickrace.ps1 -Nis N).
