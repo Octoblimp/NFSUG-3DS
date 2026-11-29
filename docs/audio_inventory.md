@@ -125,7 +125,7 @@ These are logged as PORT in the code (TASKS.md #75):
   | Reg / DriftYawAngleToSideSkidTable | 0 .. 1 over 0.25 .. 0.4 / 0.31 .. 0.6 (re-set per car class) | ported (2026-11-28) with GenerateSkidNoise |
   | RoadNoiseTransitionVol / Pitch, RoadNoiseSpeedToPitch | 20000 .. 32767 / 3600 .. 4400 over 12 .. 60; 1500 .. 4500 over 0 .. 100 | ported, with GenerateRoadNoise (2026-11-28) |
   | BarrelImpulseScale | 16000 .. 32767 over 15 .. 60 (the car's mph, +0x338) | ported (2026-11-29): the WATER_DRUM roll x it >> 15 (BeginImpact__19stSmokableCollision 0x8014a620, +0x34c bit 4: a car involved) |
-  | JumpLandingIntensity | 0.4 .. 1 over 0.4 .. 1 | nothing to port: no code reads it (only the static init) |
+  | JumpLandingIntensity | 0.4 .. 1 over 0.4 .. 1 | ported (2026-11-29): EAXTunerCar::BottomOutUpdate 0x8013b828 reads it for the player's landing thump (each front wheel's |susp x / bump-stop max|; wheel 1 takes the rear axle's info), LandJumpPlay 0x8013b3fc at half the sum: IMPACT_WORLD sample 12 at JUMP_LANDING_VOL 0x6784. The bottom-out thump (SFXMessage 5, BottomOutPlay 0x8013b600) beside it: sample bRandom(3) at BOTTOM_OUT_VOL 0x55f0, both refreshed on MIX_CAR_IMPACT |
   | BreakingPitchVsSpeed | 3000 .. 5000 over 30 .. 100 mph | nothing to port: its one reader, EAXTunerCar::BreakingEffectUpdate 0x8013fdac ("SND: Breaking Effect", ShouldDoBreakingEffect 0x8014009c: over 20 mph, a wheel's +0x1bc / +0x1c0 at 0.5 or more), is never called (no call, no vtable entry) |
   | REFL_VELOCITY_ROLLOFF | 0.15 .. 1 over 30 .. 170 | ported with the tunnel wooshes |
 

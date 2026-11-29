@@ -395,8 +395,23 @@ static void fill_route_car(TrackRouteCar* rc) {
 	rc->carClass = s_carClass;
 }
 
+// TriggerCarTerrainEffects 0x800271ec's backfire: the upgrade spec's turbo level (path 3,
+// GetUpgradeLevel 0x8017d29c, RideInfo +0x08 + 4 x 3) plus 0.5 with its junkman turbo (RideInfo
+// +0x40, JunkmanPart[3]); the flame needs 2. Car +0x818: armed by a drop in the revs.
+static float s_backfireLvl[RACE_MAX_CARS];
+static bool s_backfireArm[RACE_MAX_CARS];
+
+static float backfire_level(const u8* spec) {
+	s32 l, j;
+	memcpy(&l, spec + 4 * 3, 4);
+	memcpy(&j, spec + 4 * (11 + 3), 4);
+	return (float)l + (j != 0 ? 0.5f : 0.0f);
+}
+
 static void player_car_init(const QrRaceEvent* ev, const CarBuild* car) {
 	s_simOn = s_bodyOn = false;
+	s_backfireLvl[0] = 0.0f;
+	s_backfireArm[0] = false;
 	if (!ev->carTypeInfo || !ev->carConfig || !ev->carName) {
 		rlog("the player's car has no CarTypeInfo / FECarConfig -- no physics, the debug camera");
 		s_debugCam = true;
@@ -405,6 +420,7 @@ static void player_car_init(const QrRaceEvent* ev, const CarBuild* car) {
 	static u8 cpi[0x2b0];
 	s8 cls = 0;
 	ri_build_cpi(ev->carTypeInfo, ev->carConfig + 0x2e0, cpi, &cls);
+	s_backfireLvl[0] = backfire_level(ev->carConfig + 0x2e0);
 	if (s_dbgAutoDrive) {
 		// PORT test hook (DebugAutoDrive): a stock car gets a turbo gauge's curve (CarPhysicsInfo
 		// +0x224, the gauge only: the torque table already holds it) and a 2 s, 2-shot nitrous
@@ -490,6 +506,8 @@ static void opponent_car_init(int i, const QrOpponent* o, const CarBuild* car) {
 	static u8 cpi[0x2b0];
 	s8 cls = 0;
 	ri_build_cpi(o->cti, o->spec, cpi, &cls);
+	s_backfireLvl[i] = backfire_level(o->spec);
+	s_backfireArm[i] = false;
 	carsim_init(&s_oppSim[i], cpi, o->cti);
 	carsim_set_car_class(&s_oppSim[i], cls);
 	s_oppClass[i] = cls;
@@ -1221,8 +1239,8 @@ static float smoke_time_scale(float t) {
 }
 
 // TriggerCarTerrainEffects 0x800271ec for car slot i after its step (World::DoTimestep: cars
-// within 150 m of the player). Not ported: BOTTOM_OUT (Car +0x32c), the damage smoke (no visible
-// damage), flat tyres, and the backfire's nitro flame on a throttle lift / gear change.
+// within 150 m of the player). Not ported: the damage smoke (no visible damage) and flat tyres
+// (no tyre blows out in the port).
 static void car_fx(int i, CarSim* c, const float p[3], TopoCoord* coord) {
 	if (GFX(PARTICLESYSTEMS) <= 0 || i < 0 || i >= RACE_MAX_CARS)
 		return;
@@ -1303,12 +1321,35 @@ static void car_fx(int i, CarSim* c, const float p[3], TopoCoord* coord) {
 			if (d2 > 0.0f)
 				particles_car_effect(i, PFX_DRIVE_OVER2, d2, terr, NULL);
 		}
+		// BOTTOM_OUT (0x8002774c): this frame's ground penalties (CarState +0x2ec) across the
+		// terrain's range. Retail also sends the car's audio SFXMessage 5 (the bottom-out thump).
+		float mn, mx;
+		particles_terrain_range(terr, PTE_BOTTOM_OUT, &mn, &mx);
+		if (mx > mn) {
+			const float bo = clamp01((carsim_bottom_out(c) - mn) / (mx - mn));
+			if (bo > 0.0f) {
+				particles_car_effect(i, PFX_BOTTOM_OUT, bo, terr, NULL);
+				ugengine_bottom_out(i, bo);
+			}
+		}
 	}
-	if (carsim_nitrous_on(c)) {
+	if (carsim_nitrous_on(c))
 		particles_car_effect(i, PFX_NITRO, 1.0f, 0, NULL);
-		if (s_pfxRaceType < 4)
-			particles_car_effect(i, PFX_NOS_BLOWOFF, 1.0f, 0, NULL);
+	// The backfire (0x80027a20): with the clutch out (CarState +0x394 == 1) on a car with turbo
+	// level 2, the revs (+0x39c) under half the rev range arm it (Car +0x818); back over
+	// 3/4 of it, NITRO's flame at level / 3.5. (The debug rpm override r13-0x781c is its 100.)
+	if (carsim_clutch_state(c) == 1 && s_backfireLvl[i] >= 2.0f) {
+		const float rpm = carsim_rpm(c), range = carsim_rev_range(c);
+		if (s_backfireArm[i]) {
+			if (rpm >= range * 0.75f) {
+				particles_car_effect(i, PFX_NITRO, s_backfireLvl[i] / 3.5f, 1, NULL);
+				s_backfireArm[i] = false;
+			}
+		} else if (rpm <= range * 0.5f)
+			s_backfireArm[i] = true;
 	}
+	if (carsim_nitrous_on(c) && s_pfxRaceType < 4)
+		particles_car_effect(i, PFX_NOS_BLOWOFF, 1.0f, 0, NULL);
 }
 
 // Collision::AddImpulse 0x8006cca0's effects, within 50 m of the player: a scrape over the
@@ -3329,6 +3370,11 @@ void racescene_update(float dt, u32 held) {
 		float sv[3];
 		carsim_velocity(&s_sim, sv);
 		ugengine_world_set(eye, sp, sv, carsim_heading(&s_sim), terrain, ground);
+		{  // BottomOutUpdate's landing: Suspension +0x1c over CarPhysicsInfo +0x170 + 0x20 w +0x14
+			const float m0 = s_sim.susp[0].info[5], m1 = s_sim.susp[2].info[5];
+			const float r[2] = { m0 > 0.0f ? s_sim.susp[0].x / m0 : 0.0f, m1 > 0.0f ? s_sim.susp[1].x / m1 : 0.0f };
+			ugengine_fx_susp(r);
+		}
 		// EAXTrafficCar: the placed traffic cars.
 		for (int i = 0; i < s_numTraffic; i++)
 			if (s_big->tcar[i].placed) {

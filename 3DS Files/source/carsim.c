@@ -680,8 +680,9 @@ static void susp_aux(CarSim* c, int i) {
 }
 
 // Suspension::ApplyGroundPenaltyImpulse 0x80195f5c: a bottomed-out wheel stops the body's
-// approach along the ground normal (a fifth of it per call).
-static void susp_ground_penalty(CarSim* c, int i) {
+// approach along the ground normal (a fifth of it per call). Returns the impulse's size (0 when
+// the wheel is moving off the ground), which BottomOut adds up per wheel.
+static float susp_ground_penalty(CarSim* c, int i) {
 	const CarSimSusp* s = &c->susp[i];
 	const CarSimWheel* w = &c->wheel[i];
 	float rl[3], vr[3];
@@ -690,12 +691,14 @@ static void susp_ground_penalty(CarSim* c, int i) {
 	for (int k = 0; k < 3; k++)
 		vr[k] += c->v[k];
 	const float vn = dot3(w->n, vr);
-	if (-vn >= 0.0f) {
-		float j[3];
-		for (int k = 0; k < 3; k++)
-			j[k] = w->n[k] * (-vn * 0.2f * c->info.mass);
-		rb_apply_impulse(c, j, rl);
-	}
+	if (!(-vn >= 0.0f))
+		return 0.0f;
+	const float m = -vn * 0.2f * c->info.mass;
+	float j[3];
+	for (int k = 0; k < 3; k++)
+		j[k] = w->n[k] * m;
+	rb_apply_impulse(c, j, rl);
+	return m;
 }
 
 // TwoWheelAckermanSteering::SetSteering 0x80195590.
@@ -1474,13 +1477,14 @@ static bool dousing(CarSim* c) {
 	return true;
 }
 
-// PhysicsMover::BottomOut 0x80080cac.
+// PhysicsMover::BottomOut 0x80080cac: CarState +0x2ec[wheel] adds up this frame's ground
+// penalties (PhysicsMover::Move 0x80081318 zeroes them; TriggerCarTerrainEffects' BOTTOM_OUT).
 static void bottom_out(CarSim* c) {
 	bool r = dousing(c);
 	if (!r)
 		for (int i = 0; i < 4; i++)
 			if (c->susp[i].x == c->susp[i].info[5]) {
-				susp_ground_penalty(c, i);
+				c->bottomOut[i] += susp_ground_penalty(c, i);
 				r = true;
 			}
 	if (r) {
@@ -1690,6 +1694,7 @@ static void move(CarSim* c, float dt) {
 		c->engNitroStart = (float)c->nowTicks * NOS_TICK;
 	c->engNitro = carsim_nitrous_on(c);
 	c->drvDesired = dt_set_desired(c, c->drvDesired);
+	memset(c->bottomOut, 0, sizeof c->bottomOut);  // 0x80081318: CarState +0x2ec, this Move's ground penalties
 	// Mode 0 (the only one ported): all damping on, aero enabled.
 	c->linDamp = c->angDamp = c->zDamp = 1;
 	if (c->wheelsDown == 0)
@@ -2388,6 +2393,18 @@ float carsim_turbo_boost(const CarSim* c, bool* has) {
 
 int carsim_gear(const CarSim* c) {
 	return c->gear;
+}
+
+float carsim_bottom_out(const CarSim* c) {
+	return c->bottomOut[0] + c->bottomOut[1] + c->bottomOut[2] + c->bottomOut[3];
+}
+
+int carsim_clutch_state(const CarSim* c) {
+	return c->dtState;
+}
+
+float carsim_rev_range(const CarSim* c) {
+	return c->info.max - c->info.idle;
 }
 
 float carsim_shift_bonus(const CarSim* c) {  // Car::GetShiftBonus 0x80029bf4 (DriveTrain +0x68)

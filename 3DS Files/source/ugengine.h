@@ -98,3 +98,9 @@ void ugengine_post_race(bool on);
 // MixUpdate 0x801427f4: mix type 7 while the player's zone (Player +0x60) is 6 or 7, the jump
 // camera (jumpcam.c).
 void ugengine_jump_zone(int zone);
+// SFXMessage 5 (BottomOutPlay 0x8013b600): racer `car` (0 the player, 1.. the opponents' slots + 1)
+// bottomed out at TriggerCarTerrainEffects' BOTTOM_OUT intensity (0..1).
+void ugengine_bottom_out(int car, float intensity);
+// The player's front suspensions over their bump stops (BottomOutUpdate's jump landing): wheel 0
+// over the front axle's, wheel 1 over the rear axle's (retail's loop steps the info by axle).
+void ugengine_fx_susp(const float ratio[2]);

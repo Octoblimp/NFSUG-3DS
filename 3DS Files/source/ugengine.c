@@ -906,6 +906,8 @@ static struct {
 	bool paused;                   // ugengine_mute: the pause menu is up
 } s_tr;
 
+static void bo_stop(void);
+
 static void world_stop(void) {
 	for (int k = 0; k < 2; k++) {
 		fx_release(&s_w.roadLoop[k]);
@@ -919,6 +921,7 @@ static void world_stop(void) {
 	}
 	for (int k = 0; k < UG_AI_MAX; k++)
 		fx_release(&s_w.ai[k].inst);
+	bo_stop();
 	traffic_stop();
 	trolley_stop();
 	amb_stop();
@@ -2201,6 +2204,130 @@ void ugengine_traffic_set(int slot, int carType, const float pos[3], const float
 	memcpy(s_tr.car[slot].vel, vel, sizeof s_tr.car[slot].vel);
 }
 
+// ---- EAXTunerCar's bottom-out and jump-landing thumps ---------------------------------------------
+// IMPACT_WORLD one-shots, { volume, pitch 0x1000, azimuth (+0x60), sample, intensity }:
+// - BottomOutPlay 0x8013b600, from SFXMessage 5 (TriggerCarTerrainEffects' BOTTOM_OUT, every racer;
+//   EAXAITunerCar::SFXMessage forwards to it): BOTTOM_OUT_VOL 0x55f0, sample bRandom(3), intensity
+//   (BOTTOM_OUT x 32767) x 127 / 32767. A new one releases the last (+0x28c).
+// - LandJumpPlay 0x8013b3fc (+0x290), the human player's only: JUMP_LANDING_VOL 0x6784, sample 12
+//   (12 + bRandom(1)), intensity level x 127.
+// Both made with AdjustVolume on channel 10 and kept at their volume on channel 7 by
+// BottomOutUpdate 0x8013b828 each frame until they end. PORT: AdjustVolume's x (+0x64 >> 15), the
+// car's 3D mix volume, is 1 for the player and the AI engines' distance mix for an opponent.
+#define UG_BO_CARS (1 + UG_AI_MAX)
+static struct {
+	AemsInst bo[UG_BO_CARS], land;
+	int32_t boP[UG_BO_CARS][5], landP[5];  // their member data (+0x28c / +0x290's blocks)
+	bool air;           // +0x298: airborne
+	float airT;         // +0x29c: its time (s)
+	float ratio[2];     // this frame's front suspensions over their bump stops
+	u32 rng;
+	int nBo, nLand;
+} s_bo;
+
+static int bo_rand(int n) {  // bRandom(int): 0 .. n - 1
+	s_bo.rng = s_bo.rng * 1664525u + 1013904223u;
+	return (int)((s_bo.rng >> 8) % (u32)n);
+}
+
+static float bo_gain(int car) {
+	if (car <= 0)
+		return 1.0f;
+	return world_mix(s_w.ai[car - 1].pos, &k_mc_AIEngines);
+}
+
+void ugengine_bottom_out(int car, float intensity) {
+	if (!s_w.on || !s_w.impact || car < 0 || car >= UG_BO_CARS)
+		return;
+	fx_release(&s_bo.bo[car]);
+	if (s_bo.rng == 0)
+		s_bo.rng = 0x3c6ef372u;
+	const float g = bo_gain(car);
+	const int sample = bo_rand(3);
+	const u32 v = (u32)(int)(intensity * 32767.0f);
+	const int inten = (int)((float)v * 127.0f / 32767.0f);
+	const float* pos = car == 0 ? s_w.pos : s_w.ai[car - 1].pos;
+	int32_t* p = s_bo.boP[car];
+	p[0] = tunerv((int)(0x55f0 * g), MIX_CAR_AI);
+	p[1] = 0x1000;
+	p[2] = clampi(world_azim(pos), 0, 0xffff);
+	p[3] = clampi(sample, 0, 0x32);
+	p[4] = clampi(inten, 0, 0x7f);
+	s_bo.bo[car] = aemsCreate(aemsClass("IMPACT_WORLD"), p);
+	s_bo.nBo++;
+	elog("bottom out: car %d, sample %d, intensity %d", car, sample, inten);
+}
+
+void ugengine_fx_susp(const float ratio[2]) {
+	s_bo.ratio[0] = ratio[0];
+	s_bo.ratio[1] = ratio[1];
+}
+
+// JumpLandingIntensity 0x80342610 (0.4 .. 1 over 0.4 .. 1).
+static void bo_land(float level) {
+	fx_release(&s_bo.land);
+	int32_t* p = s_bo.landP;
+	p[0] = tunerv(0x6784, MIX_CAR_AI);
+	p[1] = 0x1000;
+	p[2] = clampi(world_azim(s_w.pos), 0, 0xffff);
+	p[3] = 12 + bo_rand(1);
+	p[4] = clampi((int)(level * 127.0f), 0, 0x7f);
+	s_bo.land = aemsCreate(aemsClass("IMPACT_WORLD"), p);
+	s_bo.nLand++;
+	elog("jump landing: level %.2f (ratios %.2f %.2f)", (double)level, (double)s_bo.ratio[0], (double)s_bo.ratio[1]);
+}
+
+static void bo_keep(AemsInst* i, int32_t p[5], int vol) {
+	if (!*i)
+		return;
+	p[0] = tunerv(vol, MIX_CAR_IMPACT);
+	aemsSetMemberData(*i, p);
+	if (aemsRefCount(*i) < 2)
+		fx_release(i);
+}
+
+static void bo_update(float dt) {
+	if (!s_w.impact)
+		return;
+	// The landing: airborne while no wheel is down (its time from 0); both front wheels down after
+	// more than 0.1 s in the air: the two front suspensions' JumpLandingIntensity, halved.
+	int down = 0;
+	for (int w = 0; w < 4; w++)
+		down += s_w.ground[w];
+	if (down == 0) {
+		if (!s_bo.air) {
+			s_bo.air = true;
+			s_bo.airT = 0.0f;
+		}
+		s_bo.airT += dt;
+	}
+	if (s_w.ground[0] && s_w.ground[1] && s_bo.air && s_bo.airT > 0.1f) {
+		float sum = 0.0f;
+		for (int w = 0; w < 2; w++)
+			sum += slope(__builtin_fabsf(s_bo.ratio[w]), 0.4f, 1.0f, 0.4f, 1.0f);
+		bo_land(sum * 0.5f);
+		s_bo.air = false;
+		s_bo.airT = 0.0f;
+	}
+	if (down == 1 && s_bo.air) {
+		s_bo.air = false;
+		s_bo.airT = 0.0f;
+	}
+	for (int k = 0; k < UG_BO_CARS; k++)
+		if (s_bo.bo[k])
+			bo_keep(&s_bo.bo[k], s_bo.boP[k], (int)(0x55f0 * bo_gain(k)));
+	bo_keep(&s_bo.land, s_bo.landP, 0x6784);
+}
+
+static void bo_stop(void) {
+	if (s_bo.nBo || s_bo.nLand)
+		elog("world: bottom-outs %d, jump landings %d", s_bo.nBo, s_bo.nLand);
+	for (int k = 0; k < UG_BO_CARS; k++)
+		fx_release(&s_bo.bo[k]);
+	fx_release(&s_bo.land);
+	memset(&s_bo, 0, sizeof s_bo);
+}
+
 static void world_update(float dt) {
 	if (!s_w.on)
 		return;
@@ -2210,6 +2337,7 @@ static void world_update(float dt) {
 	wind_update(dt);
 	amb_objects_update();
 	coll_update(dt);
+	bo_update(dt);
 	ai_update(dt);
 	traffic_update(dt);
 	if (++s_w.logN % 300 == 1) {

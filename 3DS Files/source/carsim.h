@@ -168,6 +168,7 @@ typedef struct {
 	// ---- CarState / Car
 	float target[3], vel[3], prevVel[3], accel[3], prevPos[3];
 	float fwd, speed, displayRpm, effThr, odometer, distance;
+	float bottomOut[4];    // CarState +0x2ec: this frame's ground-penalty impulses per wheel
 	u16   heading;
 	int   wheelsDown;
 	int   style;           // CarState +0x3bc
@@ -274,6 +275,9 @@ float carsim_rpm(const CarSim* c);
 float carsim_turbo_boost(const CarSim* c, bool* has);                       // the tachometer's (CarState +0x39c)
 float carsim_yaw_always(const CarSim* c);                 // CarState::GetYawAlways 0x8006bec0 (radians)
 int   carsim_gear(const CarSim* c);                      // 0 R, 1 N, 2 first, ... (Car +0x3d4)
+float carsim_bottom_out(const CarSim* c);                // CarState +0x2ec[0..3] summed (this frame)
+int   carsim_clutch_state(const CarSim* c);              // CarState +0x394 (DriveTrain +0x3c, 0..3)
+float carsim_rev_range(const CarSim* c);                 // CarPhysicsInfo +0x1f8 - +0x1f0 (rpm)
 float carsim_shift_bonus(const CarSim* c);               // Car::GetShiftBonus
 // ---- drag races
 // TheRaceParameters +0x60 (bIsDragRace) for this car's race, and DriveTrain +0xd8 from the race's
