@@ -407,7 +407,12 @@ void envmap_render_with(EnvMap* e, EnvMapDraw draw, void* ctx, const float camEy
 			FVec3_New(envEye[0] + F[0], envEye[1] + F[1], envEye[2] + F[2]),
 			FVec3_New(U[0], U[1], U[2]), false);
 		Mtx_Multiply(&vp, &proj, &view);
-		// Black (PORT: retail's clear colour is not traced): the sky is not drawn in.
+		// Retail's clear: SetScreenBuffers 0x80005d04 gives the env targets 8..13 the GXColor
+		// (0, 0, 0, 0) at +0x30, which eSetCurrentRenderTarget 0x80005524 passes through
+		// eSetBackgroundColor 0x8000779c to GXSetCopyClear -- colour 0, as envClear writes. Retail's
+		// viewport there is inset by a pixel on each side (x + 1, y + 1, w - 2, h - 2; the copy is
+		// the whole face), leaving a ring of the clear; PORT: not kept, as on the port's 64 x 64
+		// faces that ring would show in the sphere as black seams.
 		envClear(e, e->faceTarget[k], true);
 		draw(ctx, &vp, envEye, F, U);
 		e->faceDrawn[k] = true;

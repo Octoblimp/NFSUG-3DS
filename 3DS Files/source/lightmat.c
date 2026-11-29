@@ -28,10 +28,12 @@ static float rdf(const u8* p) {
 	return f;
 }
 
-// The (int) of a float, held to a byte: UpdatePlatInfo's fctiwz and clamp.
-static u8 sat_byte(float v) {
-	const int i = (int)v;
-	return (u8)(i < 0 ? 0 : i > 255 ? 255 : i);
+// The (int) of a float as a byte, as UpdatePlatInfo 0x8000c830 has it: fctiwz, then clrlwi 0x18
+// (the low byte) BEFORE its 0..255 clamp, which therefore never bites -- the value wraps. Of the
+// PC's 139 materials only CUSTOMPAINT_5's K0 blue (335 -> 79) and CUSTOMPAINT_20's (258 -> 2)
+// are out of range (2026-11-29; the port saturated them to 255 before).
+static u8 wrap_byte(float v) {
+	return (u8)(int)v;
 }
 
 // UpdatePlatInfo (Speed.elf 0x8000c830) overrides MinA and MaxA for the
@@ -86,8 +88,8 @@ static void derive(LightMat* m, const u8* v) {
 		m->diffRange[c] = f[4] * f[5 + c] - dmin;
 		m->specMin[c] = smin;
 		m->specRange[c] = f[15] * f[16 + c] - smin;
-		m->k0[c] = sat_byte(f[20] * f[21 + c] * 128.0f);
-		m->k1[c] = sat_byte(f[24] * f[25 + c] * 128.0f);
+		m->k0[c] = wrap_byte(f[20] * f[21 + c] * 128.0f);
+		m->k1[c] = wrap_byte(f[24] * f[25 + c] * 128.0f);
 	}
 	float minA = f[8], maxA = f[9];
 	glass_alpha(m->hash, &minA, &maxA);
