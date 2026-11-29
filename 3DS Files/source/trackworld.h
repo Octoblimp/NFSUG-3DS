@@ -28,6 +28,9 @@ bool trackworld_marker(const char* name, int index, float pos[3], int* param, u1
 // coordinate `c` (topo_coord_init it once); with no road loaded, as a miss.
 float trackworld_elevation(TopoCoord* c, const float p[3], int* terrain, float normal[3], bool* hit);
 void trackworld_free(void);
+// PORT: frees every loaded section nothing wants (the pool grows into free linear memory while
+// racing): before the pause's and the post-race screens' packages load.
+void trackworld_trim(const char* why);
 bool trackworld_ready(void);
 const u8* trackworld_trackb(u32* len);
 

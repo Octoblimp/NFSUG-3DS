@@ -15599,6 +15599,7 @@ static void pause_options_frame(u32 down) {
 }
 
 static bool pause_open(void) {
+	trackworld_trim("the pause menu");
 	if (!g_inGameB)
 		return false;
 	g_layer = IG_LAYER;
@@ -16663,6 +16664,7 @@ static bool post_change_screen(int dir) {
 static bool post_open(const RaceStats* st, int numDrivers) {
 	if (!g_inGameB || !st)
 		return false;
+	trackworld_trim("the post-race screens");
 	memset(&s_post, 0, sizeof s_post);
 	s_post.stats = st;
 	s_post.numDrivers = numDrivers;

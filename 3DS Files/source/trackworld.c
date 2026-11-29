@@ -54,9 +54,15 @@
 #define MAX_VISIBLE 64
 #define MAX_SPECIAL 8
 #define INDEX_RECORD 0x40
-// PORT: the pool, in .nfsc bytes kept loaded. Hardware run 2026-11-23: about 48 MB loaded left
-// 53 MB of linear memory free, so the predicted zone's sections get room beside the camera's.
+// PORT: the pool's floor, in .nfsc bytes kept loaded. Hardware run 2026-11-23: about 48 MB loaded
+// left 53 MB of linear memory free, so the predicted zone's sections get room beside the camera's.
 #define BUDGET_BYTES (64u * 1024 * 1024)
+// PORT: past the floor the pool grows into the linear memory free beyond LINEAR_RESERVE and this
+// headroom (pool_budget; the headroom also keeps room for a big section's one-piece vertex buffer
+// in a fragmented heap). Hardware 2026-11-28: at the 64 MB floor 3-9 of the predicted zone's
+// sections waited idle with 25 MB free, so buildings popped in as they came into view.
+#define BUDGET_HEADROOM (10u * 1024 * 1024)
+#define BUDGET_MAX (112u * 1024 * 1024)
 // PORT: linear memory left free while racing (the HUD's and post-race packages' textures, the
 // audio's buffers). Sections are evicted to keep it, and a section waits rather than load into
 // less (a section's textures + vertices take about its .nfsc size). Run 90: with only the byte
@@ -670,6 +676,8 @@ static void make_model(WSec* s) {
 
 // The section's model is in (LOADED) or failed (FAILED, read again after 30 frames, as NFSU2-3DS's
 // world.c). Its size counts in s_loadedBytes while LOADED.
+static bool evict_one(int below);
+
 static void model_done(WSec* s) {
 	if (s->m) {
 		s->state = SEC_LOADED;
@@ -682,6 +690,9 @@ static void model_done(WSec* s) {
 		s->ngroups = s->nlist = 0;
 		s->state = SEC_FAILED;
 		s->retryAt = s_frame + 30;
+		// PORT: room for the retry (a big section needs its vertices in one piece): the least
+		// recently wanted of the sections nothing wants, if any.
+		evict_one(WANT_PREDICTED);
 	}
 }
 
@@ -715,8 +726,22 @@ static bool evict_one(int below) {
 	return true;
 }
 
+// The pool: what is loaded plus the linear memory free past the reserve and headroom (a section's
+// textures + vertices take about its .nfsc size, so loading one moves bytes from one to the
+// other and the budget holds still), no less than BUDGET_BYTES, no more than BUDGET_MAX.
+static u32 pool_budget(void) {
+	const u32 free = linearSpaceFree();
+	const u32 keep = LINEAR_RESERVE + BUDGET_HEADROOM;
+	u32 b = s_loadedBytes + (free > keep ? free - keep : 0);
+	if (b < BUDGET_BYTES)
+		b = BUDGET_BYTES;
+	return b > BUDGET_MAX ? BUDGET_MAX : b;
+}
+
 // Queues what is wanted and not loaded; frees the least recently wanted past the budget.
 static void page(void) {
+	const u32 budget = pool_budget();
+	u32 blocked = 0;  // the predicted zone's idle sections with no room
 	LightLock_Lock(&s_lock);
 	bool queued = false;
 	u32 pending = 0;  // the predicted sections' bytes queued or read, not loaded yet
@@ -741,11 +766,13 @@ static void page(void) {
 			s->lastSeen = s_frame;
 			// The predicted zone's only while the pool has room: past it they would push each other out.
 			if (s->state == SEC_IDLE &&
-				(s->want == WANT_CURRENT || s_loadedBytes + pending + s->size <= BUDGET_BYTES)) {
+				(s->want == WANT_CURRENT || s_loadedBytes + pending + s->size <= budget)) {
 				if (s->want == WANT_PREDICTED)
 					pending += s->size;
 				s->state = SEC_QUEUED;
 				queued = true;
+			} else if (s->state == SEC_IDLE) {
+				blocked += s->size;
 			}
 		} else if (s->state == SEC_QUEUED) {
 			s->state = SEC_IDLE;
@@ -754,9 +781,13 @@ static void page(void) {
 	LightLock_Unlock(&s_lock);
 	if (queued)
 		LightEvent_Signal(&s_go);
-	while ((s_loadedBytes > BUDGET_BYTES || linearSpaceFree() < LINEAR_RESERVE) && evict_one(WANT_PREDICTED)) {
+	// PORT: room for the predicted zone's waiting sections is made from the sections nothing wants
+	// (least recently wanted first); they queue on the next frame, before they come into view.
+	while (blocked && s_loadedBytes + pending + blocked > budget && evict_one(WANT_PREDICTED)) {
 	}
-	while ((s_loadedBytes > BUDGET_BYTES || linearSpaceFree() < LINEAR_RESERVE) && evict_one(WANT_CURRENT)) {
+	while ((s_loadedBytes > budget || linearSpaceFree() < LINEAR_RESERVE) && evict_one(WANT_PREDICTED)) {
+	}
+	while ((s_loadedBytes > budget || linearSpaceFree() < LINEAR_RESERVE) && evict_one(WANT_CURRENT)) {
 	}
 }
 
@@ -1060,6 +1091,16 @@ void trackworld_update(const float cam[3]) {
 
 // TrackStreamer::IsLoadingInProgress's part the port needs: the camera's sections (WANT_CURRENT)
 // not yet drawable (queued, read or being made into a model).
+void trackworld_trim(const char* why) {
+	const u32 before = s_loadedBytes;
+	int n = 0;
+	while (evict_one(WANT_PREDICTED))
+		n++;
+	if (n)
+		wlog("trim for %s: %d unwanted section(s) freed (%lu KB), linear free %lu KB", why, n,
+		     (unsigned long)((before - s_loadedBytes) / 1024), (unsigned long)(linearSpaceFree() / 1024));
+}
+
 int trackworld_current_pending(void) {
 	if (!s_ready)
 		return 0;
