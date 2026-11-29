@@ -1662,6 +1662,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	snprintf(s_nisDir, sizeof s_nisDir, "%s", gameDir);
 	s_nisTrack = ev->track;
 	s_track = ev->track;
+	fp_set_track(ev->track);  // the InvalidLaneChange tables' key
 	jumpcam_reset();
 	s_nisMarker = ev->dragLength;
 	s_endOn = false;

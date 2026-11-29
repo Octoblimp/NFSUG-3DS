@@ -653,13 +653,77 @@ bool fp_is_driving_line_valid(const FuturePoints* f, int i, int line, int carTyp
 	return true;
 }
 
-bool fp_can_change_driving_line(const FuturePoints* f, int i, int from, int to, int carType) {
-	(void)from;
+// InvalidLaneChangesTrack1206 0x802c79b4 / ...1214 0x802c7aa4: twelve { from, to, lo, hi,
+// direction } each, a lane change (traffic lanes 11..15) refused while the car's distance is in
+// [lo, hi].
+typedef struct {
+	int from, to;
+	float lo, hi;
+	int dir;
+} InvalidLaneChange;
+static const InvalidLaneChange k_invalid1206[12] = {
+	{ 11, 12, 895.0f, 1122.0f, 0 }, { 12, 11, 895.0f, 1122.0f, 0 },
+	{ 13, 14, 895.0f, 1122.0f, 0 }, { 14, 13, 895.0f, 1122.0f, 0 },
+	{ 12, 13, 1277.0f, 1508.0f, 0 }, { 13, 12, 1277.0f, 1508.0f, 0 },
+	{ 13, 14, 1046.0f, 1285.0f, 1 }, { 14, 13, 1046.0f, 1285.0f, 1 },
+	{ 14, 15, 1434.0f, 1663.0f, 1 }, { 15, 14, 1434.0f, 1663.0f, 1 },
+	{ 12, 13, 1434.0f, 1663.0f, 1 }, { 13, 12, 1434.0f, 1663.0f, 1 },
+};
+static const InvalidLaneChange k_invalid1214[12] = {
+	{ 11, 12, 882.0f, 1128.0f, 0 }, { 12, 11, 882.0f, 1128.0f, 0 },
+	{ 13, 14, 882.0f, 1128.0f, 0 }, { 14, 13, 882.0f, 1128.0f, 0 },
+	{ 12, 13, 1262.0f, 1517.0f, 0 }, { 13, 12, 1262.0f, 1517.0f, 0 },
+	{ 13, 14, 1038.0f, 1294.0f, 1 }, { 14, 13, 1038.0f, 1294.0f, 1 },
+	{ 14, 15, 1426.0f, 1665.0f, 1 }, { 15, 14, 1426.0f, 1665.0f, 1 },
+	{ 12, 13, 1426.0f, 1665.0f, 1 }, { 13, 12, 1426.0f, 1665.0f, 1 },
+};
+static int s_track;
+static unsigned s_refused;  // PORT: a count for the tests and the race log
+
+void fp_set_track(int track) {
+	s_track = track;
+	s_refused = 0;
+}
+
+unsigned fp_refused_lane_changes(void) {
+	return s_refused;
+}
+
+// InvalidLaneChange::IsValidLaneChange 0x801bff90.
+static bool is_valid_lane_change(float dist, int from, int to, int dir, int track) {
+	const InvalidLaneChange* t = track == 1206 ? k_invalid1206 : track == 1214 ? k_invalid1214 : NULL;
+	if (!t)
+		return true;
+	for (int k = 0; k < 12; k++)
+		if (t[k].dir == dir && t[k].from == from && t[k].to == to && t[k].lo <= dist && dist <= t[k].hi) {
+			s_refused++;
+			return false;
+		}
+	return true;
+}
+
+bool fp_can_change_driving_line(const FuturePoints* f, int i, int from, int to, int carType, float dist,
+	int dir) {
 	if (!tr_is_forwards_driving_line(to) && !tr_is_forwards_traffic_lane(to))
 		return false;
-	// Lane to lane on track 1206 or 1214 (TrackInfo +0x6c) walks InvalidLaneChange::
-	// IsValidLaneChange lane by lane: not yet (the tables are not ported), so allowed.
-	return fp_is_driving_line_valid(f, i, to, carType);
+	if (!fp_is_driving_line_valid(f, i, to, carType))
+		return false;
+	if (!tr_is_forwards_traffic_lane(from) || !tr_is_forwards_traffic_lane(to))
+		return true;
+	// (Retail also takes this point's GetDistanceAroundTrack 0x8003ec88 here and drops it.)
+	if (s_track != 1206 && s_track != 1214)
+		return true;
+	// One lane at a time from `from` to `to`, each step checked.
+	if (to < from) {
+		for (int l = from; l > to; l--)
+			if (!is_valid_lane_change(dist, l, l - 1, dir, s_track))
+				return false;
+	} else {
+		for (int l = from; l < to; l++)
+			if (!is_valid_lane_change(dist, l, l + 1, dir, s_track))
+				return false;
+	}
+	return true;
 }
 
 float fp_interpolate_driving_line_speed(const FuturePoints* f, float d, int line) {

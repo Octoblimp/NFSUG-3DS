@@ -101,9 +101,16 @@ bool fp_does_driving_line_extend_all_the_way(const FuturePoints* f, int line);
 // FuturePoint::IsDrivingLineValid 0x801bfb64 for point `i`; carType is Car +0x24 (2: no
 // extends-all-the-way test; a traffic car is 4).
 bool fp_is_driving_line_valid(const FuturePoints* f, int i, int line, int carType);
-// FuturePoint::CanChangeDrivingLine 0x801bfda8 (the InvalidLaneChange tables of tracks 1206 /
-// 1214: not yet, every lane change is allowed).
-bool fp_can_change_driving_line(const FuturePoints* f, int i, int from, int to, int carType);
+// FuturePoint::CanChangeDrivingLine 0x801bfda8: `to` a forward line that IsDrivingLineValid, and
+// a traffic lane to traffic lane change on track 1206 / 1214 allowed lane by lane by
+// InvalidLaneChange::IsValidLaneChange 0x801bff90 at the car's distance `dist` (Car +0x7ec) and
+// its controller's direction `dir` (vtable +0x8c, GetDirectionWithRespectToTrack).
+bool fp_can_change_driving_line(const FuturePoints* f, int i, int from, int to, int carType, float dist,
+	int dir);
+// The race's track (TrackInfo +0x6c, the number the InvalidLaneChange tables are keyed by).
+void fp_set_track(int track);
+// PORT: how many lane changes the tables refused since fp_set_track.
+unsigned fp_refused_lane_changes(void);
 // InterpolateDrivingLineSpeed 0x801be640: the line's speed at distance `d` along the points.
 float fp_interpolate_driving_line_speed(const FuturePoints* f, float d, int line);
 // AreDrivingLineSpeedsIncreasingMonotonically 0x801bece8: the line's speed never drops from point

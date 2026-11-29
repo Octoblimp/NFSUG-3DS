@@ -317,6 +317,7 @@ int main(int argc, char** argv) {
 	const int trace = argc > 9 ? atoi(argv[9]) : -1;
 	const bool coll = argc > 10 && atoi(argv[10]) != 0;
 	const int skill = 5;
+	fp_set_track(race);  // the InvalidLaneChange tables (tracks 1206 / 1214)
 	if (ntraffic > TRAFFIC_CARS)
 		ntraffic = TRAFFIC_CARS;
 	if (nracers > MAXRACERS)
@@ -761,6 +762,7 @@ int main(int argc, char** argv) {
 		       "track bodies, %d witnesses\n",
 		       s_cw.total.tests, s_cw.total.contacts, s_cw.total.resolutions, s_cw.total.carHits,
 		       s_cw.total.crowbarFails, s_cw.total.bodies, s_cw.total.witnesses);
+	printf("InvalidLaneChange: %u lane change(s) refused\n", fp_refused_lane_changes());
 	int placedNow = 0;
 	for (int i = 0; i < s_t.numCars; i++)
 		placedNow += s_tc[i].placed;

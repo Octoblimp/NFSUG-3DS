@@ -3088,13 +3088,13 @@ static void i_just_got_hit_drag_points(AiCar* a, AiAction* x) {
 		else
 			change = 0.0f <= near_rel_d(a, e);
 		const int to = relL < 0.0f ? lane - 1 : lane + 1;
-		if (!fp_can_change_driving_line(&a->fp, me->closest, lane, to, drag_car_type(a)))
+		if (!fp_can_change_driving_line(&a->fp, me->closest, lane, to, drag_car_type(a), a->coord.dist, ctrl_dir(a)))
 			change = true;
 	}
 	int line = lane;
 	if (change) {
 		const int to = 0.0f <= relL ? lane - 1 : lane + 1;
-		if (fp_can_change_driving_line(&a->fp, me->closest, lane, to, drag_car_type(a)))
+		if (fp_can_change_driving_line(&a->fp, me->closest, lane, to, drag_car_type(a), a->coord.dist, ctrl_dir(a)))
 			line = to;
 	}
 	a->loc.line = line;  // SetDrivingLine
@@ -3933,7 +3933,8 @@ static bool choose_traffic_lane(AiCar* a, float thresh, AiChoice* choice, DriveT
 // 99999 on a DrivingLocation copy set to it).
 static bool can_change_traffic_lane(AiCar* a, float thresh, DriveTarget* dt, int lane) {
 	const AiNearby* me = a->myIndex >= 0 ? near_me(a) : NULL;
-	if (!me || !fp_can_change_driving_line(&a->fp, me->closest, a->loc.line, lane, a->traffic ? 4 : AI_CAR_TYPE_RACER))
+	if (!me || !fp_can_change_driving_line(&a->fp, me->closest, a->loc.line, lane, a->traffic ? 4 : AI_CAR_TYPE_RACER,
+		a->coord.dist, ctrl_dir(a)))
 		return false;
 	return is_driveable_on_lane(a, thresh, lane, dt);
 }
@@ -4050,7 +4051,7 @@ static bool avoid_as_traffic_accomplished(AiCar* a, AiAction* x) {
 
 // TryLane 0x80056470: `lane` (from `cur`) has no car to avoid within 5 s, or only a farther one.
 static bool avoid_as_traffic_try_lane(AiCar* a, AiAction* x, int lane, int cur) {
-	if (lane != cur && !fp_can_change_driving_line(&a->fp, near_me(a)->closest, cur, lane, 4))
+	if (lane != cur && !fp_can_change_driving_line(&a->fp, near_me(a)->closest, cur, lane, 4, a->coord.dist, ctrl_dir(a)))
 		return false;
 	float t = 0.0f, d = 0.0f;  // DAT_8026dacc
 	const AiAvoidable* who = is_someone_ahead(a, 0.0f, x->avThresh, lane, &t, &d);
