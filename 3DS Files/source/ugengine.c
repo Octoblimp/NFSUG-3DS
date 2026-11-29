@@ -1430,8 +1430,9 @@ static void ai_update(float dt) {
 }
 
 // EAXTrafficCar (0x80139e20 Update, 0x8013a154 UpdateDriveBy): each traffic car's horn and its
-// drive-by whoosh, ENV_STATIC instances of IG_GLOBAL's ENV_COMMON_MB. PORT: the traffic cars'
-// road noise (TRAFFIC_ROADNOISE) is not ported.
+// drive-by whoosh, ENV_STATIC instances of IG_GLOBAL's ENV_COMMON_MB. No traffic road noise:
+// retail never plays one (the ctor 0x801392ec zeroes the +0x310 handle and nothing creates it;
+// EndPlayingRoadnoise only runs from ~EAXTrafficCar; TRAFFIC_ROADNOISE's Slope is never read).
 static void traffic_stop(void) {
 	for (int i = 0; i < UG_TRAFFIC_MAX; i++) {
 		fx_release(&s_tr.car[i].horn);
