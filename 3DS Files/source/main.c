@@ -73,6 +73,8 @@
 #include "userprofile.h"
 #include "texpack.h"
 #include "wirelesstest.h" // #96a: the local wireless link's soak
+#include "lanlobby.h" // #96b: the online rooms over it
+#include "lannet.h"
 #include "testinput.h" // last: routes the hid calls through the test hook
 
 #define TOP_W 400.0f
@@ -2560,9 +2562,13 @@ static void chy_draw(void) {
 	g_layer = was;
 }
 
+static void ol_pump(void);  // the online room's link (#96b), below
+#define OL_PKG_CREATE "OL:CREATE"   // PORT (#96b): the Quick Race options' accept in major mode 8
+
 // Every screen's C3D_FrameEnd: the chyron over it first.
 // #30: gpuwatch (NFSU2-3DS's hang watchdog) gets a heartbeat here and names the lists queued.
 static void frame_end(void) {
+	ol_pump();  // PORT (#96b): a room's link and lobby, whatever screen is up
 	chy_draw();
 	gpuwatch_stage("C3D_FrameEnd");
 	C3D_FrameEnd(0);
@@ -14126,6 +14132,8 @@ static void qrm_build_mode_list(void) {
 		const int t = k_modes[k].type;
 		if (!g_qrOpts[t][9] || (g_majorMode == 4 && (t == QR_LAPKO || t == QR_FREERUN)))
 			continue;
+		if (g_majorMode == 8 && t == QR_FREERUN)  // PORT (#96b): online's Create Game races
+			continue;
 		snprintf(b, sizeof b, "Mode_%d", s_qrm.count + 1);
 		QrMode* m = &s_qrm.mode[s_qrm.count++];
 		m->type = t;
@@ -15013,6 +15021,9 @@ static void qro_open(void) {
 	s_qro.count = 0;
 	for (int k = 0; k < 6 && k_rows[g_qrRaceType][k] >= 0; k++) {
 		const int slot = s_qro.count;
+		// PORT (#96b): online's Create Game has no AI, so no AI skill or catch-up row.
+		if (g_majorMode == 8 && (k_rows[g_qrRaceType][k] == QO_AI || k_rows[g_qrRaceType][k] == QO_CATCHUP))
+			continue;
 		s_qro.kind[slot] = k_rows[g_qrRaceType][k];
 		for (size_t s = 0; s < sizeof k_show / sizeof k_show[0]; s++) {
 			snprintf(b, sizeof b, k_show[s], slot + 1);
@@ -20706,6 +20717,12 @@ static void qro_frame(u32 down) {
 		qro_pop();
 		mts_set_desired((int)o[0xb]);
 		mts_redraw();
+	} else if ((down & KEY_A) && s_qro.kind[s_qro.cur] == QO_ACCEPT && g_majorMode == 8) {
+		// PORT (#96b): online's Create Game -- the game made in the room (run_online).
+		fesound_event(FE_SOUND_MENU_SELECT);
+		ulog("MU_QuickRaceOptions_PC.fng: accept -- Create Game");
+		qro_pop();
+		s_qr.next = OL_PKG_CREATE;
 	} else if ((down & KEY_A) && s_qro.kind[s_qro.cur] == QO_ACCEPT) {
 		fesound_event(FE_SOUND_MENU_SELECT);
 		const s32* o = g_qrOpts[g_qrRaceType];
@@ -20955,6 +20972,845 @@ static bool run_quick_race(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 			return false;
 		pkg = s_qr.next;
 	}
+}
+
+// ---- Online over local wireless (TASKS.md #96b) -----------------------------------------------
+// PORT: UG1 has no LAN. Its online mode (major mode 8, DAT_8033c38c) went through EA's servers:
+// an account, a login, MU_OnlineMenu.fng, a lobby of rooms (MU_OnlineGameModeSelect.fng), a room
+// (MU_OnlineGameRoom.fng) with its players and their created games, a player's dialog
+// (MU_OnlineGamesRoomDialog.fng: Join Game, Private Message, View Car) and a game's details
+// (MU_Online4PlayerGameDialogueBox.fng: up to four racers, the track, the laps, Join / Cancel).
+// The GC Speed.elf keeps only the dialogs' code (OnlineDialogBox, OnlineOKDialog) and the PC's
+// Speed.exe has no symbols, so the flow here is the port's, on retail's packages and strings:
+//   - the account, login, ranked game, rankings and news are left out (no servers);
+//   - a room is a 3DS hosting the local wireless network (lanlobby.c's server, lannet.c's link,
+//     up to four consoles); Create Room hosts one, the room list is the scan;
+//   - the room lists its players; one with a created game shows its racers ("n/max"), and A on it
+//     opens the game's details with Join Game; X is Create Game: the Quick Race mode, car, track
+//     and options screens in major mode 8, without free run, the AI and catch-up;
+//   - in a game the details stay up: the creator's Start Game starts the countdown (lanlobby's
+//     five seconds), the others are ready once in, Cancel leaves (the creator's closes the game);
+//   - SELECT CAR is the Quick Race car select alone.
+// The race over the link is #96c; GO is noted and the game left.
+
+
+#define OL_PKG_MENU "MU_OnlineMenu.fng"
+#define OL_PKG_ROOMS "MU_OnlineGameModeSelect.fng"
+#define OL_PKG_ROOM "MU_OnlineGameRoom.fng"
+#define OL_BOX "MU_Online4PlayerGameDialogueBox.fng"
+#define OL_ROOM_ROWS 6
+#define OL_LIST_ROWS 10
+#define OL_SCAN_MS 1500
+#define OL_JOIN_MS 6000
+
+static LanLobby g_lan;
+static struct {
+	bool init;
+	bool lost;               // LAN_EV_SERVER_LOST since the room was entered
+	bool up;                 // LAN_EV_SERVER_UP
+	int refused;             // a LanResult + 1, 0 none
+	int closed;              // a LanResult + 1, 0 none
+	bool go;
+	bool selectCarOnly;      // SELECT CAR: the car select alone
+	bool box;                // the game's details on layer 1
+	bool boxJoin;            // the details of a game not joined: Join Game
+	u8 boxGame;
+	int boxCur;              // 0 the first button, 1 Cancel
+	int row;                 // the room's current row
+	LanServer rooms[LAN_SCAN_MAX];
+	int numRooms, roomCur;
+	u64 scanAt;
+} s_ol;
+
+static void ol_log(const char* line) {
+	ulog("lan: %s", line);
+}
+
+// Every frame (frame_end): the link's packets and the lobby's frame, then its events into s_ol.
+static void ol_pump(void) {
+	if (!s_ol.init || !g_lan.on)
+		return;
+	lannet_frame(&g_lan, (u32)osGetTime());
+	LanEvent e;
+	while (lanlobby_event(&g_lan, &e)) {
+		switch (e.kind) {
+		case LAN_EV_SERVER_UP:
+			s_ol.up = true;
+			break;
+		case LAN_EV_SERVER_LOST:
+			s_ol.lost = true;
+			ulog("Online: the room's network went");
+			break;
+		case LAN_EV_ENTERED: {
+			const LanGame* g = lanlobby_game(&g_lan, e.game);
+			// PORT: UG1's games have no ready step; a racer is ready once in.
+			if (g && g->creator != g_lan.self)
+				lanlobby_set_ready(&g_lan, 1);
+			ulog("Online: in game %u", e.game);
+			break;
+		}
+		case LAN_EV_REFUSED:
+			s_ol.refused = (int)e.result + 1;
+			ulog("Online: refused, %d", (int)e.result);
+			break;
+		case LAN_EV_CLOSED:
+			s_ol.closed = (int)e.result + 1;
+			ulog("Online: out of game %u, %d", e.game, (int)e.result);
+			break;
+		case LAN_EV_GO:
+			s_ol.go = true;
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+static void ol_init(void) {
+	if (s_ol.init)
+		return;
+	lanlobby_init(&g_lan, lannet_wireless(wireless_log), ol_log);
+	s_ol.init = true;
+}
+
+static const char* ol_name(void) {
+	return g_userProfile.name[0] ? g_userProfile.name : "Player";
+}
+
+static int ol_count_bits(u8 m) {
+	int n = 0;
+	for (; m; m &= (u8)(m - 1))
+		n++;
+	return n;
+}
+
+// The game console c created, NULL none.
+static const LanGame* ol_game_of_creator(int c) {
+	for (int k = 0; k < g_lan.numGames; k++)
+		if (g_lan.games[k].creator == c)
+			return &g_lan.games[k];
+	return NULL;
+}
+
+// The player's own car's name (QRCarSelectScreen's DrawCarName: "BRAND_NAME_<car>").
+static const char* ol_own_car(void) {
+	const u8* cfg = qr_current_config();
+	const u8* info = cfg ? cp_car_type_info(g_globalB, g_globalBLen, rd32le(cfg + 8)) : NULL;
+	if (!info)
+		return "";
+	char b[64];
+	snprintf(b, sizeof b, "BRAND_NAME_%s", (const char*)info + 0xc0);
+	const char* t = qr_lang(cp_hash(b));
+	return t ? t : (const char*)info;
+}
+
+// A mode's name: the Quick Race mode select's labels (BuildModeList).
+static u32 ol_mode_label(int mode) {
+	switch (mode) {
+	case QR_CIRCUIT: return 0xD14B7FCDu;
+	case QR_SPRINT: return 0x817E429Au;
+	case QR_LAPKO: return 0x7019FB10u;
+	case QR_DRAG: return 0x8D9A96D8u;
+	case QR_DRIFT: return 0x40ED9413u;
+	default: return 0;
+	}
+}
+
+static u32 ol_track_name(const LanSettings* s) {
+	char b[48];
+	snprintf(b, sizeof b, s->reverse ? "REVERSE_TRACK_NAME_%d" : "TRACK_NAME_%d", (int)s->track);
+	return cp_hash(b);
+}
+
+// A note: GenericOKDialog.fng with a retail string (the online servers' messages).
+static void ol_note(u32 text) {
+	ulog("Online: note 0x%08lX \"%s\"", (unsigned long)text, qr_lang(text) ? qr_lang(text) : "?");
+	ok_dialog_open(text, HELP_OK, 1, 1, NULL);
+}
+
+static void ol_note_text(const char* text) {
+	ulog("Online: note \"%s\"", text);
+	ok_dialog_open(0, HELP_OK, 1, 1, text);
+}
+
+// ---- MU_OnlineMenu.fng ----
+
+static bool ol_menu_enter(void) {
+	if (!load_screen(OL_PKG_MENU))
+		return false;
+	fe_set_visible(fe_hash_upper("RankedGame"), false);
+	fe_set_visible(fe_hash_upper("RANKING"), false);
+	fe_set_visible(fe_hash_upper("NEWS"), false);
+	layout_screen();
+	find_options();
+	if (g_optionCount)
+		fes_set_current_button(&g_fes, g_options[0]);
+	gm_push();
+	gm_send(GM_MSG_SHOW_PKG);
+	gm_send(GM_MSG_HIDE_STATS);
+	ulog("Online: MU_OnlineMenu.fng, %d options", g_optionCount);
+	return true;
+}
+
+// The next package, NULL when the app is closing.
+static const char* ol_menu_run(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
+	if (!ol_menu_enter())
+		return "MU_Main.fng";
+	const char* next = NULL;
+	bool alive = false;
+	while (!next && (alive = aptMainLoop())) {
+		hidScanInput();
+		const u32 raw = fe_keys_down();
+		fe_tick();
+		const u32 down = g_dlg.open ? 0 : raw;
+		if (g_dlg.open)
+			dialog_frame(raw);
+		if (g_optionCount) {
+			const int was = g_selected;
+			if (down & KEY_DOWN)
+				g_selected = (g_selected + 1) % g_optionCount;
+			if (down & KEY_UP)
+				g_selected = (g_selected + g_optionCount - 1) % g_optionCount;
+			if (g_selected != was) {
+				fes_set_current_button(&g_fes, g_options[g_selected]);
+				fesound_event((down & KEY_DOWN) ? FE_SOUND_MENU_DOWN : FE_SOUND_MENU_UP);
+			}
+			bool accept = (down & KEY_A) != 0;
+			if (down & KEY_TOUCH) {
+				touchPosition tp;
+				hidTouchRead(&tp);
+				const int k = main_menu_touched(&tp);
+				if (k >= 0) {
+					g_selected = k;
+					fes_set_current_button(&g_fes, g_options[g_selected]);
+					accept = true;
+				}
+			}
+			if (accept) {
+				fesound_event(FE_SOUND_MENU_SELECT);
+				const FngWidget* w = &g_screen->widgets[g_options[g_selected]];
+				const u32 h = w->hasObjHash ? w->objHash : 0;
+				if (h == fe_hash_upper("UnrankGame")) {
+					next = OL_PKG_ROOMS;
+				} else if (h == fe_hash_upper("SelectCar")) {
+					s_ol.selectCarOnly = true;
+					next = "MU_QuickRaceCarSelect.fng";
+				} else if (h == fe_hash_upper("Online_Options")) {
+					next = "OL:OPTIONS";
+				}
+			}
+		}
+		if (down & KEY_B) {
+			fesound_event(FE_SOUND_MENU_BACK);
+			next = "MU_Main.fng";
+		}
+		if (down & KEY_ZL)
+			screen_help(OL_PKG_MENU);
+		frame_begin(top, bot);
+		draw_backdrop();
+		C2D_SceneBegin(bot);
+		draw_menu_bg();
+		draw_screen();
+		dialog_draw();
+		frame_end();
+	}
+	if (g_dlg.open)
+		dialog_pop();
+	return alive ? next : NULL;
+}
+
+// ---- MU_OnlineGameModeSelect.fng: the rooms in range ----
+
+static void ol_rooms_draw(void) {
+	char b[40];
+	for (int r = 0; r < OL_LIST_ROWS; r++) {
+		snprintf(b, sizeof b, "RoomName_DATA%02d", r + 1);
+		const int nm = fe_find_object(fe_hash_upper(b));
+		snprintf(b, sizeof b, "PlayersRoom_DATA%02d", r + 1);
+		const int pl = fe_find_object(fe_hash_upper(b));
+		if (r < s_ol.numRooms) {
+			const char* f = qr_lang(0xD1FC4E37u);  // "%s's room"
+			char t[64];
+			snprintf(t, sizeof t, f && strstr(f, "%s") ? f : "%s", s_ol.rooms[r].name);
+			fe_printf_at(nm, "%s", t);
+			fe_printf_at(pl, "%d/%d", s_ol.rooms[r].consoles, s_ol.rooms[r].maxConsoles);
+		} else {
+			fe_printf_at(nm, "%s", "");
+			fe_printf_at(pl, "%s", "");
+		}
+	}
+	if (s_ol.numRooms) {
+		if (s_ol.roomCur >= s_ol.numRooms)
+			s_ol.roomCur = s_ol.numRooms - 1;
+		snprintf(b, sizeof b, "RoomName_DATA%02d", s_ol.roomCur + 1);
+		fes_set_current_button(&g_fes, fe_find_object(fe_hash_upper(b)));
+	}
+}
+
+static void ol_scan(void) {
+	LanServer s[LAN_SCAN_MAX];
+	const int n = lanlobby_scan(&g_lan, s, LAN_SCAN_MAX);
+	const int was = s_ol.numRooms;
+	s_ol.numRooms = n > 0 ? (n > OL_LIST_ROWS ? OL_LIST_ROWS : n) : 0;
+	if (n > 0)
+		memcpy(s_ol.rooms, s, sizeof(LanServer) * (size_t)s_ol.numRooms);
+	if (s_ol.numRooms != was)
+		ulog("Online: %d room(s) in range", s_ol.numRooms);
+	ol_rooms_draw();
+	s_ol.scanAt = osGetTime();
+}
+
+// Into a room: hosting one (scan < 0) or joining the scan's. False when it did not work.
+static bool ol_enter_room(int scanIndex, C3D_RenderTarget* top, C3D_RenderTarget* bot) {
+	s_ol.lost = s_ol.up = s_ol.go = false;
+	s_ol.refused = s_ol.closed = 0;
+	const u32 now = (u32)osGetTime();
+	if (scanIndex < 0) {
+		if (!lanlobby_host(&g_lan, ol_name(), now)) {
+			ulog("Online: Create Room -- the network would not start");
+			return false;
+		}
+		ulog("Online: Create Room -- hosting \"%s\"", g_lan.serverName);
+		return true;
+	}
+	if (!lanlobby_join_server(&g_lan, scanIndex, ol_name(), now)) {
+		ulog("Online: the room would not connect");
+		return false;
+	}
+	// The welcome: the room's lists, this console's id.
+	const u64 t0 = osGetTime();
+	while (aptMainLoop() && !s_ol.up && !s_ol.lost && osGetTime() - t0 < OL_JOIN_MS) {
+		hidScanInput();
+		fe_tick();
+		frame_begin(top, bot);
+		draw_backdrop();
+		C2D_SceneBegin(bot);
+		draw_menu_bg();
+		draw_screen();
+		frame_end();
+	}
+	if (!s_ol.up) {
+		ulog("Online: no welcome from the room");
+		lanlobby_leave_server(&g_lan);
+		return false;
+	}
+	ulog("Online: in the room as console %d", g_lan.self);
+	return true;
+}
+
+static const char* ol_rooms_run(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
+	if (!load_screen(OL_PKG_ROOMS))
+		return OL_PKG_MENU;
+	fe_set_language_at(fe_find_object(fe_hash_upper("GameMode_DATA")), 0x35A90A97u);  // UNRANKED
+	layout_screen();
+	g_optionCount = 0;
+	s_ol.numRooms = 0;
+	s_ol.roomCur = 0;
+	ol_rooms_draw();
+	gm_push();
+	gm_send(GM_MSG_SHOW_PKG);
+	gm_send(GM_MSG_HIDE_STATS);
+	ulog("Online: MU_OnlineGameModeSelect.fng");
+	s_ol.scanAt = 0;
+	const char* next = NULL;
+	bool alive = false;
+	while (!next && (alive = aptMainLoop())) {
+		hidScanInput();
+		const u32 raw = fe_keys_down();
+		fe_tick();
+		const u32 down = g_dlg.open ? 0 : raw;
+		if (g_dlg.open)
+			dialog_frame(raw);
+		if (!g_dlg.open && osGetTime() - s_ol.scanAt >= OL_SCAN_MS)
+			ol_scan();
+		if (s_ol.numRooms && (down & (KEY_UP | KEY_DOWN))) {
+			s_ol.roomCur = (s_ol.roomCur + ((down & KEY_DOWN) ? 1 : s_ol.numRooms - 1)) % s_ol.numRooms;
+			ol_rooms_draw();
+			fesound_event((down & KEY_DOWN) ? FE_SOUND_MENU_DOWN : FE_SOUND_MENU_UP);
+		}
+		if ((down & KEY_A) && s_ol.numRooms) {
+			fesound_event(FE_SOUND_MENU_SELECT);
+			const LanServer* r = &s_ol.rooms[s_ol.roomCur];
+			if (r->consoles >= r->maxConsoles)
+				ol_note(0x97A7C4AAu);  // "Sorry, the room is full."
+			else if (ol_enter_room(r->scanIndex, top, bot))
+				next = OL_PKG_ROOM;
+			else
+				ol_note(0xC09B7C5Au);  // "The room ... no longer exists."
+		} else if (down & (KEY_X | KEY_SELECT)) {  // the footer's SELECT Create Room; X too
+			fesound_event(FE_SOUND_MENU_SELECT);
+			if (ol_enter_room(-1, top, bot))
+				next = OL_PKG_ROOM;
+			else
+				ol_note(0x320BC274u);  // "Connection lost."
+		} else if (down & KEY_B) {
+			fesound_event(FE_SOUND_MENU_BACK);
+			lanlobby_leave_server(&g_lan);  // the scan's network down
+			next = OL_PKG_MENU;
+		} else if (down & KEY_ZL) {
+			screen_help(OL_PKG_ROOMS);
+		}
+		frame_begin(top, bot);
+		draw_backdrop();
+		C2D_SceneBegin(bot);
+		draw_menu_bg();
+		draw_screen();
+		dialog_draw();
+		frame_end();
+	}
+	if (g_dlg.open)
+		dialog_pop();
+	return alive ? next : NULL;
+}
+
+// ---- MU_OnlineGameRoom.fng and the game's details over it ----
+
+// What the room shows, hashed (FNV-1a): the rows and the details are drawn again when it moves.
+static u32 ol_mix(u32 h, const void* p, size_t n) {
+	const u8* b = (const u8*)p;
+	while (n--)
+		h = (h ^ *b++) * 16777619u;
+	return h;
+}
+
+static u32 ol_lists_sig(void) {
+	u32 h = 2166136261u;
+	h = ol_mix(h, g_lan.games, sizeof g_lan.games);
+	h = ol_mix(h, &g_lan.numGames, sizeof g_lan.numGames);
+	h = ol_mix(h, g_lan.name, sizeof g_lan.name);
+	h = ol_mix(h, &g_lan.present, sizeof g_lan.present);
+	h = ol_mix(h, &g_lan.inGame, sizeof g_lan.inGame);
+	h = ol_mix(h, &s_ol.box, sizeof s_ol.box);
+	h = ol_mix(h, &s_ol.boxJoin, sizeof s_ol.boxJoin);
+	return h;
+}
+
+// The room's rows: the consoles in it, by id.
+static int ol_room_consoles(int* out) {
+	int n = 0;
+	for (int c = 0; c < LAN_CONSOLES && n < OL_ROOM_ROWS; c++)
+		if (g_lan.present & (1u << c))
+			out[n++] = c;
+	return n;
+}
+
+static void ol_room_draw(void) {
+	int con[OL_ROOM_ROWS];
+	const int n = ol_room_consoles(con);
+	if (s_ol.row >= n)
+		s_ol.row = n ? n - 1 : 0;
+	char b[40];
+	for (int r = 0; r < OL_ROOM_ROWS; r++) {
+		const bool on = r < n;
+		const int c = on ? con[r] : -1;
+		const LanGame* g = on ? ol_game_of_creator(c) : NULL;
+		snprintf(b, sizeof b, "PlayersName_DATA_%02d", r + 1);
+		fe_printf(fe_hash_upper(b), "%s", on ? g_lan.name[c] : "");
+		snprintf(b, sizeof b, "CarName_DATA_%02d", r + 1);
+		fe_printf(fe_hash_upper(b), "%s", on && c == g_lan.self ? ol_own_car() : "");
+		snprintf(b, sizeof b, "NumberOfPlayers_DATA_%02d", r + 1);
+		if (g)
+			fe_printf(fe_hash_upper(b), "%d/%d", ol_count_bits(g->members), g->set.maxPlayers);
+		else
+			fe_printf(fe_hash_upper(b), "%s", "");
+		// Generic_DATA is the CAR column's other content (retail swaps the two); the mode is the
+		// header strip's here.
+		snprintf(b, sizeof b, "Generic_DATA_%02d", r + 1);
+		fe_set_visible(fe_hash_upper(b), false);
+		snprintf(b, sizeof b, "HighLight_%02d", r + 1);
+		fe_set_visible(fe_hash_upper(b), on && r == s_ol.row);
+	}
+	// LOBBY TYPE GROUP's title (retail's lobby filter, set at run time): here the highlighted
+	// row's game, its mode, or "Waiting for players..." when it has none.
+	// Blank under the box, whose own title sits over it.
+	const LanGame* hg = s_ol.row < n ? ol_game_of_creator(con[s_ol.row]) : NULL;
+	const u32 hl = s_ol.box ? 0 : hg ? ol_mode_label(hg->set.mode) : 0xA8F7BF1Bu;
+	fe_printf(fe_hash_upper("NumberOfPlayers_Title"), "%s", hl && qr_lang(hl) ? qr_lang(hl) : "");
+	layout_screen();
+}
+
+static bool ol_room_enter(void) {
+	if (!load_screen(OL_PKG_ROOM))
+		return false;
+	static const char* const k_hide[] = {
+		"CHAT TITLE GROUP", "CHAT WINDOW GROUP", "Chat_Input_Region", "ChatBacking01", "ChatBacking02",
+		"ChatBacking03", "ChatBacking04", "Chat_Input", "Rep_Title", "Disc_Title", "Connection_Title",
+		// the footer's X Keyboard (the chat's)
+		"ConduitMdITC_TT14i(165)", "ConduitMdITC_TT14i(166)",
+	};
+	for (size_t k = 0; k < sizeof k_hide / sizeof k_hide[0]; k++)
+		fe_set_visible(fe_hash_upper(k_hide[k]), false);
+	char b[40];
+	for (int r = 1; r <= OL_ROOM_ROWS; r++) {
+		snprintf(b, sizeof b, "Ping_Group_%02d", r);
+		fe_set_visible(fe_hash_upper(b), false);
+		snprintf(b, sizeof b, "Rep_DATA_%02d", r);
+		fe_set_visible(fe_hash_upper(b), false);
+		snprintf(b, sizeof b, "DISC_DATA_%02d", r);
+		fe_set_visible(fe_hash_upper(b), false);
+	}
+	fe_set_language_at(fe_find_object(fe_hash_upper("RaceMode_Area_Title_2")), 0xF4CA33B4u);  // UNRANKED GAME
+	const char* f = qr_lang(0xD1FC4E37u);  // "%s's room"
+	char t[64];
+	snprintf(t, sizeof t, f && strstr(f, "%s") ? f : "%s", g_lan.serverName);
+	fe_printf(fe_hash_upper("RaceMode_Area_Title"), "%s", t);
+	// Generic_DATA's column (the CAR column's other content) is not used; its title's "CAR" is
+	// CarName_Title's already.
+	fe_set_visible(fe_hash_upper("Generic_Title"), false);
+	g_optionCount = 0;
+	s_ol.row = 0;
+	ol_room_draw();
+	gm_push();
+	gm_send(GM_MSG_SHOW_PKG);
+	gm_send(GM_MSG_HIDE_STATS);
+	ulog("Online: MU_OnlineGameRoom.fng, %s's room, %d console(s), car \"%s\" (handle %08lx)", g_lan.serverName,
+		ol_count_bits(g_lan.present), ol_own_car(), (unsigned long)rd32le(g_userProfile.state + UP_S_CARDB));
+	return true;
+}
+
+static void ol_box_draw(void) {
+	const LanGame* g = lanlobby_game(&g_lan, s_ol.boxGame);
+	g_layer = 1;
+	char b[40];
+	int order[LAN_CONSOLES], n = 0;
+	if (g) {
+		order[n++] = g->creator;
+		for (int c = 0; c < LAN_CONSOLES; c++)
+			if (c != g->creator && (g->members & (1u << c)))
+				order[n++] = c;
+	}
+	for (int k = 0; k < 4; k++) {
+		const int c = k < n ? order[k] : -1;
+		snprintf(b, sizeof b, "PlayerName%02d", k + 1);
+		fe_printf(fe_hash_upper(b), "%s", c >= 0 ? g_lan.name[c] : "");
+		snprintf(b, sizeof b, "PlayerCarName%02d", k + 1);
+		fe_printf(fe_hash_upper(b), "%s", c >= 0 && c == g_lan.self ? ol_own_car() : "");
+		snprintf(b, sizeof b, "CarTitle%02d", k + 1);
+		fe_set_visible(fe_hash_upper(b), c >= 0);
+	}
+	if (g) {
+		fe_set_language_at(fe_find_object(fe_hash_upper("TrackNameData")), ol_track_name(&g->set));
+		if (g->set.mode == QR_CIRCUIT || g->set.mode == QR_DRIFT || g->set.mode == QR_LAPKO)
+			fe_printf(fe_hash_upper("LapsData"), "%d", g->set.laps);
+		else
+			fe_printf(fe_hash_upper("LapsData"), "%s", "1");
+		const u32 ml = ol_mode_label(g->set.mode);
+		if (ml)
+			fe_set_language_at(fe_find_object(fe_hash_upper("GameOptionsTitle")), ml);
+	}
+	const int join = fe_find_object(fe_hash_upper("JoinGameTitle"));
+	const bool creator = g && g->creator == g_lan.self && !s_ol.boxJoin;
+	if (s_ol.boxJoin)
+		fe_set_language_at(join, 0xCB006F6Cu);  // "Join Game"
+	else if (g && g->countdown)
+		fe_printf_at(join, "%d", g->countdown);
+	else if (creator)
+		fe_set_language_at(join, 0x4FC29DCAu);  // "Start Game"
+	else
+		fe_set_language_at(join, 0xA8F7BF1Bu);  // "Waiting for players..."
+	fe_set_language_at(fe_find_object(fe_hash_upper("CancelGameTitle")), 0x49567BA9u);  // "Cancel"
+	fes_set_current_button(&g_fes, fe_find_object(fe_hash_upper(s_ol.boxCur ? "CancelGameTitle" : "JoinGameTitle")));
+	layout_screen();
+	g_layer = 0;
+}
+
+static void ol_box_open(u8 game, bool join) {
+	g_layer = 1;
+	const bool ok = load_screen(OL_BOX);
+	if (ok) {
+		static const char* const k_hide[] = { "RepTitle%02d", "RepData%02d", "PingTitle%02d", "Ping_Group_%02d" };
+		char b[40];
+		for (size_t s = 0; s < sizeof k_hide / sizeof k_hide[0]; s++)
+			for (int k = 1; k <= 4; k++) {
+				snprintf(b, sizeof b, k_hide[s], k);
+				fe_set_visible(fe_hash_upper(b), false);
+			}
+	}
+	g_layer = 0;
+	if (!ok)
+		return;
+	s_ol.box = true;
+	s_ol.boxJoin = join;
+	s_ol.boxGame = game;
+	s_ol.boxCur = 0;
+	ol_box_draw();
+	ulog("Online: %s pushed, game %u (%s)", OL_BOX, game, join ? "join" : "in it");
+}
+
+static void ol_box_close(void) {
+	if (!s_ol.box)
+		return;
+	g_layer = 1;
+	free(g_screen);
+	g_screen = NULL;
+	g_layer = 0;
+	s_ol.box = false;
+}
+
+// The box's buttons: 0 Join / Start, 1 Cancel.
+static void ol_box_keys(u32 down) {
+	const LanGame* g = lanlobby_game(&g_lan, s_ol.boxGame);
+	if (down & (KEY_LEFT | KEY_RIGHT)) {
+		s_ol.boxCur ^= 1;
+		fesound_event((down & KEY_LEFT) ? FE_SOUND_MENU_LEFT : FE_SOUND_MENU_RIGHT);
+		ol_box_draw();
+	}
+	int click = (down & KEY_A) ? s_ol.boxCur : -1;
+	if (down & KEY_B)
+		click = 1;
+	if (click < 0)
+		return;
+	fesound_event(click ? FE_SOUND_MENU_BACK : FE_SOUND_MENU_SELECT);
+	if (s_ol.boxJoin) {
+		if (click == 0 && g) {
+			s_ol.refused = 0;
+			lanlobby_join_game(&g_lan, g->id, "");
+			ulog("Online: Join Game %u", g->id);
+		} else {
+			ol_box_close();
+		}
+	} else if (click == 1) {
+		ulog("Online: Cancel -- out of game %u", s_ol.boxGame);
+		lanlobby_leave_game(&g_lan);
+		ol_box_close();
+	} else if (g && g->creator == g_lan.self && !g->countdown) {
+		s_ol.refused = 0;
+		lanlobby_start(&g_lan);
+		ulog("Online: Start Game %u, %d racer(s)", g->id, ol_count_bits(g->members));
+	}
+}
+
+// The room's frame: the lobby's events first.
+static const char* ol_room_events(void) {
+	if (s_ol.lost) {
+		s_ol.lost = false;
+		ol_box_close();
+		lanlobby_leave_server(&g_lan);
+		ol_note(0x172D3929u);  // "Lost Connection To Host"
+		return OL_PKG_ROOMS;
+	}
+	if (s_ol.refused) {
+		const LanResult r = (LanResult)(s_ol.refused - 1);
+		s_ol.refused = 0;
+		ol_box_close();
+		ol_note(r == LAN_FULL ? 0x2FB9E887u           // "Sorry, this game is currently full."
+		        : r == LAN_STARTED ? 0xBFDE26ECu      // "The host has already started this race!"
+		        : r == LAN_NOT_ENOUGH ? 0x3FDE4E67u   // "There are not enough joined users ..."
+		        : 0xD23A8F2Bu);                       // "The host has canceled this game ..."
+		if (r == LAN_NOT_ENOUGH && g_lan.inGame)
+			ol_box_open(g_lan.inGame, false);
+	}
+	if (s_ol.go) {
+		s_ol.go = false;
+		// The creator's game closes behind its GO, so a racer's LAN_GONE that came with it is
+		// not a cancel.
+		s_ol.closed = 0;
+		const LanGo* go = lanlobby_go(&g_lan);
+		ulog("Online: GO -- game %u, %d racers, mode %u, track %u, %u laps, seed %08lx", go->game, go->racers,
+		     go->set.mode, go->set.track, go->set.laps, (unsigned long)go->seed);
+		ol_box_close();
+		lanlobby_leave_game(&g_lan);
+		ol_note_text("PORT: the race over local wireless comes next (TASKS.md #96c).");
+	}
+	if (s_ol.closed) {
+		const LanResult r = (LanResult)(s_ol.closed - 1);
+		s_ol.closed = 0;
+		if (s_ol.box && !s_ol.boxJoin) {
+			ol_box_close();
+			ol_note(r == LAN_REMOVED ? 0xD6A3D619u : 0xD23A8F2Bu);  // kicked / the host canceled
+		}
+	}
+	if (g_lan.inGame && s_ol.box && s_ol.boxJoin) {
+		s_ol.boxJoin = false;  // joined: the details stay as the game's
+		s_ol.boxGame = g_lan.inGame;
+	}
+	return NULL;
+}
+
+static const char* ol_room_run(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
+	if (!ol_room_enter()) {
+		lanlobby_leave_server(&g_lan);
+		return OL_PKG_ROOMS;
+	}
+	// Back from Create Game: the details of the game made (OL_PKG_CREATE's).
+	if (g_lan.inGame)
+		ol_box_open(g_lan.inGame, false);
+	const char* next = NULL;
+	bool alive = false;
+	u32 seen = 0;
+	u8 seenPresent = 0xff;
+	int seenGames = -1;
+	while (!next && (alive = aptMainLoop())) {
+		hidScanInput();
+		const u32 raw = fe_keys_down();
+		fe_tick();
+		if (s_ol.box) {
+			g_layer = 1;
+			fe_tick();
+			g_layer = 0;
+		}
+		next = ol_room_events();
+		const u32 down = (g_dlg.open || next) ? 0 : raw;
+		if (g_dlg.open)
+			dialog_frame(raw);
+		// The lists moved: the rows again (the details too).
+		const u32 sig = ol_lists_sig();
+		if (sig != seen) {
+			seen = sig;
+			if (g_lan.present != seenPresent || g_lan.numGames != seenGames)
+				ulog("Online: the room: %d console(s), %d game(s)", ol_count_bits(g_lan.present), g_lan.numGames);
+			seenPresent = g_lan.present;
+			seenGames = g_lan.numGames;
+			ol_room_draw();
+			if (s_ol.box) {
+				if (!lanlobby_game(&g_lan, s_ol.boxGame) && s_ol.boxJoin)
+					ol_box_close();
+				else
+					ol_box_draw();
+			}
+		}
+		if (s_ol.box) {
+			ol_box_keys(down);
+		} else if (down) {
+			int con[OL_ROOM_ROWS];
+			const int n = ol_room_consoles(con);
+			if (n && (down & (KEY_UP | KEY_DOWN))) {
+				s_ol.row = (s_ol.row + ((down & KEY_DOWN) ? 1 : n - 1)) % n;
+				fesound_event((down & KEY_DOWN) ? FE_SOUND_MENU_DOWN : FE_SOUND_MENU_UP);
+				ol_room_draw();
+			}
+			if ((down & KEY_A) && s_ol.row < n) {
+				const LanGame* g = ol_game_of_creator(con[s_ol.row]);
+				if (g && g->started) {
+					ol_note(0xBFDE26ECu);
+				} else if (g) {
+					fesound_event(FE_SOUND_MENU_SELECT);
+					ol_box_open(g->id, g_lan.inGame != g->id);
+				}
+			} else if (down & (KEY_X | KEY_SELECT)) {  // the footer's SELECT Create Game; X too
+				fesound_event(FE_SOUND_MENU_SELECT);
+				ulog("Online: Create Game -- the Quick Race screens in major mode 8");
+				next = "MU_QuickRaceModeSelect.fng";
+			} else if (down & KEY_B) {
+				fesound_event(FE_SOUND_MENU_BACK);
+				ulog("Online: out of the room");
+				lanlobby_leave_server(&g_lan);
+				next = OL_PKG_ROOMS;
+			} else if (down & KEY_ZL) {
+				screen_help(OL_PKG_ROOM);
+			}
+		}
+		frame_begin(top, bot);
+		draw_backdrop();
+		C2D_SceneBegin(bot);
+		draw_menu_bg();
+		draw_screen();
+		if (s_ol.box) {
+			g_layer = 1;
+			draw_screen();
+			g_layer = 0;
+		}
+		dialog_draw();
+		frame_end();
+	}
+	if (g_dlg.open)
+		dialog_pop();
+	ol_box_close();
+	return alive ? next : NULL;
+}
+
+// Create Game's end (the options' accept, OL_PKG_CREATE): the game from the Quick Race options.
+static void ol_create_from_qr(void) {
+	const s32* o = g_qrOpts[g_qrRaceType];
+	const u8* ti = ti_get((int)o[2]);
+	LanSettings s;
+	lanlobby_default_settings(&s, (u8)g_qrRaceType, (u16)o[2], ti ? ti_point_to_point(ti) : 0);
+	s.reverse = o[3] ? 1 : 0;
+	if (g_qrRaceType == QR_CIRCUIT || g_qrRaceType == QR_DRIFT)
+		s.laps = (u8)o[4];
+	s.traffic = g_qrRaceType == QR_DRIFT ? 0 : (u8)o[6];
+	s.maxPlayers = LAN_CONSOLES;
+	s_ol.refused = 0;
+	lanlobby_create(&g_lan, &s, "");
+	lanlobby_set_car(&g_lan, 0);
+	ulog("Online: Create Game -- mode %u, track %u%s, %u laps, traffic %u", s.mode, s.track, s.reverse ? " reverse" : "",
+	     s.laps, s.traffic);
+	// The server's answer: in the game, before the room opens its details.
+	const u64 t0 = osGetTime();
+	while (!g_lan.inGame && !s_ol.refused && !s_ol.lost && osGetTime() - t0 < 2000 && aptMainLoop()) {
+		ol_pump();
+		svcSleepThread(16 * 1000000LL);
+	}
+}
+
+// MU_Main's PLAY ONLINE: the screens by package name until one goes back to the main menu.
+// False when the app is closing.
+static bool run_online(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
+	if (!g_qrOptsReset)
+		qr_reset_options();
+	ol_init();
+	const int was = g_majorMode;
+	g_majorMode = 8;
+	const char* pkg = OL_PKG_MENU;
+	bool alive = true;
+	while (alive) {
+		ulog("Online: %s", pkg);
+		const char* next = NULL;
+		if (strcmp(pkg, OL_PKG_MENU) == 0) {
+			s_ol.selectCarOnly = false;
+			next = ol_menu_run(top, bot);
+		} else if (strcmp(pkg, "OL:OPTIONS") == 0) {
+			alive = run_options(top, bot);
+			next = OL_PKG_MENU;
+			g_majorMode = 8;
+		} else if (strcmp(pkg, OL_PKG_ROOMS) == 0) {
+			next = ol_rooms_run(top, bot);
+		} else if (strcmp(pkg, OL_PKG_ROOM) == 0) {
+			next = ol_room_run(top, bot);
+		} else if (strcmp(pkg, OL_PKG_CREATE) == 0) {
+			if (g_lan.on)
+				ol_create_from_qr();
+			next = g_lan.on ? OL_PKG_ROOM : OL_PKG_ROOMS;
+		} else if (strcmp(pkg, "MU_QuickRaceModeSelect.fng") == 0 || strcmp(pkg, "MU_QuickRaceCarSelect.fng") == 0 ||
+		           strcmp(pkg, "MU_QuickRaceTrackSelect.fng") == 0) {
+			// Create Game (in the room), or SELECT CAR alone. The room's link keeps up: ol_pump in
+			// frame_end.
+			bool ok;
+			if (pkg[12] == 'M') {
+				ok = qrm_enter();
+				alive = ok ? qr_loop(top, bot, qrm_message, qrm_keys) : true;
+			} else if (pkg[12] == 'C') {
+				ok = qrc_enter();
+				alive = ok ? qr_loop(top, bot, qrc_message, qrc_keys) : true;
+				if (ok)
+					gm_send(GM_MSG_LOGO_OFF);
+			} else {
+				ok = qrt_enter();
+				alive = ok ? qr_loop(top, bot, qrt_message, qrt_keys) : true;
+			}
+			next = ok ? s_qr.next : NULL;
+			if (s_ol.selectCarOnly) {
+				// The car chosen (accept) or not (back): the online menu again.
+				if (!next || strcmp(next, "MU_QuickRaceCarSelect.fng") != 0)
+					next = OL_PKG_MENU;
+			} else if (!next || strcmp(next, "MU_Main.fng") == 0 || s_ol.lost) {
+				next = g_lan.on ? OL_PKG_ROOM : OL_PKG_ROOMS;  // back out of Create Game
+			}
+		} else if (strcmp(pkg, "MU_Garage.fng") == 0) {
+			const char* to = NULL;
+			alive = run_parts_browser(top, bot, &to);
+			next = to ? to : OL_PKG_MENU;
+		} else {
+			break;  // MU_Main.fng
+		}
+		if (!next)
+			alive = false;
+		pkg = next;
+	}
+	if (g_lan.on)
+		lanlobby_leave_server(&g_lan);
+	g_majorMode = was;
+	return alive;
 }
 
 // ---- Underground (the career) ------------------------------------------------------------------
@@ -24144,6 +25000,8 @@ int main(int argc, char** argv) {
 			if (accept) {
 				fesound_event(FE_SOUND_MENU_SELECT);
 				const FngWidget* ow = &g_screen->widgets[g_options[g_selected]];
+				ulog("MU_Main: accept option %d (0x%08lX)", g_selected + 1,
+					(unsigned long)(ow->hasObjHash ? ow->objHash : 0));
 				if (ow->hasObjHash && ow->objHash == CC_CUSTOMIZE) {
 					// MU_Main's Customize: MainMenuCarCustomize (MU_MainMenuCarCustomize.fng); its A
 					// opens the parts browser, whose back (MoveBackPackage) switches to the package it
@@ -24176,6 +25034,14 @@ int main(int argc, char** argv) {
 					if (!run_quick_race(top, bot))
 						goto quit;
 					menu = open_main_menu(QR_MAIN_BUTTON);
+					menuFrames = 90;
+					continue;
+				}
+				if (ow->hasObjHash && ow->objHash == fe_hash_upper("Online")) {
+					// MU_Main_PC's PLAY ONLINE: the online screens over local wireless (#96b).
+					if (!run_online(top, bot))
+						goto quit;
+					menu = open_main_menu(fe_hash_upper("Online"));
 					menuFrames = 90;
 					continue;
 				}
