@@ -23852,6 +23852,7 @@ int main(int argc, char** argv) {
 		fesound_load(abk);
 		// The graphics settings until a profile's "<name>.cfg" is read (display.h, #100).
 		display_first_run(&g_display);
+		display_boot_res();  // PORT: the last profile's resolution from the first screen on
 		// The front-end music (EA Trax; femusic.h).
 		char ast[300];
 		game_path(abk, sizeof(abk), "SOUND/STRMBANK/STRM_MUSIC_UG0_MB.ABK");

@@ -77,6 +77,9 @@ void display_first_run(DisplaySettings* d);
 // 0x41c680's half: "<pcprof_dir>/<name>.cfg" into g_display. With no file, g_display takes the
 // first-run pick (the PC's state for a new profile). True when the file was read.
 bool display_load(const char* name);
+// PORT: at boot, RES from the last profile read or written ("<save dir>/BOOTRES.TXT"), so Auto's
+// 800 x 240 holds from the first screen on.
+void display_boot_res(void);
 // PORT test hook (main.c DebugGfx=KEY:value): one setting by its file key; false if none such.
 bool display_set_key(const char* key, s32 value);
 

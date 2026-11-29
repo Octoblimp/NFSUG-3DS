@@ -134,6 +134,38 @@ bool display_set_key(const char* key, s32 value) {
 	return true;
 }
 
+// PORT: the last profile's RES, kept in "<save dir>/BOOTRES.TXT" so the boot screens (before a
+// profile and its .cfg are read) already have the top screen's resolution (the user, 2026-11-28:
+// Auto's 800 x 240 through the whole game, not only from the profile on).
+static void boot_res_path(char* out, size_t cap) {
+	snprintf(out, cap, "%s/BOOTRES.TXT", pcprof_dir());
+}
+
+static void boot_res_write(void) {
+	char p[320];
+	boot_res_path(p, sizeof(p));
+	FILE* f = fopen(p, "wb");
+	if (!f)
+		return;
+	fprintf(f, "RES: %ld\r\n", (long)g_display.v[GFX_RES]);
+	fclose(f);
+}
+
+void display_boot_res(void) {
+	char p[320];
+	boot_res_path(p, sizeof(p));
+	FILE* f = fopen(p, "rb");
+	if (!f) {
+		dlogf("display: no \"%s\" -- RES %ld until a profile is read", p, (long)g_display.v[GFX_RES]);
+		return;
+	}
+	char line[64];
+	if (fgets(line, sizeof(line), f) && strncmp(line, "RES:", 4) == 0)
+		g_display.v[GFX_RES] = strtol(line + 4, NULL, 10) == DISPLAY_RES_400 ? DISPLAY_RES_400 : DISPLAY_RES_AUTO;
+	fclose(f);
+	dlogf("display: \"%s\" -- RES %ld from the boot", p, (long)g_display.v[GFX_RES]);
+}
+
 bool display_load(const char* name) {
 	char p[320];
 	cfg_path(name, p, sizeof(p));
@@ -142,6 +174,7 @@ bool display_load(const char* name) {
 	if (!f) {
 		display_first_run(&g_display);
 		dlogf("display: no \"%s\" -- the first-run pick, level %d", p, DISPLAY_FIRST_RUN_LEVEL);
+		boot_res_write();
 		return false;
 	}
 	display_default(&g_display);
@@ -179,6 +212,7 @@ bool display_load(const char* name) {
 	char d[320];
 	display_describe(&g_display, d, sizeof(d));
 	dlogf("display: \"%s\" (0x41c680) -- %d key(s), %d other line(s) kept; %s", p, read, kept, d);
+	boot_res_write();
 	return true;
 }
 
@@ -200,6 +234,7 @@ bool display_save(const char* name) {
 	if (fclose(f) != 0)
 		ok = false;
 	dlogf("display: wrote \"%s\" (0x41c7a0) -- %s", p, ok ? "ok" : "FAILED");
+	boot_res_write();
 	return ok;
 }
 
