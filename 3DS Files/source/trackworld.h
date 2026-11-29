@@ -62,6 +62,8 @@ void trackworld_set_headlight(const float planes[6][4]);
 // DrawAScenery's LODs (trackworld.c): the view's position and H (256 / tan(fov / 2)) for the
 // next trackworld_draw.
 void trackworld_set_lod_view(const float eye[3], float H);
+// #100 WorldLOD < 2: the player view's LOD-0 picks swapped for the next model (track_pack.py KIND_*).
+void trackworld_set_lod_swap(bool on);
 
 // The drivable section the camera is in (its number, A1 = 101), or -1.
 int trackworld_drivable_section(void);

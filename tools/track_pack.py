@@ -194,7 +194,14 @@ CELL = 64.0
 LADDER = [0.0] + [16.0 * 1.25 ** k for k in range(32)] + [float("inf")]
 GROUP_FAR = 1.0e9                # an open band's far edge
 GROUP_MAGIC = b"GRPS"
-GROUP_RECORD = "<6f2fHHB3x"      # bbmin[3] bbmax[3] lo hi firstBatch numBatches run
+GROUP_RECORD = "<6f2fHHBB2x"     # bbmin[3] bbmax[3] lo hi firstBatch numBatches run kind
+# A group's kind, for WorldLOD 0 / 1's swap (Speed.exe 0x40a580 sets 0x736128 = 2; DrawAScenery
+# 0x445ec0 then draws, for a LOD-0 pick in the player view, the first loaded model of [1..3]
+# instead, at any distance): KIND_ALWAYS drawn either way; KIND_NORMAL a LOD-0 band that has such a
+# model (not drawn with the swap); KIND_EXTEND that model's own band right after it (with the swap
+# its near edge is 0, the LOD-0 band's start); KIND_SWAP that model over the LOD-0 band when its own
+# band is not the next one (drawn only with the swap). trackworld.c reads it.
+KIND_ALWAYS, KIND_NORMAL, KIND_EXTEND, KIND_SWAP = 0, 1, 2, 3
 MAX_VERTS = 65535
 
 TEXANIM_TAG = 0xB0300100
@@ -299,6 +306,24 @@ def lod_bands(info, have):
             lo = hi
         if info.clip[i] <= LOD_MIN_PIXELS:
             break   # every later model is passed over
+    return out
+
+
+def lod_kinds(info, bands, have):
+    """`bands` (lod_bands) as [(model hash, lo, hi, kind)] with WorldLOD's swap (GROUP_RECORD's
+    kinds): the LOD-0 band's swap model is the first loaded of NameHash[1..3]."""
+    out = [(h, a, b, KIND_ALWAYS) for h, a, b in bands]
+    if not bands or bands[0][0] != info[0]:
+        return out   # model 0 is never picked
+    alt = next((info[i] for i in range(1, 4) if info[i] not in NO_MODEL and have(info[i])), None)
+    if alt is None or alt == info[0]:
+        return out   # nothing to swap to: model 0 stays
+    h0, a0, b0, _ = out[0]
+    out[0] = (h0, a0, b0, KIND_NORMAL)
+    if len(out) > 1 and out[1][0] == alt and out[1][1] == b0:
+        out[1] = (alt, out[1][1], out[1][2], KIND_EXTEND)
+    else:
+        out.append((alt, a0, b0, KIND_SWAP))
     return out
 
 
@@ -455,24 +480,24 @@ def bake_section(groups, solids, missing, pick=None, skip=()):
                 continue
             if pick:
                 h = pick(infos[idx])
-                bands = [(h, 0, last)] if h is not None and have(h) else []
+                bands = [(h, 0, last, KIND_ALWAYS)] if h is not None and have(h) else []
             else:
-                bands = lod_bands(infos[idx], have)
+                bands = lod_kinds(infos[idx], lod_bands(infos[idx], have), lambda h: have(h, False))
             cell = (int(np.floor(ctr[0] / CELL)), int(np.floor(ctr[1] / CELL)))
-            for h, lo, hi in bands:
+            for h, lo, hi, kind in bands:
                 so = solids[h]
                 if not so["verts"]:
                     continue   # a solid with an empty mesh draws nothing
                 for run, flipped in runs_for(fl):
-                    items.append(((run, cell, lo, hi), so, fl, pos, rot, flipped))
+                    items.append(((run, cell, lo, hi, kind), so, fl, pos, rot, flipped))
             rb = None if pick else reflect_band(infos[idx], lambda h: have(h, False))
             if rb and solids[rb[0]]["verts"]:
                 for run, flipped in runs_for(fl, VIEW_REFLECT):
-                    items.append(((RUN_REFLECT + run, cell, rb[1], rb[2]), solids[rb[0]], fl, pos, rot, flipped))
+                    items.append(((RUN_REFLECT + run, cell, rb[1], rb[2], KIND_ALWAYS), solids[rb[0]], fl, pos, rot, flipped))
             eb = None if pick else env_band(infos[idx], lambda h: have(h, False))
             if eb and solids[eb[0]]["verts"]:
                 for run, flipped in runs_for(fl, VIEW_ENV):
-                    items.append(((RUN_ENV + run, cell, eb[1], eb[2]), solids[eb[0]], fl, pos, rot, flipped))
+                    items.append(((RUN_ENV + run, cell, eb[1], eb[2], KIND_ALWAYS), solids[eb[0]], fl, pos, rot, flipped))
     items.sort(key=lambda t: t[0])
     parts = [Part()]
     for g, so, fl, pos, rot, flipped in items:
@@ -619,11 +644,11 @@ def encode_part(pt, textures, unresolved, anim_frames=None):
     grp_off = 0x40 + len(body)
     body += struct.pack("<4sI", GROUP_MAGIC, len(grp))
     ia = np.array(indices, np.int64)
-    for (run, _cell, lo, hi), fb, nbt in grp:
+    for (run, _cell, lo, hi, kind), fb, nbt in grp:
         a0, a1 = batches[fb][0], batches[fb + nbt - 1][0] + batches[fb + nbt - 1][1]
         gv = v[np.unique(ia[a0:a1]), :3]
         body += struct.pack(GROUP_RECORD, *gv.min(0).tolist(), *gv.max(0).tolist(), LADDER[lo],
-                            LADDER[hi] if hi < len(LADDER) - 1 else GROUP_FAR, fb, nbt, run)
+                            LADDER[hi] if hi < len(LADDER) - 1 else GROUP_FAR, fb, nbt, run, kind)
     hdr = struct.pack("<4sIIIII3f3fIIII", b"NFSC", sp.NFSC_VERSION, len(entries), len(batches),
                       len(v), len(indices), *bbmin, *bbmax, tex_off, len(blob), sp.SHADING_BAKED, grp_off)
     return hdr + bytes(body), dict(verts=len(v), batches=nb, fwd=fwd_first, rev=rev_first,

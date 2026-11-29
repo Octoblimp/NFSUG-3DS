@@ -3697,6 +3697,7 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	carrender_set_grid(GFX(SHADOW) != 0);  // SHADOW 0: no grid, no neon (0x56dc30)
 	carrender_set_min_lod(GFX(CARLOD) == 0 ? 1 : 0);  // CarLOD 0: never LOD A (0x40a580)
 	particles_set_world_lod(GFX(WORLDLOD));           // WorldLOD < 2: half the particles
+	trackworld_set_lod_swap(GFX(WORLDLOD) < 2);        // WorldLOD < 2: LOD-0 scenery swapped (0x736128 = 2)
 	// The debug camera: ComputeBankedUpVector with no bank, world up (0, 0, 1). The chase camera:
 	// DriveCameraMover's view matrix and its FOV (DriveCameraFovTable).
 	float eye[3], look[3], up[3] = { 0.0f, 0.0f, 1.0f };

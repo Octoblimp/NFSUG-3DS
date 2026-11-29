@@ -118,8 +118,13 @@ typedef struct LodGroup {
 	float near, far;  // drawn for near < d <= far, d at LOD_H
 	u16 first, count;
 	u8 run;
-	u8 pad[3];
+	u8 kind;  // track_pack.py KIND_*: WorldLOD's LOD-0 swap (0 in an older pack: always)
+	u8 pad[2];
 } LodGroup;
+enum { KIND_ALWAYS, KIND_NORMAL, KIND_EXTEND, KIND_SWAP };
+// #100 WorldLOD 0 / 1: Speed.exe 0x40a580 sets 0x736128 = 2, and DrawAScenery 0x445ec0 draws the
+// first loaded model of NameHash[1..3] for a LOD-0 pick in the player view (trackworld_set_lod_swap).
+static bool s_lodSwap;
 #define LOD_H (256.0f / 0.8390996f) // track_pack.py LOD_H
 #define RUN_REFLECT 3 // track_pack.py RUN_REFLECT: the reflection view's runs are 3..5
 #define RUN_ENV 6     // track_pack.py RUN_ENV: the env views' runs are 6..8
@@ -643,6 +648,7 @@ static void read_groups(WSec* s) {
 		memcpy(&g->first, r + 32, 2);
 		memcpy(&g->count, r + 34, 2);
 		g->run = r[36];
+		g->kind = r[37] <= KIND_SWAP ? r[37] : KIND_ALWAYS;
 		if ((u32)g->first + g->count > s->nbatches)
 			g->count = 0;
 	}
@@ -1133,6 +1139,10 @@ static bool box_visible(const C3D_Mtx* vp, const float lo[3], const float hi[3])
 	return true;
 }
 
+void trackworld_set_lod_swap(bool on) {
+	s_lodSwap = on;
+}
+
 void trackworld_set_lod_view(const float eye[3], float H) {
 	memcpy(s_lodEye, eye, sizeof(s_lodEye));
 	s_lodScale = H > 1.0f ? LOD_H / H : 1.0f;
@@ -1221,7 +1231,12 @@ static void lod_list_at(const C3D_Mtx* vp, WSec* s, u8 base, const float eye[3],
 		}
 		const float d = sqrtf(d2) * scale;
 		s_lodTotal++;
-		if (!(d > g->near || g->near <= 0.0f) || d > g->far || !box_in_planes(g->lo, g->hi))
+		// The swap is the player view's alone (DrawAScenery's LOD-0 pick is its loop's).
+		const bool swap = s_lodSwap && base == 0;
+		if (g->kind == (swap ? KIND_NORMAL : KIND_SWAP))
+			continue;
+		const float nearEdge = swap && g->kind == KIND_EXTEND ? 0.0f : g->near;
+		if (!(d > nearEdge || nearEdge <= 0.0f) || d > g->far || !box_in_planes(g->lo, g->hi))
 			continue;
 		for (int b = 0; b < g->count; b++)
 			s->list[s->nlist++] = (u16)(g->first + b);
