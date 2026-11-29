@@ -72,6 +72,7 @@
 #include "style.h"
 #include "userprofile.h"
 #include "texpack.h"
+#include "wirelesstest.h" // #96a: the local wireless link's soak
 #include "testinput.h" // last: routes the hid calls through the test hook
 
 #define TOP_W 400.0f
@@ -97,6 +98,19 @@ static void ulog(const char* fmt, ...) {
 
 static void mlog(const char* s) {  // modfs's log callback
 	dbglog_line("", s);
+}
+
+// wireless.h's log (#96a), a printf: the link's lines into the debug log, less their newline.
+static void wireless_log(const char* fmt, ...) {
+	char b[480];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(b, sizeof(b), fmt, ap);
+	va_end(ap);
+	size_t n = strlen(b);
+	while (n && (b[n - 1] == '\n' || b[n - 1] == '\r'))
+		b[--n] = '\0';
+	dbglog_line("", b);
 }
 
 // ---- SD config (PORT) ----------------------------------------------------------------------
@@ -293,6 +307,9 @@ static void opt_write(const char* why);
 // transfer waits for ever. app_closing() says so (DebugQuitPost= fakes it); app_quit_now() saves
 // the options and leaves at once, with no more frames or loads.
 static bool g_dbgForceClose;
+// #96a (wirelesstest.h): WirelessTest=1 hosts the link soak, 2 joins; it runs in place of the
+// game for WirelessTestSeconds (60) with WirelessTestConsoles (2) consoles.
+static int g_wirelessTest, g_wirelessTestSeconds = 60, g_wirelessTestConsoles = 2;
 static int g_dbgQuitPost;  // PORT test hook: DebugQuitPost=N acts as HOME > Close N frames into the post-race
 static bool app_closing(void) {
 	return g_dbgForceClose || aptShouldClose();
@@ -387,6 +404,12 @@ static void load_config(int argc, char** argv) {
 			g_dbgTradeIn = atoi(line + 13);
 		} else if (!strncasecmp(line, "DebugJumpCam=", 13)) {
 			g_dbgJumpCam = atoi(line + 13);
+		} else if (!strncasecmp(line, "WirelessTest=", 13)) {
+			g_wirelessTest = atoi(line + 13);
+		} else if (!strncasecmp(line, "WirelessTestSeconds=", 20)) {
+			g_wirelessTestSeconds = atoi(line + 20);
+		} else if (!strncasecmp(line, "WirelessTestConsoles=", 21)) {
+			g_wirelessTestConsoles = atoi(line + 21);
 		} else if (!strncasecmp(line, "DebugQuitPost=", 14)) {
 			g_dbgQuitPost = atoi(line + 14);
 		} else if (!strncasecmp(line, "DebugGpuProbe=", 14)) {
@@ -23927,6 +23950,31 @@ int main(int argc, char** argv) {
 		return 0;
 	}
 
+	// The config is read before the GPU comes up: it only reads files, and the wireless soak below
+	// takes the top screen as a text console in place of the game.
+	load_config(argc, argv);
+	// The local wireless link's soak (#96a, wirelesstest.h, from NFSU2-3DS #321a), in place of the
+	// game: "WirelessTest=1" hosts, "2" joins.
+	if (g_wirelessTest == 1 || g_wirelessTest == 2) {
+		consoleInit(GFX_TOP, NULL);
+		ulog("wireless: link soak, mode %d, %d s, %d consoles", g_wirelessTest, g_wirelessTestSeconds,
+			g_wirelessTestConsoles);
+		int rc = wirelesstest_run(g_wirelessTest, g_wirelessTestSeconds, g_wirelessTestConsoles, wireless_log);
+		ulog("wireless: soak done, rc=%d", rc);
+		printf("\n\nPress START to exit.");
+		while (aptMainLoop()) {
+			hidScanInput();
+			if (hidKeysDown() & KEY_START)
+				break;
+			gfxFlushBuffers();
+			gfxSwapBuffers();
+			gspWaitForVBlank();
+		}
+		dbglog_exit();
+		gfxExit();
+		return 0;
+	}
+
 	// NFSU2-3DS's command buffer: 8 x citro3d's default. The backdrop's frame (the env faces, the
 	// car's three passes) does not fit the default's 256 KB.
 	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 8);
@@ -23950,7 +23998,6 @@ int main(int argc, char** argv) {
 	s_botTarget = bot;
 	texcache_init(&g_tex);
 
-	load_config(argc, argv);
 	// The data mods (modfs.h, #9): GameDir/mods/<name>/... over the stock files, indexed once
 	// before the first asset is read; the fopen / stat wraps do the rest.
 	modfs_init(g_gameDir, g_modsSet ? g_mods : NULL, mlog);
