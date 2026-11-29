@@ -1239,8 +1239,10 @@ static float smoke_time_scale(float t) {
 }
 
 // TriggerCarTerrainEffects 0x800271ec for car slot i after its step (World::DoTimestep: cars
-// within 150 m of the player). Not ported: the damage smoke (no visible damage) and flat tyres
-// (no tyre blows out in the port).
+// within 150 m of the player). Not ported: the visible-damage smoke (0x80027954: CarDamage's
+// GetVisibleTotalDamage, 0 unless DAT_802f571c is on, which only a drag race's pause Damage row
+// sets; the port greys that row). Flat tyres never fire in retail: Car +0x855 / +0x854 are only
+// zeroed by the constructor.
 static void car_fx(int i, CarSim* c, const float p[3], TopoCoord* coord) {
 	if (GFX(PARTICLESYSTEMS) <= 0 || i < 0 || i >= RACE_MAX_CARS)
 		return;
@@ -1350,6 +1352,19 @@ static void car_fx(int i, CarSim* c, const float p[3], TopoCoord* coord) {
 	}
 	if (carsim_nitrous_on(c) && s_pfxRaceType < 4)
 		particles_car_effect(i, PFX_NOS_BLOWOFF, 1.0f, 0, NULL);
+	// The engine's smoke (0x80027c24, a physics-moved car: Car +0x28 == 1, every racer here): the
+	// heat (Engine +0x8c) over HeatPenaltyThreshold 0x803c0f58 (0.7) steams DAM_RADIATOR at
+	// (heat - 0.7) / 0.3; a blown engine (+0x94) adds DAM_ENGINE at 1. Only a drag race heats.
+	const float heat = carsim_engine_heat(c);
+	if (heat > 0.7f) {
+		static bool said;
+		if (!said)
+			rlog("effects: car %d's radiator steams (heat %.2f)", i, (double)heat);
+		said = true;
+		particles_car_effect(i, PFX_DAM_RADIATOR, (heat - 0.7f) / (1.0f - 0.7f), 0, NULL);
+	}
+	if (carsim_engine_blown(c))
+		particles_car_effect(i, PFX_DAM_ENGINE, 1.0f, 0, NULL);
 }
 
 // Collision::AddImpulse 0x8006cca0's effects, within 50 m of the player: a scrape over the

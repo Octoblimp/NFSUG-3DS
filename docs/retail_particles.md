@@ -286,7 +286,7 @@ Called from World::DoTimestep for cars passing `ShouldVisualEffectsBeGenerated`
 | TIRE_SPEW (4) | rear wheels (w >= 2), distance < 40, slip.x > TireSpewMin; position = wheel position offset |
 | DRIVE_OVER (1), DRIVE_OVER2 (2) | >= 3 wheels down; terrain under car (GetElevation); speed mph = car+0x3d0*2.237 scaled between the terrain's min/max mph, with overlap reduction between the two |
 | BOTTOM_OUT (5) | sum of car+0x32c[4] between BottomOutMin/Max (also plays sound) |
-| DAM_ENGINE (7) / DAM_RADIATOR (6) | car+0x850 visible damage > 0.9 -> engine; else radiator part damaged and damage > 0.65 -> radiator. Other path (car+0x28 == 1): car+0x34->+0x48 damage, +0x8c scales radiator, +0x94 engine |
+| DAM_ENGINE (7) / DAM_RADIATOR (6) | car+0x850 visible damage > 0.9 -> engine; else radiator part damaged and damage > 0.65 -> radiator (GetVisibleTotalDamage is 0 unless DAT_802f571c, set only from a drag race's pause Damage row; not ported). Other path (car+0x28 == 1, the PhysicsMover): Engine (car+0x34->+0x48) heat +0x8c over HeatPenaltyThreshold 0x803c0f58 (0.7) -> radiator at (heat - 0.7) / 0.3; blown +0x94 -> engine at 1; param 0. Ported 2026-11-29 (racescene car_fx) |
 | NITRO (10) | intensity 1 while nitrous on (car+0x814). Backfire: intensity upgradeLevel/3.5 on throttle lift (car+0x818 hysteresis) and in ChangeGear 0x80025f70, when engine upgrade + 0.5 >= 2 |
 | NOS_BLOWOFF (13) | nitrous on and race type < 4 |
 | DRIVE_ON_FLAT_TIRE (9) | each wheel in mask car+0x854, intensity (speed*2.237 - 4.47)/22.35 |
