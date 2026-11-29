@@ -55,26 +55,24 @@
 	mov outtc0, intex
 
 	; N, V = normalize(eye - P), d = N.V in all four.
-	mov r1.xyz, innrm
-	mov r1.w,   zeros
+	; NFSUG-3DS (#80): N is read from the input itself (no copy, no w: every use is a dp3 or an
+	; .x / .y / .z swizzle), and a constant is used as src1 rather than moved into a temporary.
 	add r2, eye, -r0
 	dp3 r3, r2, r2
 	rsq r3, r3.x
 	mul r2, r2, r3
-	dp3 r3, r1, r2
+	dp3 r3, innrm, r2
 
 	; R = 2 d N - V, and SH(R) into r11.
-	mul r4, r3, r1
-	add r4, r4, r4
-	add r10, r4, -r2
+	add r4, r3, r3
+	mad r10, r4, innrm, -r2
 	call sheval_spec
 
 	; l(d) = d (k1 + d (k2 + d k3)) into r6.
-	mov r7, kl
-	mul r6, r3, r7.zzzz
-	add r6, r6, r7.yyyy
+	mul r6, kl.zzzz, r3
+	add r6, kl.yyyy, r6
 	mul r6, r6, r3
-	add r6, r6, r7.xxxx
+	add r6, kl.xxxx, r6
 	mul r6, r6, r3
 	; F(EnvPower l) into r12.
 	mul r6, matS1.wwww, r6
@@ -82,8 +80,7 @@
 
 	; a = clamp(SH(R).a, 0.01, 1); the GameCube's a^SpecPower into r7:
 	; la = e + (a 2^-e - 1), e = floor(log2 a); y = SpecPower la; 2^floor(y) (1 + frac(y)).
-	mov r14, kf
-	max r7, r14.wwww, r11.wwww
+	max r7, kf.wwww, r11.wwww
 	min r7, ones, r7
 	lg2 r8, r7.x
 	flr r9, r8
@@ -98,7 +95,7 @@
 	ex2 r9, r9.x
 	mul r7, r9, r13
 	; I = 0.5 clamp(that, 0.01, 1)
-	max r7, r14.wwww, r7
+	max r7, kf.wwww, r7
 	min r7, ones, r7
 	mul r7, kc.zzzz, r7
 
@@ -134,13 +131,12 @@
 	mad r11, r10.zzzz, sh[9], r11
 .end
 
-; F(x) for x in r6 (all four), into r12 (all four). Uses r13 and r14. (carenv.v.pica has a copy.)
+; F(x) for x in r6 (all four), into r12 (all four). Uses r13. (carenv.v.pica has a copy.)
 .proc falloff_spec
-	mov r14, kf
-	mul r13, r6, r14.zzzz
-	add r13, r13, r14.yyyy
+	mul r13, kf.zzzz, r6
+	add r13, kf.yyyy, r13
 	mul r13, r13, r6
-	add r13, r13, r14.xxxx
+	add r13, kf.xxxx, r13
 	mul r13, r13, r6
 	add r13, ones, r13
 	mul r13, r13, r13

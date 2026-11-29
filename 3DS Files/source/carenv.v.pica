@@ -53,26 +53,25 @@
 	mov outtc0, intex
 
 	; N, V = normalize(eye - P), d = N.V in all four.
-	mov r1.xyz, innrm
-	mov r1.w,   zeros
+	; NFSUG-3DS (#80): N is read from the input itself (no copy, no w: every use is a dp3 or an
+	; .x / .y / .z swizzle), and a constant is used as src1 rather than moved into a temporary.
 	add r2, eye, -r0
 	dp3 r3, r2, r2
 	rsq r3, r3.x
 	mul r2, r2, r3
-	dp3 r3, r1, r2
+	dp3 r3, innrm, r2
 
 	; l(d), then F(SpecPower l) into r12.
-	mov r7, kl
-	mul r6, r3, r7.zzzz
-	add r6, r6, r7.yyyy
+	mul r6, kl.zzzz, r3
+	add r6, kl.yyyy, r6
 	mul r6, r6, r3
-	add r6, r6, r7.xxxx
+	add r6, kl.xxxx, r6
 	mul r6, r6, r3
 	mul r6, matS0.wwww, r6
 	call falloff_env
 
 	; (CLR1.a, CLR1.a, CLR1.a, CLR0.a), CLR1.a = 2 F, CLR0.a = MinA + RangeA d; stored.
-	mul r5, r7.wwww, r12
+	mul r5, kl.wwww, r12
 	mov r6, matD0
 	mad r6, r3, matD1, r6
 	mov r5.w, r6.w
@@ -82,10 +81,9 @@
 	mov outclr, r5
 
 	; The view-space normal, normalized; s = 0.5 n.x + 0.5, t = 0.5 n.y + 0.5.
-	dp3 r10.x, envm[0], r1
-	dp3 r10.y, envm[1], r1
-	dp3 r10.z, envm[2], r1
-	mov r10.w, zeros
+	dp3 r10.x, envm[0], innrm
+	dp3 r10.y, envm[1], innrm
+	dp3 r10.z, envm[2], innrm
 	dp3 r11, r10, r10
 	rsq r11, r11.x
 	mul r10, r10, r11
@@ -96,14 +94,13 @@
 .end
 
 
-; F(x) for x in r6 (all four), into r12 (all four). Uses r13 and r14. (carspec.v.pica's
+; F(x) for x in r6 (all four), into r12 (all four). Uses r13. (carspec.v.pica's
 ; falloff_spec)
 .proc falloff_env
-	mov r14, kf
-	mul r13, r6, r14.zzzz
-	add r13, r13, r14.yyyy
+	mul r13, kf.zzzz, r6
+	add r13, kf.yyyy, r13
 	mul r13, r13, r6
-	add r13, r13, r14.xxxx
+	add r13, kf.xxxx, r13
 	mul r13, r13, r6
 	add r13, ones, r13
 	mul r13, r13, r13

@@ -69,18 +69,18 @@
 	mov outtc0, intex
 
 	; N, and V = normalize(eye - P). eye.w and P.w are both 1.
-	mov r1.xyz, innrm
-	mov r1.w,   zeros
+	; NFSUG-3DS (#80): N is read from the input itself (no copy, no w: every use is a dp3 or an
+	; .x / .y / .z swizzle), and a constant is used as src1 rather than moved into a temporary.
 	add r2, eye, -r0
 	dp3 r3, r2, r2
 	rsq r3, r3.x
 	mul r2, r2, r3
-	dp3 r3, r1, r2
+	dp3 r3, innrm, r2
 	; (DiffMin + DiffRange d, MinA + RangeA d)
 	mov r5, matD0
 	mad r5, r3, matD1, r5
 
-	mov r10, r1
+	mov r10, innrm
 	call sheval
 	mul r6.xyz, r11, r5
 	mov r6.w,   r5.w
