@@ -428,6 +428,16 @@ bool nis_car(int start, float pos[2], u16* heading) {
 	return true;
 }
 
+bool nis_car_heading_ahead(int start, float ahead, u16* heading) {
+	if (!s_cur || start < 1 || start > 4 || !(s_cur->carMask & (1u << (start - 1))))
+		return false;
+	float smp[8], r[3][3];
+	sample(&s_cur->car[start - 1], (s_carTime + ahead) * NIS_FPS * NIS_CAR_SPEED, smp);
+	world_rows(smp, r);
+	*heading = (u16)(int)(atan2f(r[0][1], r[0][0]) / NIS_BANGLE_TO_RAD);
+	return true;
+}
+
 // The road under a person (crowd_ground_source): TopologyCoordinate::GetElevation.
 static bool crowd_ground(const float p[3], float* outZ) {
 	if (!s_crowdCoord)

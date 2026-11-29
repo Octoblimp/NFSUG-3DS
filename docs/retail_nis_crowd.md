@@ -138,3 +138,21 @@ section, W0, INGAMEB or GLOBALB): retail draws that subset as DEFAULTALPHA, noth
   people went with the camera's cuts, so the flag girl was never seen).
 - Test: nfsug_config.txt DebugNis=N plays scene N before every fresh race
   (run_azahar_test_quickrace.ps1 -Nis N).
+
+## 10. The cars' wheels (UpdateAnimatedCars)
+
+UpdateAnimatedCars 0x800874e8 poses each NIS car from two CAnimCtrls on the same anim
+(CarAnimationStates, 6 words a car). CreateCarAnimationControllers 0x80087260 makes both at speed
+0.5 (+0x5c, DAT_80270a40) with flag 0x20 (held at the anim's end), and AdvanceAnimTime's the second
+by 1.0 s (DAT_80270a44), so it runs 15 anim frames ahead. Each tick:
+
+- the car goes to the first's pose (ResetToPosition, physics off: SetMovementMode 0);
+- the fronts' steer, Car +0x3b2 (CarState +0x372), is bATan of the second's x axis less the car's
+  heading, wrapped to 0..360 degrees and scaled by 65536 / 360 (a bAngle);
+- once posed (+0x10 set), not at the anim's end, dt > 0 and the x, y distance from the last pose
+  squared over DAT_80270a5c (5e-11): each wheel's spin (Car +0x2fc + i x 4) grows by that distance
+  over its radius (Car +0x20's wheel +0x20, (d / (2 r pi)) x 2 pi);
+- the suspension travel (+0x33c), the wheels on the ground (terrain 1), then CalculateWheelMatrices.
+
+Port: nis_car_heading_ahead (nis.c) and nis_pose_cars (racescene.c), carrender_set_wheels /
+carrender_roll.

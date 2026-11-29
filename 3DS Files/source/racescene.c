@@ -140,6 +140,11 @@ static bool s_introWanted = true, s_nisOn, s_nisSkip, s_nisCamOn;
 // clock through the countdown and past the GO) until IsNisFinished 0x8008b5c0, the scene's end
 // frame; its dtor 0x8008b3bc ClearCohort's them. The flag girl waves the GO at the go frame.
 static bool s_nisTail;
+// UpdateAnimatedCars 0x800874e8: each car's last posed x, y (CarAnimationStates +0x8 / +0xc, set
+// once posed, +0x10): the wheels roll the distance from it.
+static float s_nisPrev[8][2];
+static bool s_nisPrevOk[8];
+static float s_nisSteerMax[8], s_nisRolled[8];  // the log's: the biggest steer (degrees), metres rolled
 static int s_hudMode;  // Player +0x20 (player_hud_button)
 static bool s_introCrowd; // #100: this race's start had the intro NIS (its people), for CROWD
 static float s_nisEye[3], s_nisLook[3], s_nisUp[3];
@@ -1564,6 +1569,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	if (s_nisTail)
 		nis_end();
 	s_nisOn = s_nisSkip = s_nisCamOn = s_introCrowd = s_nisTail = false;
+	memset(s_nisPrevOk, 0, sizeof(s_nisPrevOk));
 	s_hudMode = 0;  // a new Player: cPlayerSettings' full HUD
 	snprintf(s_nisDir, sizeof s_nisDir, "%s", gameDir);
 	s_nisTrack = ev->track;
@@ -1606,14 +1612,41 @@ static void nis_pose_cars(bool grid) {
 			float ap[2];
 			u16 aa;
 			if (nis_car(s_carStart[i], ap, &aa))
-				rlog("intro NIS: car %d (ZPM_Car%d) ends at %.1f %.1f bAngle %u, its grid slot %.1f %.1f bAngle %u", i,
+				rlog("intro NIS: car %d (ZPM_Car%d) ends at %.1f %.1f bAngle %u, its grid slot %.1f %.1f bAngle %u; "
+				     "steered up to %.1f deg, its wheels rolled %.1f m", i,
 					s_carStart[i], (double)ap[0], (double)ap[1], aa, (double)s_gridPos[i][0], (double)s_gridPos[i][1],
-					s_gridAng[i]);
+					s_gridAng[i], (double)s_nisSteerMax[i], (double)s_nisRolled[i]);
+			s_nisSteerMax[i] = s_nisRolled[i] = 0.0f;
 			memcpy(p, s_gridPos[i], sizeof(p));
 			a = s_gridAng[i];
 		} else {
 			if (!nis_car(slot, p, &a))
 				continue;
+			// UpdateAnimatedCars: the fronts steer at the anim's heading 1 s on (DAT_80270a44) less
+			// the car's (CarState +0x372, bAngle); the wheels turn by the x, y distance since the
+			// last pose over each one's radius (more than DAT_80270a5c squared, not at the anim's
+			// end, dt > 0), with no suspension travel (+0x2fc 0).
+			u16 ahead = a;
+			nis_car_heading_ahead(slot, 1.0f, &ahead);
+			if (s_car[i]) {
+				static const float kNoLift[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+				if (s_nisPrevOk[i]) {
+					const float dx = p[0] - s_nisPrev[i][0], dy = p[1] - s_nisPrev[i][1];
+					const float d2 = dx * dx + dy * dy;
+					if (d2 > 5e-11f) {
+						carrender_roll(s_car[i], sqrtf(d2));
+						s_nisRolled[i] += sqrtf(d2);
+					}
+				}
+				const u16 steer = (u16)(ahead - a);
+				carrender_set_wheels(s_car[i], steer, kNoLift);
+				const float deg = fabsf((float)(s16)steer * (360.0f / 65536.0f));
+				if (deg > s_nisSteerMax[i])
+					s_nisSteerMax[i] = deg;
+			}
+			s_nisPrev[i][0] = p[0];
+			s_nisPrev[i][1] = p[1];
+			s_nisPrevOk[i] = true;
 			p[2] = s_gridPos[i][2] + 1.0f;
 			bool hit = false;
 			const float gz = trackworld_elevation(&s_big->nisCoord, p, NULL, NULL, &hit);
@@ -1656,6 +1689,7 @@ static void ending_nis_setup(void) {
 	}
 	s_endOn = false;
 	s_endSec = 0;
+	memset(s_nisPrevOk, 0, sizeof(s_nisPrevOk));  // the cars jump to the ending's poses
 	if (!s_simOn || s_drag || !nis_load(s_nisDir))
 		return;
 	topo_coord_init(&s_big->nisCoord);
@@ -1961,6 +1995,7 @@ void racescene_free(void) {
 	carrender_set_min_lod(0);
 	nis_free();
 	s_nisOn = s_nisCamOn = s_endOn = s_nisTail = false;
+	memset(s_nisPrevOk, 0, sizeof(s_nisPrevOk));
 	ugengine_stop();
 	ugengine_post_race(false);
 	mixmgr_init(MIX_PAUSE);  // back to the front end's mix (LoadAemsFrontEnd)

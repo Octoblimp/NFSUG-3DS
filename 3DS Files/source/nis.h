@@ -72,6 +72,9 @@ bool nis_camera(float eye[3], float look[3], float up[3], u16* fov);
 // the heading (bAngle, bATan of the matrix's x axis). False if the scene moves no such car or the
 // cars are done.
 bool nis_car(int start, float pos[2], u16* heading);
+// The heading `ahead` seconds on in the same anim (UpdateAnimatedCars' second CAnimCtrl, made
+// AdvanceAnimTime'd 1 s ahead by CreateCarAnimationControllers 0x80087260; held at the end).
+bool nis_car_heading_ahead(int start, float ahead, u16* heading);
 
 // #104: the scene's people (crowd.c) at their clock, laid on the starting matrix, in view of `vp`
 // and `light` from `eye`. Between model3d_begin / _end, after C3D_FrameBegin.
