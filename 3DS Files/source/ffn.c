@@ -159,10 +159,24 @@ static void fill_glyph(const FfnFont* f, const u8* g, FfnGlyph* out) {
 	out->advance = (s16)rd16(g + 0x0e);
 }
 
+// GetLineWidth's own remaps: Windows-1252 TM and oe to their Unicode glyphs, and anything past
+// 0xff7f to its low byte. PORT: the glyph lookup takes them too, as the width does -- without
+// them the language strings' 0x99 ("EA GAMES(TM) TRAX") was measured but never drawn, so its
+// right-justified line ended a TM short.
+static u32 remap_code(u32 code) {
+	if (code > 0xff7fu)
+		code &= 0xffu;
+	if (code == 0x99u)
+		return 0x2122u;
+	if (code == 0x9cu)
+		return 0x153u;
+	return code;
+}
+
 bool ffn_glyph(const FfnFont* f, u32 code, FfnGlyph* out) {
 	if (!f)
 		return false;
-	const u8* g = find_glyph(f, code);
+	const u8* g = find_glyph(f, remap_code(code));
 	if (!g || f->stride != 16)
 		return false;
 	fill_glyph(f, g, out);
@@ -183,15 +197,7 @@ u32 ffn_hash(const FfnFont* f) { return f ? f->hash : 0; }
 int ffn_char_width(const FfnFont* f, u32 code, int prev) {
 	if (!f)
 		return 0;
-	// GetLineWidth's own remaps: Windows-1252 TM and oe to their Unicode
-	// glyphs, and anything past 0xff7f to its low byte.
-	if (code > 0xff7fu)
-		code &= 0xffu;
-	if (code == 0x99u)
-		code = 0x2122u;
-	else if (code == 0x9cu)
-		code = 0x153u;
-	const u8* g = find_glyph(f, code);
+	const u8* g = find_glyph(f, remap_code(code));
 	if (!g)
 		return 0;
 	int w = (s16)rd16(g + 0x0e);

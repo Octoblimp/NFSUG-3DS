@@ -30,7 +30,7 @@ WHITE = (255, 255, 255, 255)
 # main.c's PAD_* order: name, x, y, width (keep in step with k_padCell there).
 CELLS = [
     ("A", 0, 0, 32), ("B", 32, 0, 32), ("X", 64, 0, 32), ("Y", 96, 0, 32),
-    ("L", 128, 0, 32), ("R", 160, 0, 32), ("ZL", 0, 32, 40), ("ZR", 40, 32, 40),
+    ("L", 128, 0, 32), ("R", 160, 0, 32), ("ZL", 0, 32, 32), ("ZR", 32, 32, 32),
     ("CPAD", 192, 0, 32), ("CSTICK", 224, 0, 32), ("DPAD", 80, 32, 32),
     ("SELECT", 112, 32, 64), ("START", 176, 32, 64),
 ]
@@ -110,8 +110,8 @@ def shoulder(d, w, left, label):
     shape(inner, STROKE, 255)
     mask = Image.composite(Image.new("L", outer.size, 0), outer, inner)
     d._image.paste(Image.new("RGBA", outer.size, WHITE), (0, 0), mask)
-    text_mid(d, w / 2 + 0.3, 18.0, label, 17 if len(label) == 1 else 15,
-             1.0 if len(label) == 1 else 0.86)
+    text_mid(d, w / 2 + 0.3, 18.0, label, 17 if len(label) == 1 else 14,
+             1.0 if len(label) == 1 else 0.8)
 
 
 def draw_cell(name, w):

@@ -1244,7 +1244,7 @@ static const char* widget_text(const FngWidget* w) {
 #define PAD_GLYPH_N 13
 static const struct { u16 x, y, w; } k_padCell[PAD_GLYPH_N] = {
 	{ 0, 0, 32 }, { 32, 0, 32 }, { 64, 0, 32 }, { 96, 0, 32 }, { 128, 0, 32 }, { 160, 0, 32 },
-	{ 0, 32, 40 }, { 40, 32, 40 }, { 192, 0, 32 }, { 224, 0, 32 }, { 80, 32, 32 },
+	{ 0, 32, 32 }, { 32, 32, 32 }, { 192, 0, 32 }, { 224, 0, 32 }, { 80, 32, 32 },
 	{ 112, 32, 64 }, { 176, 32, 64 },
 };
 static C3D_Tex g_padTex;
