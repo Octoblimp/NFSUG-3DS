@@ -40,6 +40,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cardamage.h"
 #include "texpack.h"
 
 // ------------------------------------------------------------------ small things
@@ -1397,6 +1398,46 @@ static void part_mat(Part* P, u32 from, u32 to) {
 	}
 }
 
+// CarRenderInfo's ctor for CarDamage (cardamage.h): BodyDamage::SetBBox 0x8016f48c's x / y box,
+// slots 0..11's LOD A boxes (eModel::GetBoundingBox: an empty model's is 0, 0, 0, and it is
+// taken in too) grown by 0.1 (0x80282f30); InitSectorPositions 0x8019ce14 over slots 0..29's LOD A
+// markers (a later one wins), each breakable's row 3 x / y. Runtime only: no file carries it.
+static void damage_setup(CarBuild* out, SolidSet* ss, const CarPart* const ride[]) {
+	float mn[2] = { 3.4e38f, 3.4e38f }, mx[2] = { -3.4e38f, -3.4e38f };
+	for (int slot = 0; slot <= 11; slot++) {
+		if (!ride[slot])
+			continue;
+		const Solid* s = part_model(ss, ride[slot]);
+		for (int k = 0; k < 2; k++) {
+			const float a = s ? s->bbmin[k] : 0.0f, b = s ? s->bbmax[k] : 0.0f;
+			if (a < mn[k]) mn[k] = a;
+			if (b > mx[k]) mx[k] = b;
+		}
+	}
+	out->dmgBox[0] = mn[0] - 0.1f;
+	out->dmgBox[1] = mn[1] - 0.1f;
+	out->dmgBox[2] = mx[0] + 0.1f;
+	out->dmgBox[3] = mx[1] + 0.1f;
+	out->dmgHave = 0;
+	for (int slot = 0; slot < 30; slot++) {
+		const Solid* s = part_model(ss, ride[slot]);
+		if (!s)
+			continue;
+		for (u32 i = 0; i < s->nmark; i++) {
+			const u8* r = s->mark + i * MARKER_STRIDE;
+			for (int k = 0; k < CARDMG_ITEMS; k++)
+				if (rd32(r) == cardamage_marker_hash[k]) {
+					out->dmgMark[k][0] = rdf(r + 0x40);
+					out->dmgMark[k][1] = rdf(r + 0x44);
+					out->dmgHave |= (u16)(1u << k);
+					break;
+				}
+		}
+	}
+	cblog("carbuild: damage box %.2f..%.2f x %.2f..%.2f, breakables 0x%04x", (double)out->dmgBox[0],
+	      (double)out->dmgBox[2], (double)out->dmgBox[1], (double)out->dmgBox[3], out->dmgHave);
+}
+
 static bool write_flares(CarBlob* out, SolidSet* ss, const CarPart* const ride[]) {
 	struct { const char* name; u32 type; float inten; } kinds[5] = {
 		{ "LEFT_HEADLIGHT", 0, 1.0f }, { "RIGHT_HEADLIGHT", 0, 1.0f }, { "LEFT_BRAKELIGHT", 1, 0.7f },
@@ -1854,6 +1895,8 @@ bool carbuild_build(const char* gameDir, const char* car, const CarPart* const r
 		}
 		if (ok)
 			ok = write_flares(&out->flares, &ss, ride);
+		if (ok)
+			damage_setup(out, &ss, ride);
 		if (ok)
 			ok = write_shadow(&out->shadow, &ss, &ts, ride, base);
 		if (ok)

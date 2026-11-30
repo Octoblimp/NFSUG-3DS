@@ -61,6 +61,7 @@
 #include "particles.h"
 #include "topres.h"
 #include "quickrace.h"
+#include "cardamage.h"
 #include "racescene.h"
 #include "trackworld.h"
 #include "brandom.h"
@@ -418,6 +419,10 @@ static void load_config(int argc, char** argv) {
 			g_dbgGpuProbe = atoi(line + 14);
 		} else if (!strncasecmp(line, "DebugJumpHold=", 14)) {
 			jumpcam_set_test_hold(atoi(line + 14) != 0);
+		} else if (!strncasecmp(line, "DebugDamage=", 12)) {
+			// PORT test hook: the drag pause menu's Damage on from boot (DAT_802f571c)
+			cardamage_set_enabled(atoi(line + 12) != 0);
+			ulog("config: DebugDamage=%d (test hook: car damage on)", atoi(line + 12));
 		} else if (!strncasecmp(line, "DebugAutoDrive=", 15)) {
 			g_dbgAutoDrive = atoi(line + 15);
 		} else if (!strncasecmp(line, "DebugChyronEvery=", 17)) {
@@ -15136,7 +15141,7 @@ static bool fe_script_running(int obj, u32 hash) {
 //              SetManualTransmission, 0 <-> 1, not the profile), Stability Control 0x15AA8262
 //              (ToggleHandling 0x800ccfa4: the player's driving style and the profile's). A drag
 //              race has Damage 0x574DD47C alone (DrawDamage: On / Off by DAT_802f571c);
-//              PORT: no car damage, so the row shows Off, greyed.
+//              ToggleDamage 0x800cceac flips it (cardamage.c) and rethinks every car.
 //   Controller Vibration 0x358CDBD4 (the PC's Force Feedback, 0x4bf0c0); PORT: greyed, as the
 //              front end's, no rumble on a 3DS.
 //   Display    Gauges 0x5E51CAB9 (ToggleGauges 0x800cd65c), then (not in a drag race) the Track
@@ -15315,7 +15320,7 @@ static int po_rows_for(int c, int row[PO_ROWS]) {
 }
 
 static bool po_row_disabled(int row) {
-	return row == PO_DAMAGE || (row == PO_VIBRATION && !k_optForceFeedbackDevice);
+	return row == PO_VIBRATION && !k_optForceFeedbackDevice;
 }
 
 static bool po_row_slider(int row) {
@@ -15360,7 +15365,7 @@ static void po_draw_row(int row, int n) {
 		break;
 	case PO_DAMAGE:
 		fe_set_language_at(name, 0x574DD47Cu);
-		h = 0x0000CCFAu;
+		h = cardamage_enabled() ? 0x0000063Cu : 0x0000CCFAu;
 		break;
 	case PO_VIBRATION:
 		fe_set_language_at(name, 0x358CDBD4u);
@@ -15449,6 +15454,9 @@ static void po_scroll_row(int row, int n, int d) {
 	case PO_STABILITY:
 		g_optStability = g_optStability == 0;
 		racescene_set_driving_style(g_optStability);
+		break;
+	case PO_DAMAGE:  // ToggleDamage 0x800cceac: the flag, then every car's RethinkDamage
+		racescene_set_damage(!cardamage_enabled());
 		break;
 	case PO_GAUGES:
 		g_optHud[0][OPT_HUD_GAUGES] ^= true;

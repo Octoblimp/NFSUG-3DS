@@ -96,6 +96,7 @@
 #include "controls.h"
 #include "worldobj.h"
 #include "smokeable.h"
+#include "cardamage.h"
 #include "jumpcam.h"
 #include "lanrace.h"
 #include "testinput.h" // last: routes the hid calls through the test hook
@@ -401,6 +402,17 @@ static void fill_route_car(TrackRouteCar* rc) {
 static float s_backfireLvl[RACE_MAX_CARS];
 static bool s_backfireArm[RACE_MAX_CARS];
 
+// CarDamage (cardamage.c) per racer, from its CarBuild's setup (the Car ctor makes one for every
+// racer; NULL here: a car with no build).
+static CarDamage s_dmg[RACE_MAX_CARS];
+static bool s_dmgOn[RACE_MAX_CARS];
+
+static void damage_init(int i, const CarBuild* car) {
+	s_dmgOn[i] = car != NULL;
+	if (car)
+		cardamage_init(&s_dmg[i], car->dmgBox, car->dmgMark, car->dmgHave);
+}
+
 static float backfire_level(const u8* spec) {
 	s32 l, j;
 	memcpy(&l, spec + 4 * 3, 4);
@@ -412,6 +424,7 @@ static void player_car_init(const QrRaceEvent* ev, const CarBuild* car) {
 	s_simOn = s_bodyOn = false;
 	s_backfireLvl[0] = 0.0f;
 	s_backfireArm[0] = false;
+	s_dmgOn[0] = false;
 	if (!ev->carTypeInfo || !ev->carConfig || !ev->carName) {
 		rlog("the player's car has no CarTypeInfo / FECarConfig -- no physics, the debug camera");
 		s_debugCam = true;
@@ -421,6 +434,7 @@ static void player_car_init(const QrRaceEvent* ev, const CarBuild* car) {
 	s8 cls = 0;
 	ri_build_cpi(ev->carTypeInfo, ev->carConfig + 0x2e0, cpi, &cls);
 	s_backfireLvl[0] = backfire_level(ev->carConfig + 0x2e0);
+	damage_init(0, car);
 	if (s_dbgAutoDrive) {
 		// PORT test hook (DebugAutoDrive): a stock car gets a turbo gauge's curve (CarPhysicsInfo
 		// +0x224, the gauge only: the torque table already holds it) and a 2 s, 2-shot nitrous
@@ -500,6 +514,7 @@ static void opponent_car_init(int i, const QrOpponent* o, const CarBuild* car) {
 	s_oppOn[i] = false;
 	s_oppCollOn[i] = false;
 	s_aiOn[i] = s_aiDone[i] = false;
+	s_dmgOn[i] = false;
 	s_blinkStart[i] = 0;
 	if (!o->cti)
 		return;
@@ -507,6 +522,7 @@ static void opponent_car_init(int i, const QrOpponent* o, const CarBuild* car) {
 	s8 cls = 0;
 	ri_build_cpi(o->cti, o->spec, cpi, &cls);
 	s_backfireLvl[i] = backfire_level(o->spec);
+	damage_init(i, car);
 	s_backfireArm[i] = false;
 	carsim_init(&s_oppSim[i], cpi, o->cti);
 	carsim_set_car_class(&s_oppSim[i], cls);
@@ -1204,6 +1220,54 @@ static bool opponents_pre(float dt) {
 	return true;
 }
 
+// CarDamage::ApplyDamage 0x8019d1c8's effects for racer i: each item whose level changed and is
+// not 0 triggers its CarEffect (the table's +0x1c: CARFX_BREAK_*, the radiator DAM_RADIATOR) at
+// BreakableCarDamageIntensities 0x802c5900[level] (0, 0.1, 0.4, 1), param 0. EAXSound::PlayGlass
+// (level 1) is empty in retail. Not yet: the environment-map switch (+0x18: the windows and
+// lights lose their shine) and UpdateCarReplacementTextures (the broken lights' textures).
+static void damage_apply(int i) {
+	static const u8 k_fx[CARDMG_ITEMS] = { 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 6 };
+	static const float k_in[4] = { 0.0f, 0.1f, 0.4f, 1.0f };
+	if (i < 0 || i >= RACE_MAX_CARS || !s_dmgOn[i])
+		return;
+	int lv[CARDMG_ITEMS];
+	const uint32_t ch = cardamage_apply(&s_dmg[i], lv);
+	for (int k = 0; k < CARDMG_ITEMS; k++)
+		if ((ch >> k & 1) && lv[k])
+			particles_car_effect(i, k_fx[k], k_in[lv[k]], 0, NULL);
+	if (ch)
+		rlog("damage: car %d's breakables 0x%08lx (changed 0x%04lx), damage %.2f", i,
+		     (unsigned long)s_dmg[i].items, (unsigned long)ch, (double)cardamage_visible_total(&s_dmg[i]));
+}
+
+// CollWorld's damageHook: CarCollisionBody::AddDamage 0x80072828 puts the contact in the car's
+// frame (the RigidBody's transposed orientation) and adds |J| x 0.013 there; AddDamage ends with
+// ApplyDamage.
+static void damage_hook(void* ctx, int slot, float impulse, const float r[3]) {
+	(void)ctx;
+	if (slot < 0 || slot >= RACE_MAX_CARS || !s_dmgOn[slot] || !s_big->coll.car[slot].sim)
+		return;
+	float R[3][3];
+	carsim_rotation(s_big->coll.car[slot].sim, R);
+	float l[3];
+	for (int k = 0; k < 3; k++)
+		l[k] = R[k][0] * r[0] + R[k][1] * r[1] + R[k][2] * r[2];
+	const int was = (int)(cardamage_visible_total(&s_dmg[slot]) * 10.0f);
+	cardamage_add(&s_dmg[slot], l, impulse);
+	const int now = (int)(cardamage_visible_total(&s_dmg[slot]) * 10.0f);
+	if (now != was)
+		rlog("damage: car %d at %.2f (|J| %.1f at %.2f %.2f)", slot,
+		     (double)cardamage_visible_total(&s_dmg[slot]), (double)impulse, (double)l[0], (double)l[1]);
+	damage_apply(slot);
+}
+
+void racescene_set_damage(bool on) {  // ToggleDamage 0x800cceac
+	cardamage_set_enabled(on);
+	rlog("damage: %s", on ? "on" : "off");
+	for (int i = 0; i < RACE_MAX_CARS; i++)
+		damage_apply(i);
+}
+
 // A drag race's Race::Update 0x80036c58 reads Car +0x85c (totalled: CheckForWildCollision, the
 // CollWorld's flag, which also heats the engine to 1.5) and Car::IsEngineBlown for car `i`.
 static void drag_flags(int i, CarSim* c) {
@@ -1211,6 +1275,13 @@ static void drag_flags(int i, CarSim* c) {
 		return;
 	if (s_big->coll.totalled[i]) {
 		s_big->coll.totalled[i] = false;
+		// CheckForWildCollision 0x8006d404: SetVisibleDamageEnabled(1), whose RethinkDamage breaks
+		// what the car's damage has reached. Not yet: its crash camera (RequestZone 6 for the
+		// player, 0x8006d940), which also sets the damage to full (SetDamageToFull).
+		if (s_dmgOn[i] && !s_dmg[i].visible) {
+			s_dmg[i].visible = true;
+			damage_apply(i);
+		}
 		if (!s_in[i].dragOut) {
 			s_in[i].dragOut = true;
 			carsim_total(c);
@@ -1334,6 +1405,16 @@ static void car_fx(int i, CarSim* c, const float p[3], TopoCoord* coord) {
 				ugengine_bottom_out(i, bo);
 			}
 		}
+	}
+	// The visible damage's smoke (0x80027954, CarDamage Car +0x850): over 0.9 (0x8026a310)
+	// DAM_ENGINE at 1; else the radiator at level 3 (GetDamageAmount) and over 0.65 (0x8026a314)
+	// DAM_RADIATOR at 1. 0 unless the pause menu's Damage is on.
+	if (s_dmgOn[i]) {
+		const float vt = cardamage_visible_total(&s_dmg[i]);
+		if (vt > 0.9f)
+			particles_car_effect(i, PFX_DAM_ENGINE, 1.0f, 0, NULL);
+		else if (cardamage_item_level(&s_dmg[i], CARDMG_RADIATOR) == 3 && vt > 0.65f)
+			particles_car_effect(i, PFX_DAM_RADIATOR, 1.0f, 0, NULL);
 	}
 	if (carsim_nitrous_on(c))
 		particles_car_effect(i, PFX_NITRO, 1.0f, 0, NULL);
@@ -1601,6 +1682,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	}
 	s_big->coll.impulseHook = style_collision_hook;  // Collision::AddImpulse's style points
 	s_big->coll.fxHook = coll_fx_hook;               // and its sparks and smoke (#100)
+	s_big->coll.damageHook = damage_hook;           // CarDamage (cardamage.c)
 	s_pfxRaceType = ev->raceType;
 	memset(s_smokeTime, 0, sizeof s_smokeTime);
 	player_car_init(ev, cars ? cars[0] : NULL);

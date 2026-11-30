@@ -6,7 +6,7 @@
  * build (msys2 gcc, from the repo root; -ffp-contract=off keeps a*b+c two roundings, as Python):
  *   gcc -O2 -ffp-contract=off -Itools/src/host -I"3DS Files/source" tools/src/carbuild_test.c \
  *     "3DS Files/source/carbuild.c" "3DS Files/source/carparts.c" "3DS Files/source/texpack.c" \
- *     "3DS Files/source/jdlz.c" -lm -o carbuild_test
+ *     "3DS Files/source/jdlz.c" "3DS Files/source/cardamage.c" -lm -o carbuild_test
  * run:
  *   carbuild_test "PC Files" OUTDIR [PRESET [MAXTEX [CONFIG]]]
  * CONFIG: a file holding one 0x348-byte FECarConfig (carbuild_check.py --save writes it); the car

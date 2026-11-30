@@ -94,6 +94,9 @@ bool racescene_manual(void);
 // (stability control) and drive camera POV, live.
 void racescene_set_manual(bool on);
 void racescene_set_driving_style(int style);
+// The pause menu's Damage row (a drag race's; ToggleDamage 0x800cceac): CarDamage on / off, then
+// every racer's RethinkDamage.
+void racescene_set_damage(bool on);
 int racescene_camera_pov(void);
 void racescene_set_camera_pov(int pov);
 

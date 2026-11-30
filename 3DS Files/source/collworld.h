@@ -248,6 +248,10 @@ typedef struct CollWorldS {
 	void (*fxHook)(void* ctx, int ta, int tb, const float p[3], const float j[3], float scrape,
 		const float vel[3]);
 	void* fxCtx;
+	// NFSUG-3DS (cardamage.c): CarCollisionBody::ApplyImpulse's AddDamage 0x80072828 for car slot
+	// `slot`: |J| (the scaled impulse's) and the contact r (from the centre of gravity, world axes).
+	void (*damageHook)(void* ctx, int slot, float impulse, const float r[3]);
+	void* damageCtx;
 	// A drag race (TheRaceParameters +0x60 / bIsDragRace): CheckForWildCollision 0x8006d204 totals
 	// a car (Car +0x85c) on an impulse of 35 or more (DAT_8026f0e0; |impulse| held at 50). The
 	// caller reads and clears `totalled`.

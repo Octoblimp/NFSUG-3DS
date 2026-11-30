@@ -28,7 +28,7 @@ import car_pack  # noqa: E402
 import scene_pack as sp  # noqa: E402
 
 SOURCES = ["tools/src/carbuild_test.c", "3DS Files/source/carbuild.c", "3DS Files/source/carparts.c",
-           "3DS Files/source/texpack.c", "3DS Files/source/jdlz.c"]
+           "3DS Files/source/texpack.c", "3DS Files/source/jdlz.c", "3DS Files/source/cardamage.c"]
 MSYS_BASH = r"C:\devkitPro\msys2\usr\bin\bash.exe"
 
 

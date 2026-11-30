@@ -46,6 +46,11 @@ typedef struct {
 	// RenderFrontEndCar (0x80174c98) puts the car at z = wheel 0's radius - its z +
 	// CarShadowElevationFE 0.02, and Render adds 0.01.
 	float rideHeight;
+	// NFSUG-3DS: CarDamage's setup (carbuild.c damage_setup): the sector box (min x, min y, max x,
+	// max y) and each breakable's marker x / y (bit i of dmgHave: item i has one).
+	float dmgBox[4];
+	float dmgMark[15][2];
+	u16 dmgHave;
 } CarBuild;
 
 // `car` is the CarTypeInfo name (the preset's +0x08). `skinHash` / `wheelHash` are RideInfo's

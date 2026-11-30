@@ -942,9 +942,12 @@ static void body_apply_impulse(CollWorld* w, int h, const float j[3], const floa
 	const float s = 0.540541f < im ? 0.540541f / im : 1.0f;  // 0x8026f548 = 1
 	const float J[3] = {j[0] * s, j[1] * s, j[2] * s};
 	carsim_apply_impulse_scaled(k->sim, J, r, CAR_INERTIA_SCALE);
-	// Not yet: AddDamage 0x80072828 (CarDamage + Player::ImpactDamage, |J|) and
-	// AnimateCollisionReaction 0x800728c0 (Car::StartForceImpact over 4, 0x8026f560).
+	// AddDamage 0x80072828 (CarDamage, |J|): the caller's damageHook. Not yet: its
+	// Player::ImpactDamage and AnimateCollisionReaction 0x800728c0 (Car::StartForceImpact over 4,
+	// 0x8026f560).
 	const float jl = len3(J);
+	if (w->damageHook)
+		w->damageHook(w->damageCtx, -1 - h, jl, r);
 	memcpy(w->stats.lastJ, J, sizeof J);
 	if (jl > w->stats.maxJ)
 		w->stats.maxJ = jl;
