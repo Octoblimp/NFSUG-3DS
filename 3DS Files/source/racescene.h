@@ -29,6 +29,9 @@ void racescene_set_traffic_cars(const CarBuild* const traffic[], int n);
 void racescene_set_window_textures(CarBlob b);
 // PORT test hook (DebugDamage=2): every racer starts fully damaged and shown.
 void racescene_debug_damage_full(bool on);
+// PORT test hook (DebugDamage=3): CheckForWildCollision's crash camera asked for 5 s into a race
+// that is not a drag, as a hard two-car hit would.
+void racescene_debug_crash_cam(bool on);
 bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* const cars[]);
 void racescene_free(void);
 bool racescene_ready(void);

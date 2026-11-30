@@ -65,7 +65,8 @@ racescene.c, collworld.c (the impulse hook) and carbuild.c (the box and the item
 ## ApplyDamage 0x8019d1c8
 
 - It runs only when the per-car visible flag (+8) is set. `SetVisibleDamageEnabled(1)` sets that
-  flag, and `CheckForWildCollision` calls it when a drag car is totalled.
+  flag. `CheckForWildCollision` calls it when a drag car is totalled, and again under the crash
+  camera.
 - It first calls `BodyDamage::ApplyDamage` 0x8019caa0. When the visible total has changed, that
   runs each deform model's vertex function (BodyDamage +0x5c models from +0x60, 0x1c each) and
   re-packs the sector bytes. The PC car files have no deform models (see below), so it only
@@ -106,6 +107,32 @@ racescene.c, collworld.c (the impulse hook) and carbuild.c (the box and the item
     dark.
   - The test hook `DebugDamage=2` starts every racer fully damaged, in any race.
 
+## The crash camera (CheckForWildCollision 0x8006d874..0x8006d978)
+
+- It is for a car **not** in a drag (Car +0x38 == 0); a drag car takes the totalling arm instead.
+- The gates, in order:
+  - the held impulse (|J|, at most 50) is 30 or more (DAT_8026f0ec), and the collision is a
+    two-car or a car / world-object one;
+  - no replay plays (0x802f5734, r13-0x7a58);
+  - `IsTwoCarCollision`, and the held impulse is 35 or more (DAT_8026f0e0);
+  - the car's driver is a human (`GetDriverInfo` +4 == 1, +0x72c == 0);
+  - the player is not already in zone 6 or 7, and `IsJumpCamAvailable` passes.
+- Then `RequestZone(6, 0, 1, 1)`. It slows the world and cuts to the jump camera's roadside shot
+  (docs/retail_jump_camera.md). When RequestZone refuses (the Jump Cameras slider at 0, a NIS,
+  the coordinator not Racing), `CleanUpJumpCam` runs.
+- When it is taken, `SetDamageToFull` 0x8019d300 and `SetVisibleDamageEnabled(1)` run on the car.
+  Outside a drag the Damage row is off, so the full damage reads 0 and nothing breaks.
+- FinishMovement ends zone 6 on the first frame a wheel is down, so the shot lasts only while the
+  hit has the car in the air.
+- `ClearZone` 0x8002d8d8: a drag car that is not totalled and leaves zone 6 or 7 gets
+  `SetDamageToZero` 0x8019d35c (RepairAllDamage: every sector to 0, then RethinkDamage) and
+  `SetVisibleDamageEnabled(0)`.
+- Port:
+  - collworld.c sets `crash` for both cars;
+  - racescene.c's jump_cam_step reads car 0's (the human's) and calls `jumpcam_crash`;
+  - `jumpcam_clears` counts ClearZone for the SetDamageToZero.
+  - The test hook `DebugDamage=3` asks for it 5 s into a race (with the Damage row on).
+
 ## Smoke
 
 - In 0x80027954, a car whose visible total is over 0.9 smokes `DAM_ENGINE` at 1.
@@ -114,10 +141,7 @@ racescene.c, collworld.c (the impulse hook) and carbuild.c (the box and the item
 
 ## Not ported yet
 
-- The crash camera when a totalled car's player gets it (RequestZone 6 at 0x8006d940). That path
-  calls `SetDamageToFull` 0x8019d300, which adds 1.0 to every sector at impulse 9999.
-  `cardamage_full` is ready for it.
-- `SetDamageToZero` at ClearZone, `Player::ImpactDamage`, and damage on traffic cars.
+- `Player::ImpactDamage`, and damage on traffic cars.
 
 ## PC car files
 

@@ -1106,16 +1106,25 @@ static void collision_add_impulse(CollWorld* w, CwWitness* x, const float p[3], 
 	// +0x14 == 0) in physics mode (Car +0x28 == 1: every race car here) is totalled when the
 	// impulse, held at 50 (DAT_8026f0dc), is 35 or more (DAT_8026f0e0; 15, DAT_8026f0e4, against
 	// two world objects, 0x24cebc53 / 0x427a6453: no world-object bodies here).
+	float m = len3(j);
+	if (m - 50.0f >= 0.0f)
+		m = 50.0f;
 	if (w->drag) {
-		float m = len3(j);
-		if (m - 50.0f >= 0.0f)
-			m = 50.0f;
 		if (35.0f <= m) {
 			if (x->a < 0 && -1 - x->a < CW_MAX_CARS)
 				w->totalled[-1 - x->a] = true;
 			if (x->b < 0 && -1 - x->b < CW_MAX_CARS)
 				w->totalled[-1 - x->b] = true;
 		}
+	} else if (35.0f <= m && x->a < 0 && x->b < 0) {
+		// Its other arm, for a car not in a drag (Car +0x38 == 0) at an impulse of 30 or more
+		// (DAT_8026f0ec): with no replay playing, in a two-car collision (IsTwoCarCollision) at
+		// 35 or more (cr3), a human's car gets the crash camera (0x8006d940). The caller reads
+		// and clears `crash`.
+		if (-1 - x->a < CW_MAX_CARS)
+			w->crash[-1 - x->a] = true;
+		if (-1 - x->b < CW_MAX_CARS)
+			w->crash[-1 - x->b] = true;
 	}
 	// Not yet: the rest of CheckForWildCollision (Collision +0x10, DampeningMode 1), the sparks /
 	// sounds by terrain near a player and the rumble for a player's car (IsPlayerInvolved /

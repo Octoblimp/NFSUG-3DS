@@ -14,7 +14,7 @@ Player +0x60 is the current zone (0..7).
   |---|---|
   | UpdateGameState 0x8003152c | 1 |
   | RacingJoyHandler 0x80032e38 | 3 |
-  | CheckForWildCollision 0x8006d940 | 6 |
+  | CheckForWildCollision 0x8006d940 | 6 (the crash camera: docs/retail_car_damage.md) |
   | FinishMovement__3Carf 0x80024f3c | 6 (the jump), 7 (twice) |
 
 - **Gates.** RequestZone refuses all of these:

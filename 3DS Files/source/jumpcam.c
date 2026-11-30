@@ -220,10 +220,15 @@ static bool place_camera(const JumpCamCar* c) {
 	return true;
 }
 
+static int s_clears;  // jumpcam_clears
+
 static void clear_zone(bool sound) {  // ClearZone
 	(void)sound;  // ClearZoneSound: PORT, none
 	if (!s_j.zone)
 		return;
+	// Zones 6 and 7: RestoreCameraMover, and a drag car not totalled gets SetDamageToZero and
+	// SetVisibleDamageEnabled(0) (the caller, by jumpcam_clears).
+	s_clears++;
 	char b[64];
 	snprintf(b, sizeof b, "zone %d cleared at %.2f s", s_j.zone, (double)s_j.simT);
 	dbglog_line("JumpCam: ", b);
@@ -268,6 +273,16 @@ void jumpcam_reset(void) {
 }
 
 int jumpcam_zone(void) { return s_j.zone; }
+
+int jumpcam_clears(void) { return s_clears; }
+
+bool jumpcam_crash(const JumpCamCar* c) {
+	if (s_j.zone == 6 || s_j.zone == 7 || !c->allowed || c->slider == 0 || !place_camera(c))
+		return false;  // retail: CleanUpJumpCam
+	request_zone(c, 6);
+	dbglog_line("JumpCam: ", "the crash camera (CheckForWildCollision)");
+	return s_j.zone == 6;
+}
 
 void jumpcam_set_test_hold(bool on) { s_hold = on; }
 

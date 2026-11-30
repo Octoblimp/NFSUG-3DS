@@ -257,6 +257,9 @@ typedef struct CollWorldS {
 	// caller reads and clears `totalled`.
 	bool drag;
 	bool totalled[CW_MAX_CARS];
+	// Not a drag race: CheckForWildCollision's crash camera (0x8006d940) for a car in a two-car
+	// collision at 35 or more (the same held impulse). The caller reads and clears `crash`.
+	bool crash[CW_MAX_CARS];
 	// NFSUG-3DS (#96c): a car slot the caller marks a ghost meets no other car (no witness either
 	// way): a remote racer's puppet, which its owner's console drives. It still meets the track
 	// and the smokeables. Kept across coll_world_set_car; coll_world_init clears it.

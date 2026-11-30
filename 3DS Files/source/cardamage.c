@@ -133,6 +133,12 @@ void cardamage_full(CarDamage* d) {
 		add_to_sector(d, s, 1.0f, 9999.0f);
 }
 
+void cardamage_zero(CarDamage* d) {
+	for (int s = 0; s < CARDMG_SECTORS; s++)  // SetDamage(s, 0) (0x80287b90)
+		set_damage(d, s, 0.0f);
+	d->total = 0;  // BodyDamage +0x28
+}
+
 float cardamage_visible_total(const CarDamage* d) {
 	return s_on ? d->total * 0.0078125f * 0.03125f : 0.0f;
 }

@@ -436,6 +436,12 @@ void racescene_debug_damage_full(bool on) {
 	s_dbgDamageFull = on;
 }
 
+static bool s_dbgCrash, s_dbgCrashDone;  // racescene_debug_crash_cam
+
+void racescene_debug_crash_cam(bool on) {
+	s_dbgCrash = on;
+}
+
 static void damage_apply(int i);
 
 static void damage_init(int i, const CarBuild* car) {
@@ -1334,8 +1340,8 @@ static void drag_flags(int i, CarSim* c) {
 	if (s_big->coll.totalled[i]) {
 		s_big->coll.totalled[i] = false;
 		// CheckForWildCollision 0x8006d404: SetVisibleDamageEnabled(1), whose RethinkDamage breaks
-		// what the car's damage has reached. Not yet: its crash camera (RequestZone 6 for the
-		// player, 0x8006d940), which also sets the damage to full (SetDamageToFull).
+		// what the car's damage has reached. (Its crash camera is for a car not in a drag:
+		// jump_cam_step.)
 		if (s_dmgOn[i] && !s_dmg[i].visible) {
 			s_dmg[i].visible = true;
 			damage_apply(i);
@@ -1834,6 +1840,8 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	s_dragLaneState = 2;  // DragController::__ct: +0x4e4 = 2
 	s_dragLane = -1;
 	memset(s_big->coll.totalled, 0, sizeof s_big->coll.totalled);
+	memset(s_big->coll.crash, 0, sizeof s_big->coll.crash);
+	s_dbgCrashDone = false;
 	s_routeOn = false;
 	if (s_simOn && tr_ready()) {
 		tr_set_race_parameters(s_direction, s_drag);
@@ -2333,7 +2341,38 @@ static float jump_cam_step(float dt) {
 	c.line = s_carClass;
 	c.backwards = s_route.direction == 1;
 	const int was = jumpcam_zone();
+	// CheckForWildCollision's crash camera (collworld.c's `crash`): the player's car (a human's)
+	// in a hard two-car hit, not in a drag. When IsJumpCamAvailable passes and RequestZone(6)
+	// takes it, the car's damage goes to full and shows (SetDamageToFull 0x8006d96c,
+	// SetVisibleDamageEnabled(1)); else CleanUpJumpCam (nothing kept here).
+	if (s_dbgCrash && !s_dbgCrashDone && race_ticks_to_seconds(s_race.raceTime) >= 5.0f) {
+		s_dbgCrashDone = true;  // PORT test hook (DebugDamage=3)
+		s_big->coll.crash[0] = true;
+		rlog("PORT test hook: DebugDamage=3 -- a hard two-car hit for car 0");
+	}
+	const bool crash = s_big->coll.crash[0];
+	memset(s_big->coll.crash, 0, sizeof s_big->coll.crash);
+	if (crash && !s_drag) {
+		if (!jumpcam_crash(&c)) {
+			rlog("crash camera: refused (zone %d, slider %d, allowed %d)", jumpcam_zone(), c.slider, (int)c.allowed);
+		} else {
+			rlog("crash camera: car 0's damage to full");
+			if (s_dmgOn[0]) {
+				cardamage_full(&s_dmg[0]);
+				s_dmg[0].visible = true;
+				damage_apply(0);
+			}
+		}
+	}
+	const int clears = jumpcam_clears();
 	const float sdt = jumpcam_update(&c, dt);
+	// ClearZone 0x8002d8d8: a drag car (Car +0x38 == 1) not totalled (+0x85c) leaving zone 6 or 7
+	// gets SetDamageToZero (RepairAllDamage, RethinkDamage) and SetVisibleDamageEnabled(0).
+	if (jumpcam_clears() != clears && s_drag && !s_in[0].dragOut && s_dmgOn[0]) {
+		cardamage_zero(&s_dmg[0]);
+		damage_apply(0);
+		s_dmg[0].visible = false;
+	}
 	const int zone = jumpcam_zone();
 	if (zone != was)
 		ugengine_jump_zone(zone);  // MixUpdate: mix type 7 in zones 6 and 7

@@ -344,6 +344,7 @@ static bool dir_has_data(const char* dir) {
 }
 
 static bool s_dbgDamageFull;  // DebugDamage=2 (test hook)
+static bool s_dbgCrashCam;    // DebugDamage=3 (test hook)
 static void load_config(int argc, char** argv) {
 	const bool homebrew = envIsHomebrew();
 	// The launcher decides envIsHomebrew(): Azahar booting a .3dsx straight from a path reports
@@ -425,6 +426,8 @@ static void load_config(int argc, char** argv) {
 			cardamage_set_enabled(atoi(line + 12) != 0);
 			s_dbgDamageFull = atoi(line + 12) == 2;  // 2: every racer fully damaged, in any race
 			racescene_debug_damage_full(s_dbgDamageFull);
+			s_dbgCrashCam = atoi(line + 12) == 3;  // 3: the crash camera 5 s into a race
+			racescene_debug_crash_cam(s_dbgCrashCam);
 			ulog("config: DebugDamage=%d (test hook: car damage on)", atoi(line + 12));
 		} else if (!strncasecmp(line, "DebugAutoDrive=", 15)) {
 			g_dbgAutoDrive = atoi(line + 15);
@@ -20235,7 +20238,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		// UpdateCarReplacementTextures' damaged windows. PORT: built for a drag race only, the one
 		// race whose pause menu has the Damage row (511 KB of textures left out of the others).
 		CarBlob wb;
-		if ((ev->raceType == QR_DRAG || s_dbgDamageFull) && carbuild_window_textures(g_globalB, g_globalBLen, 128, &wb)) {
+		if ((ev->raceType == QR_DRAG || s_dbgDamageFull || s_dbgCrashCam) && carbuild_window_textures(g_globalB, g_globalBLen, 128, &wb)) {
 			ulog("RaceStarter: damaged window textures, %lu bytes", (unsigned long)wb.len);
 			racescene_set_window_textures(wb);
 		} else if (ev->raceType == QR_DRAG)

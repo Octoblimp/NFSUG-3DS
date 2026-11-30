@@ -41,5 +41,11 @@ void jumpcam_set_test_hold(bool on);
 float jumpcam_update(const JumpCamCar* c, float dt);
 // The zone: 0 none, 6 the jump camera, 7 its second shot.
 int jumpcam_zone(void);
+// CheckForWildCollision 0x8006d940's crash camera: the player's car in a hard two-car hit. With
+// no zone 6 / 7 already, when IsJumpCamAvailable (the road ahead) passes, RequestZone(6) as a
+// jump's. True when zone 6 starts.
+bool jumpcam_crash(const JumpCamCar* c);
+// How many times ClearZone has ended zone 6 or 7 (the caller's SetDamageToZero).
+int jumpcam_clears(void);
 // The jump camera's eye, look and FOV (TrackCarCameraMover), when the zone is 6 or 7.
 bool jumpcam_view(const float carPos[3], float eye[3], float look[3], uint16_t* fov);

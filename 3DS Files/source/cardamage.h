@@ -52,5 +52,9 @@ int cardamage_item_level(const CarDamage* d, int item);
 bool cardamage_enabled(void);
 void cardamage_set_enabled(bool on);
 
-// SetDamageToFull 0x8019d300 (a totalled drag car under the crash camera): every sector to 1.
+// SetDamageToFull 0x8019d300 (the crash camera, CheckForWildCollision 0x8006d96c): every sector
+// to 1.
 void cardamage_full(CarDamage* d);
+// SetDamageToZero 0x8019d35c's RepairAllDamage 0x8019c8a0: every sector to 0 (the caller then
+// runs ApplyDamage, as its RethinkDamage).
+void cardamage_zero(CarDamage* d);
