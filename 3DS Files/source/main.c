@@ -1231,16 +1231,22 @@ static const char* widget_text(const FngWidget* w) {
 // plugged-in pad type's scanner config, +0x18) for that button's texture, draws it at the pen at
 // the texture's own size in the string's colour, and moves the pen on by its width.
 // PORT: the packages carry GameCube/PC button art and none for this pad, so the icon is a cell of
-// the 3DS button sheet, data/buttons3ds.bin (copied from NFSU2-3DS, where padSheetInit came from;
-// drawn by NFSHP2-3DS's tools/buttons3ds_make.py, nothing in it is off a disc): 128 x 128 RGBA8,
-// 26 x 28 cells, four a row, in the order A B X Y L R ZL ZR CPAD CSTICK DPAD SELECT START. It is
-// drawn as tall as the font's line, in white at the string's alpha (the art has its own colours).
+// the 3DS button sheet, data/buttons3ds.bin, drawn by tools/buttons3ds_make.py in UG1's own icon
+// style (2026-11-30, the user: "UG1-looking icons"): white line art after GlobalB's
+// GAMECUBE_DPAD_UP_DOWN, FrontB's PS2_*ANALOG* rings and the PC's key boxes (PC_HELP, PC_X ...).
+// 256 x 64 RGBA8, 32-pixel-tall cells of their own widths (k_padCell, as the tool's CELLS), in the
+// order A B X Y L R ZL ZR CPAD CSTICK DPAD SELECT START. It is drawn as tall as the font's line,
+// in the string's colour, as HandleJoyEventTexture draws the button texture.
 #include "buttons3ds_bin.h"
-#define PAD_SHEET_PX 128
-#define PAD_CELL_W 26
-#define PAD_CELL_H 28
-#define PAD_CELL_COLS 4
+#define PAD_SHEET_W 256
+#define PAD_SHEET_H 64
+#define PAD_CELL_H 32
 #define PAD_GLYPH_N 13
+static const struct { u16 x, y, w; } k_padCell[PAD_GLYPH_N] = {
+	{ 0, 0, 32 }, { 32, 0, 32 }, { 64, 0, 32 }, { 96, 0, 32 }, { 128, 0, 32 }, { 160, 0, 32 },
+	{ 0, 32, 40 }, { 40, 32, 40 }, { 192, 0, 32 }, { 224, 0, 32 }, { 80, 32, 32 },
+	{ 112, 32, 64 }, { 176, 32, 64 },
+};
 static C3D_Tex g_padTex;
 static Tex3DS_SubTexture g_padSheetSub, g_padCellSub[PAD_GLYPH_N];
 static C2D_Image g_padCell[PAD_GLYPH_N];
@@ -1252,18 +1258,16 @@ static bool pad_sheet(void) {
 	if (g_padState)
 		return g_padState > 0;
 	g_padState = -1;
-	if (buttons3ds_bin_size != (size_t)PAD_SHEET_PX * PAD_SHEET_PX * 4 ||
-			!texpack_upload_rgba(buttons3ds_bin, PAD_SHEET_PX, PAD_SHEET_PX, &g_padTex, &g_padSheetSub)) {
+	if (buttons3ds_bin_size != (size_t)PAD_SHEET_W * PAD_SHEET_H * 4 ||
+			!texpack_upload_rgba(buttons3ds_bin, PAD_SHEET_W, PAD_SHEET_H, &g_padTex, &g_padSheetSub)) {
 		ulog("pad icons: data/buttons3ds.bin did not upload -- $JOY_EVENT_ icons not drawn");
 		return false;
 	}
 	C3D_TexSetFilter(&g_padTex, GPU_LINEAR, GPU_LINEAR);
 	for (int k = 0; k < PAD_GLYPH_N; k++) {
-		const float x0 = (float)((k % PAD_CELL_COLS) * PAD_CELL_W);
-		const float y0 = (float)((k / PAD_CELL_COLS) * PAD_CELL_H);
-		g_padCellSub[k] = (Tex3DS_SubTexture){ PAD_CELL_W, PAD_CELL_H, x0 / PAD_SHEET_PX,
-			1.0f - y0 / PAD_SHEET_PX, (x0 + PAD_CELL_W) / PAD_SHEET_PX,
-			1.0f - (y0 + PAD_CELL_H) / PAD_SHEET_PX };
+		const float x0 = k_padCell[k].x, y0 = k_padCell[k].y, w = k_padCell[k].w;
+		g_padCellSub[k] = (Tex3DS_SubTexture){ k_padCell[k].w, PAD_CELL_H, x0 / PAD_SHEET_W,
+			1.0f - y0 / PAD_SHEET_H, (x0 + w) / PAD_SHEET_W, 1.0f - (y0 + PAD_CELL_H) / PAD_SHEET_H };
 		g_padCell[k] = (C2D_Image){ &g_padTex, &g_padCellSub[k] };
 	}
 	g_padState = 1;
@@ -1311,8 +1315,8 @@ static const char* pad_token(const char* s, const char** name, size_t* n) {
 }
 
 // An icon's width in font units: the cell's shape at the font's line height.
-static float pad_width(const FfnFont* f) {
-	return (float)ffn_line_height(f) * PAD_CELL_W / PAD_CELL_H;
+static float pad_width(const FfnFont* f, int cell) {
+	return (float)ffn_line_height(f) * k_padCell[cell].w / PAD_CELL_H;
 }
 
 // A string's width in font units, its pad icons counted (FEngFont::GetTextWidth's job; the plain
@@ -1328,8 +1332,9 @@ static float str_width(const FfnFont* f, const char* s) {
 		const char* name;
 		size_t n;
 		s = pad_token(d, &name, &n);
-		if (pad_glyph(name, n) >= 0)
-			w += pad_width(f);
+		const int cell = pad_glyph(name, n);
+		if (cell >= 0)
+			w += pad_width(f, cell);
 	}
 	return w;
 }
@@ -1364,10 +1369,9 @@ static void draw_line(const FfnFont* f, const char* s, float x, float y, float s
 			p = (const u8*)pad_token((const char*)p, &name, &n);
 			const int cell = pad_glyph(name, n);
 			if (cell >= 0 && pad_sheet()) {
-				C2D_ImageTint it;
-				C2D_PlainImageTint(&it, C2D_Color32(255, 255, 255, (color >> 24) & 0xFF), 0.0f);
-				const float iw = pad_width(f) * scale;
-				C2D_DrawImageAt(g_padCell[cell], x, y, z, &it, iw / PAD_CELL_W, h / PAD_CELL_H);
+				// The string's colour, as the glyphs (the sheet is white line art).
+				const float iw = pad_width(f, cell) * scale;
+				C2D_DrawImageAt(g_padCell[cell], x, y, z, &tint, iw / k_padCell[cell].w, h / PAD_CELL_H);
 				x += iw;
 			}
 			prev = -1;
@@ -1438,8 +1442,9 @@ static size_t wrap_line(const FfnFont* f, const char* s, u32 maxW, const char** 
 			const char* name;
 			size_t n;
 			p = pad_token(p, &name, &n);
-			if (pad_glyph(name, n) >= 0)
-				w += pad_width(f);
+			const int cell = pad_glyph(name, n);
+			if (cell >= 0)
+				w += pad_width(f, cell);
 			prev = -1;
 		} else {
 			u32 c = 0;
