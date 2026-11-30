@@ -17,13 +17,29 @@ static const char* const kKeys[GFX_COUNT] = {
 	"DAMAGE", "CROWD", "ROADREFLECTION", "FOG", "MOTIONBLUR", "LIGHTSTREAKS", "LIGHTGLOW",
 	"ANIMATEDTEXTURE", "PARTICLESYSTEMS", "DEPTHOFFIELD", "WorldLOD", "CarLOD", "SOUNDPERF",
 	"SOUNDENABLE",
+	// PORT: the stereo keys (NFSU2-3DS display.c's names).
+	"Stereo3D", "Stereo3DStyle", "Stereo3DDepth", "Stereo3DFocus", "Stereo3DHud",
 };
 
 // 0x700e6c..0x700ebc's initial values; PERFORMANCE (0x736334) is in .bss. PORT: RES 400 x 240
 // (the user, 2026-11-27; Auto is the Customize row's other choice).
 static const s32 kDefaults[GFX_COUNT] = {
 	32, DISPLAY_RES_400, 0, 3, 1, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 3, 1, 100, 1,
+	// PORT: 3-D on, Into Screen, full depth, focus and HUD halfway (NFSU2-3DS's defaults).
+	1, DISPLAY_STEREO_INTO, DISPLAY_STEREO_STEPS, DISPLAY_STEREO_STEPS / 2, DISPLAY_STEREO_STEPS / 2,
 };
+
+// PORT: the stereo values into their ranges (a hand-edited file).
+static void clamp_stereo(DisplaySettings* d) {
+	static const struct { int key; s32 max; } k[] = {
+		{ GFX_STEREO, 1 }, { GFX_STEREOSTYLE, DISPLAY_STEREO_POP }, { GFX_STEREODEPTH, DISPLAY_STEREO_STEPS },
+		{ GFX_STEREOFOCUS, DISPLAY_STEREO_STEPS }, { GFX_STEREOHUD, DISPLAY_STEREO_STEPS },
+	};
+	for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+		s32* v = &d->v[k[i].key];
+		*v = *v < 0 ? 0 : *v > k[i].max ? k[i].max : *v;
+	}
+}
 
 // The lines of the file read that are not keys (the controller maps), written back after them.
 #define EXTRA_MAX 4096
@@ -209,7 +225,8 @@ bool display_load(const char* name) {
 	fclose(f);
 	if (g_display.v[GFX_RES] != DISPLAY_RES_400)
 		g_display.v[GFX_RES] = DISPLAY_RES_AUTO;  // PORT: a PC mode reads as Auto
-	char d[320];
+	clamp_stereo(&g_display);
+	char d[480];
 	display_describe(&g_display, d, sizeof(d));
 	dlogf("display: \"%s\" (0x41c680) -- %d key(s), %d other line(s) kept; %s", p, read, kept, d);
 	boot_res_write();

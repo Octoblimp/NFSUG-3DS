@@ -104,9 +104,9 @@
 #define CAM_ASPECT (400.0f / 240.0f)
 #define CAM_NEAR 0.5f      // the Camera ctor's NearZ / FarZ (0x800884e4: 0x80270c40 / 0x80270c44)
 #define CAM_FAR 10000.0f
-// PORT (#81): the stereo focal distance, about the chase camera's distance to the car, so the car
-// sits at the screen and the road runs into it.
-#define STEREO_SCREEN 6.0f
+// PORT (#81): the stereo eyes (racescene_set_stereo): the far distance's separation in pixels
+// across the panel's 400, and the screen plane's distance in metres.
+static float s_stereoPxInf, s_stereoScreen = STEREO_FOCUS_MIN;
 #define BANGLE_TO_RAD (float)(2.0 * M_PI / 65536.0)
 
 static bool s_ready;
@@ -4031,7 +4031,12 @@ static void pass_log(void) {
 	s_passFrames = 0;
 }
 
-void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
+void racescene_set_stereo(float pxInf, float screen) {
+	s_stereoPxInf = pxInf;
+	s_stereoScreen = screen > 0.0f ? screen : STEREO_FOCUS_MIN;
+}
+
+void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second) {
 	if (!s_ready)
 		return;
 	pass_start();
@@ -4065,9 +4070,14 @@ void racescene_draw(C3D_RenderTarget* top, float iod, bool second) {
 	C3D_Mtx proj, view, vp;
 	C3D_Mtx monoProj, monoVp;
 	Mtx_PerspTilt(&monoProj, (float)fov * BANGLE_TO_RAD, CAM_ASPECT, CAM_NEAR, CAM_FAR, false);
-	// PORT (#81, stereoscopic 3D): each eye's projection, focused at STEREO_SCREEN m.
+	// PORT (#81, stereoscopic 3D): each eye's projection, its screen plane at the 3-D Focus. As
+	// NFSU2-3DS stereo_eye: a point at depth z sits 200 iod (1/screen - 1/z) / tanHalfX pixels
+	// apart across the panel's 400, so the eyes' offset is what puts the far distance pxInf apart
+	// whatever the camera's FOV (the jump camera's 20 degrees as the chase camera's).
+	const float tanHalfX = tanf((float)fov * BANGLE_TO_RAD * 0.5f) * CAM_ASPECT;
+	const float iod = (float)eyeSide * s_stereoPxInf * s_stereoScreen * tanHalfX / 200.0f;
 	if (iod != 0.0f)
-		Mtx_PerspStereoTilt(&proj, (float)fov * BANGLE_TO_RAD, CAM_ASPECT, CAM_NEAR, CAM_FAR, iod, STEREO_SCREEN, false);
+		Mtx_PerspStereoTilt(&proj, (float)fov * BANGLE_TO_RAD, CAM_ASPECT, CAM_NEAR, CAM_FAR, iod, s_stereoScreen, false);
 	else
 		proj = monoProj;
 	Mtx_LookAt(&view, FVec3_New(eye[0], eye[1], eye[2]), FVec3_New(look[0], look[1], look[2]),

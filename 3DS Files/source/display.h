@@ -40,8 +40,29 @@ enum {
 	GFX_CARLIGHTING, GFX_DAMAGE, GFX_CROWD, GFX_ROADREFLECTION, GFX_FOG, GFX_MOTIONBLUR,
 	GFX_LIGHTSTREAKS, GFX_LIGHTGLOW, GFX_ANIMATEDTEXTURE, GFX_PARTICLESYSTEMS, GFX_DEPTHOFFIELD,
 	GFX_WORLDLOD, GFX_CARLOD, GFX_SOUNDPERF, GFX_SOUNDENABLE,
+	// PORT: stereoscopic 3D, which the PC does not have (NFSU2-3DS display.h's stereo fields, in
+	// the same file under their own keys; a file without them reads the defaults). The presets
+	// leave them alone.
+	GFX_STEREO,       // 0 Off: the top screen is drawn once, the slider ignored
+	GFX_STEREOSTYLE,  // DISPLAY_STEREO_INTO or DISPLAY_STEREO_POP
+	GFX_STEREODEPTH,  // 0..DISPLAY_STEREO_STEPS: the far distance's separation at full slider
+	GFX_STEREOFOCUS,  // 0..DISPLAY_STEREO_STEPS: how far ahead the screen's plane sits
+	GFX_STEREOHUD,    // 0..DISPLAY_STEREO_STEPS: how far the HUD stands out of the screen
 	GFX_COUNT
 };
+
+// PORT: the stereo settings' range and their meaning (NFSU2-3DS stereo.h, the same numbers).
+// Into Screen: the screen's plane at the focus, the far distance behind it. Pop Out: the plane
+// STEREO_POP_EXTRA m further, the far distance's separation cut by the same ratio, so the car
+// and the road near it stand out of the glass.
+#define DISPLAY_STEREO_INTO  0
+#define DISPLAY_STEREO_POP   1
+#define DISPLAY_STEREO_STEPS 10
+#define STEREO_PX_PER_DEPTH  1.2f   // pixels of the far distance's separation a depth step
+#define STEREO_FOCUS_MIN     1.2f   // the screen's plane at focus 0, in metres
+#define STEREO_FOCUS_STEP    0.8f   // and further a focus step (5.2 m at the default 5: the car)
+#define STEREO_PX_PER_HUD    1.0f   // the HUD's separation a HUD step
+#define STEREO_POP_EXTRA     15.0f
 
 typedef struct {
 	s32 v[GFX_COUNT];

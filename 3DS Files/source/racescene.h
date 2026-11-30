@@ -41,9 +41,15 @@ void racescene_update(float dt, u32 held);
 
 // Draws the frame on `top` (the target the caller began; it has a depth buffer). Leaves citro3d
 // state changed: call C2D_Prepare() before drawing 2D after it.
-// iod: 0 for one view; with the 3D slider up, -iod for the left eye then +iod for the right
-// (second: the right eye's pass reuses the wet road's and the env map's pictures).
-void racescene_draw(C3D_RenderTarget* top, float iod, bool second);
+// eyeSide: 0 for one view; in stereo -1 for the left eye then +1 for the right, the eyes set by
+// racescene_set_stereo (second: the right eye's pass reuses the wet road's and the env map's
+// pictures).
+void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second);
+
+// PORT (#81): the stereo eyes for racescene_draw: the far distance's separation in pixels across
+// the panel's 400 (display.h's 3-D Depth x the slider) and the screen plane's distance in metres
+// (3-D Focus; Pop Out's further).
+void racescene_set_stereo(float pxInf, float screen);
 
 // The race (race.c), for the HUD: NULL when no race is loaded. racescene_loading: still in
 // RaceCoordinator's loading state (before the countdown).

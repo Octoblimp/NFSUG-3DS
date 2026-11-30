@@ -237,6 +237,8 @@ static int g_dbgTrackDir = -1;
 static int g_dbgHudCar;
 static float g_dbgCountdownStep;
 static float g_dbgStereo;  // DebugStereo= (test hook, #81): the 3D slider's value in races
+// PORT (#80): FrameLock= the race's frame-rate lock, 30 (the default) or 0 (off: every vblank).
+static int g_frameLock = 30;
 // PORT, a setting (the user, 2026-11-14: "make the map just show the full map", as a UG1
 // prototype had it): "FullTrackMap=1" gives the HUD's track map mode 5 -- one of retail's
 // OnePlayerTrackMapModes (0x802c5940), the whole track north up (no rotation, zoom 1) -- instead
@@ -470,6 +472,9 @@ static void load_config(int argc, char** argv) {
 			}
 		} else if (!strncasecmp(line, "DebugStereo=", 12)) {
 			g_dbgStereo = (float)atof(line + 12);
+		} else if (!strncasecmp(line, "FrameLock=", 10)) {
+			g_frameLock = atoi(line + 10) > 0 ? 30 : 0;
+			ulog("config: FrameLock=%d (the race's frame-rate lock)", g_frameLock);
 		} else if (!strncasecmp(line, "FullTrackMap=", 13)) {
 			g_fullTrackMap = atoi(line + 13) != 0;
 		}
@@ -2361,8 +2366,32 @@ static C3D_RenderTarget* s_topTarget;  // the top screen's (miniworld_draw binds
 static C3D_RenderTarget* s_topRight;
 static bool s_stereo;
 
-// The interocular distance for the slider (0: one view), in metres of the race world.
-#define STEREO_IOD_MAX 0.3f
+// PORT (#81): this frame's eyes from display.h's 3-D settings and the slider (NFSU2-3DS
+// stereo_world_begin): the far distance's separation in pixels, the screen plane's distance, and
+// the HUD's shift each eye (half its separation; positive stands it out of the screen).
+// False: one view (3-D off in Options, or the slider down).
+static bool stereo_frame(float slider, float* pxInf, float* screen, float* hudShift) {
+	*pxInf = 0.0f;
+	*screen = STEREO_FOCUS_MIN;
+	*hudShift = 0.0f;
+	if (!GFX(STEREO) || slider <= 0.0f)
+		return false;
+	*pxInf = (float)GFX(STEREODEPTH) * STEREO_PX_PER_DEPTH * slider;
+	*screen = STEREO_FOCUS_MIN + (float)GFX(STEREOFOCUS) * STEREO_FOCUS_STEP;
+	float hud = (float)GFX(STEREOHUD) * STEREO_PX_PER_HUD * slider;
+	if (GFX(STEREOSTYLE) == DISPLAY_STEREO_POP) {
+		// A point at Into Screen's plane z0 sits pxInf (1 - S/z0) apart. With S = z0 + extra and
+		// pxInf scaled by z0 / S the span from z0 to the far distance stays pxInf, and z0 -- the
+		// car -- comes out by pxInf (S - z0) / S, which the HUD adds to stay in front of it.
+		const float z0 = *screen, S = z0 + STEREO_POP_EXTRA;
+		const float pop = *pxInf * (S - z0) / S;
+		*pxInf *= z0 / S;
+		*screen = S;
+		hud += pop;
+	}
+	*hudShift = floorf(hud * 0.5f + 0.5f);
+	return true;
+}
 
 static void stereo_set(bool on) {
 	if (!s_topRight || on == s_stereo)
@@ -11873,9 +11902,12 @@ static int run_options_selector(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 // title 0x4853C106, 1 the trailer (select: TrailerMovie.fng).
 enum { OPR_TRACKMAP, OPR_UNITS, OPR_HUD, OPR_GRAPHICS, OPR_LEADERBOARD, OPR_TRANSMISSION, OPR_STABILITY,
 	OPR_DRIVECAM, OPR_JUMPCAM, OPR_CONFIGPAD, OPR_FORCEFEEDBACK, OPR_SAVE, OPR_LOAD, OPR_TRAILER,
+	// PORT (#81): the stereoscopic 3D rows, after the Display page's own (NFSU2-3DS options.c's
+	// 3-D, 3-D Style, 3-D Depth, 3-D Focus, 3-D HUD Depth; display.h's GFX_STEREO*).
+	OPR_STEREO, OPR_STEREOSTYLE, OPR_STEREODEPTH, OPR_STEREOFOCUS, OPR_STEREOHUD,
 	OPR_VOL0 };  // OPR_VOL0 + OPT_VOL_*: the volume rows
 
-#define OPT_PAGE_ROWS 6  // the rows a page may use (MU_Options_PC.fng has 10)
+#define OPT_PAGE_ROWS 10  // the rows a page may use (MU_Options_PC.fng has 10)
 static const struct {
 	int category;
 	u32 title;  // MenuTitle's language hash
@@ -11886,7 +11918,8 @@ static const struct {
 		OPR_VOL0 + OPT_VOL_SFX, OPR_VOL0 + OPT_VOL_ENGINE, OPR_VOL0 + OPT_VOL_TIRE } },
 	{ OPT_CAT_CAMERA, 0xA928EAE9u, 2, { OPR_DRIVECAM, OPR_JUMPCAM } },
 	{ OPT_CAT_CAR, 0x6CDA5C36u, 2, { OPR_TRANSMISSION, OPR_STABILITY } },
-	{ OPT_CAT_DISPLAY, 0x2E5C4BD6u, 5, { OPR_TRACKMAP, OPR_UNITS, OPR_HUD, OPR_GRAPHICS, OPR_LEADERBOARD } },
+	{ OPT_CAT_DISPLAY, 0x2E5C4BD6u, 10, { OPR_TRACKMAP, OPR_UNITS, OPR_HUD, OPR_GRAPHICS, OPR_LEADERBOARD,
+		OPR_STEREO, OPR_STEREOSTYLE, OPR_STEREODEPTH, OPR_STEREOFOCUS, OPR_STEREOHUD } },
 	{ OPT_CAT_CONTROLLER, 0x66E81A04u, 2, { OPR_CONFIGPAD, OPR_FORCEFEEDBACK } },
 	{ OPT_CAT_SAVING, 0x767E408Eu, 2, { OPR_SAVE, OPR_LOAD } },
 	{ OPT_CAT_TRAILERS, 0x4853C106u, 1, { OPR_TRAILER } },
@@ -12105,6 +12138,23 @@ static void opt_draw_row(int row, int n) {
 		// stores to it directly, so it keeps its 0 (English).
 		fe_set_language_at(name, 0x817D507Cu);
 		break;
+	case OPR_STEREO:  // PORT (#81): "3-D:" as the other value rows (the shipped "3-D" is the track map value); On / Off
+		fe_printf_at(name, "3-D:");
+		fe_set_language_at(data, GFX(STEREO) ? 0x0000063Cu : 0x0000CCFAu);
+		break;
+	case OPR_STEREOSTYLE:  // PORT (#81): no shipped strings for these names and values
+		fe_printf_at(name, "3-D Style:");
+		fe_printf_at(data, "%s", GFX(STEREOSTYLE) == DISPLAY_STEREO_POP ? "Pop Out" : "Into Screen");
+		break;
+	case OPR_STEREODEPTH:
+	case OPR_STEREOFOCUS:
+	case OPR_STEREOHUD: {
+		static const char* const k_label[] = { "3-D Depth:", "3-D Focus:", "3-D HUD Depth:" };
+		fe_printf_at(name, "%s", k_label[row - OPR_STEREODEPTH]);
+		fe_printf_at(data, "%ld / %d", (long)g_display.v[GFX_STEREODEPTH + (row - OPR_STEREODEPTH)],
+		             DISPLAY_STEREO_STEPS);
+		break;
+	}
 	default:
 		if (row >= OPR_VOL0) {
 			// DrawMasterVol .. DrawTireVol 0x800e018c.. / the PC's 0x4cf570, 0x4cf5e0, 0x4cf650,
@@ -12182,6 +12232,31 @@ static void opt_scroll_row(int row, int n, int d) {
 			return;
 		g_optLeaderBoard = !g_optLeaderBoard;
 		break;
+	case OPR_STEREO:
+	case OPR_STEREOSTYLE:  // PORT (#81): two-way toggles, as the PC's
+		if (!d)
+			return;
+		g_display.v[row == OPR_STEREO ? GFX_STEREO : GFX_STEREOSTYLE] ^= 1;
+		opt_draw_row(row, n);
+		fesound_event(d < 0 ? FE_SOUND_MENU_LEFT : FE_SOUND_MENU_RIGHT);
+		ulog("OptionsMenu: 3-D %s, style %s", GFX(STEREO) ? "on" : "off",
+		     GFX(STEREOSTYLE) == DISPLAY_STEREO_POP ? "pop out" : "into screen");
+		return;
+	case OPR_STEREODEPTH:
+	case OPR_STEREOFOCUS:
+	case OPR_STEREOHUD: {  // PORT (#81): 0..DISPLAY_STEREO_STEPS, a sound only when it moved
+		if (!d)
+			return;
+		s32* v = &g_display.v[GFX_STEREODEPTH + (row - OPR_STEREODEPTH)];
+		const s32 was = *v;
+		*v = was + d < 0 ? 0 : was + d > DISPLAY_STEREO_STEPS ? DISPLAY_STEREO_STEPS : was + d;
+		opt_draw_row(row, n);
+		if (*v != was)
+			fesound_event(d < 0 ? FE_SOUND_SLIDER_LEFT : FE_SOUND_SLIDER_RIGHT);
+		ulog("OptionsMenu: 3-D depth %ld, focus %ld, HUD depth %ld", (long)GFX(STEREODEPTH),
+		     (long)GFX(STEREOFOCUS), (long)GFX(STEREOHUD));
+		return;
+	}
 	case OPR_TRANSMISSION:  // ToggleTransmission 0x800e11c8 / 0x4d00e0: 0 <-> 1 (any other stays)
 		if (!d)
 			return;
@@ -20320,6 +20395,16 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	float gpuMean = 0.0f, cpuMean = 0.0f;  // PORT (#80): the 5 s sums
 	u64 tPrevEnd = 0;
 	float frameAvg = 0.0f;  // the frame's running mean (ms)
+	// PORT (#80): the 30 FPS lock. UG1 runs its world at 30 (the consoles' 30 Hz; the PC's frame
+	// cap). citro3d's C3D_FrameRate(30) shows a frame every other vblank, an even 33.3 ms, so the
+	// picture does not judder between 60 and 30. Only while a frame's work (the CPU's, or the
+	// last frame's GPU time if longer) keeps under it: past 33.3 ms a 30 Hz grid would wait for
+	// the next 66.7 ms slot, so a slow stretch goes back to every vblank. Not while loading,
+	// paused or on the results (the menus stay at 60).
+	bool locked = false;
+	float workAvg = 0.0f;  // the work's running mean (ms)
+	int onTime = 0, lockedFrames = 0, lockSwitches = 0;  // the 300-frame counts
+	u64 tBegun = 0;
 	while (aptMainLoop()) {
 		const u64 tA = svcGetSystemTick();
 		hidScanInput();
@@ -20458,10 +20543,12 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		const u64 tE = svcGetSystemTick();
 		// PORT (#81): the 3D slider; the loading screen (also drawn from inside the load) stays 2-D.
 		const float slider = g_dbgStereo > 0.0f ? g_dbgStereo : osGet3DSliderState();
-		stereo_set(slider > 0.0f && !s_ld.up);
-		const float iod = s_stereo ? slider * STEREO_IOD_MAX : 0.0f;
+		float pxInf, screen, hudShift;
+		stereo_set(stereo_frame(slider, &pxInf, &screen, &hudShift) && !s_ld.up);
+		racescene_set_stereo(pxInf, screen);
 		gpuwatch_stage("race C3D_FrameBegin (the last frame's GPU)");
 		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		tBegun = svcGetSystemTick();
 		gpuwatch_stage("race draw");
 		C2D_TargetClear(s_topTarget, C2D_Color32(0, 0, 0, 255));
 		C2D_TargetClear(s_botTarget, C2D_Color32(0, 0, 0, 255));
@@ -20469,15 +20556,20 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 			C2D_TargetClear(s_topRight, C2D_Color32(0, 0, 0, 255));
 		for (int eye = 0; eye < (s_stereo ? 2 : 1); eye++) {
 			C3D_RenderTarget* t = eye ? s_topRight : s_topTarget;
-			racescene_draw(t, eye ? iod : -iod, eye == 1);
+			racescene_draw(t, s_stereo ? (eye ? 1 : -1) : 0, eye == 1);
 			C2D_Prepare();
 			C2D_SceneBegin(t);
+			// PORT (#81): the 3-D HUD Depth: the left eye's 2D shifted right, the right eye's left,
+			// so it stands out of the screen in front of the street.
+			if (s_stereo && hudShift != 0.0f)
+				C2D_ViewTranslate(eye ? -hudShift : hudShift, 0.0f);
 			if (s_ld.up)
 				ld_draw(0);
 			else if (!post)
 				hud_draw();
 			else
 				post_draw();
+			C2D_ViewReset();
 		}
 		C2D_SceneBegin(s_botTarget);
 		const FfnFont* f = ffn_find(ffn_name_hash("font_arial"));
@@ -20519,6 +20611,23 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 			int made = 0, evicted = 0;
 			float makeMs = 0.0f;
 			trackworld_frame_stats(&made, &makeMs, &evicted);
+			// PORT (#80): the lock's measure, the wait for the vblank and the GPU left out.
+			const float work = (float)((tE - tA) + (tG - tBegun)) * k;
+			const float gpu = C3D_GetDrawingTime();
+			const bool racing = !s_ld.up && !paused && !post;
+			workAvg = workAvg > 0.0f ? workAvg + ((work > gpu ? work : gpu) - workAvg) * 0.1f : work;
+			const bool want = g_frameLock && racing && frames > 30 && (locked ? workAvg < 32.5f : workAvg < 29.0f);
+			if (want != locked) {
+				locked = want;
+				C3D_FrameRate(locked ? 30.0f : 60.0f);
+				if (lockSwitches++ < 20)
+					ulog("RaceStarter: frame %d -- %s (work mean %.1f ms)", frames,
+					     locked ? "locked to 30 FPS" : "the 30 FPS lock off", (double)workAvg);
+			}
+			if (locked)
+				lockedFrames++;
+			if (total > 0.0f && total < 35.0f)
+				onTime++;  // a 30 FPS frame or better (33.3 ms, some slack for the tick)
 			const bool slow = total > 40.0f && total > frameAvg * 1.5f;
 			if (total > 0.0f && !s_ld.up && !paused)
 				frameAvg = frameAvg > 0.0f ? frameAvg + (total - frameAvg) * 0.05f : total;
@@ -20540,10 +20649,12 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		gpuMean += C3D_GetDrawingTime();
 		cpuMean += C3D_GetProcessingTime();
 		if (frames % 300 == 0) {
-			ulog("RaceStarter: frame %d -- CPU %.2f ms, GPU %.2f ms (5 s means: CPU %.2f, GPU %.2f)", frames,
+			ulog("RaceStarter: frame %d -- CPU %.2f ms, GPU %.2f ms (300-frame means: CPU %.2f, GPU %.2f; "
+			     "%d%% at 30 FPS or better, %d%% locked, work mean %.1f ms)", frames,
 			     (double)C3D_GetProcessingTime(), (double)C3D_GetDrawingTime(), (double)(cpuMean / 300.0f),
-			     (double)(gpuMean / 300.0f));
+			     (double)(gpuMean / 300.0f), onTime / 3, lockedFrames / 3, (double)workAvg);
 			gpuMean = cpuMean = 0.0f;
+			onTime = lockedFrames = 0;
 		}
 		if (!paused && !post && !s_ld.up)
 			gpuprobe_frame(frames);
@@ -20561,6 +20672,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	stereo_set(false);  // the unload's screen and the front end are 2-D
 	if (paused)
 		pause_close();
+	C3D_FrameRate(60.0f);  // PORT (#80): the lock is the race's; the menus run every vblank
 	if (post)
 		post_close();
 	hud_close();
