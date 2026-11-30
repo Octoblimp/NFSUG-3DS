@@ -1389,7 +1389,8 @@ static void drift_stabilizer(CarSim* c) {
 // PhysicsMover::ResolveForces 0x800820d8. MaybeForceYaw is not yet; the smokeshow stabiliser
 // and the drag race's ExagerateLurch are for those race types only.
 static void resolve_forces(CarSim* c) {
-	aero_resolve(c);
+	if (c->dampMode != 1)
+		aero_resolve(c);
 	for (int i = 0; i < 4; i++)  // Suspension::ResolveForces 0x80195de8
 		wheel_exchange_z(&c->wheel[i], c->susp[i].F, c->susp[i].contact);
 	iterate_forces(c);
@@ -1695,8 +1696,10 @@ static void move(CarSim* c, float dt) {
 	c->engNitro = carsim_nitrous_on(c);
 	c->drvDesired = dt_set_desired(c, c->drvDesired);
 	memset(c->bottomOut, 0, sizeof c->bottomOut);  // 0x80081318: CarState +0x2ec, this Move's ground penalties
-	// Mode 0 (the only one ported): all damping on, aero enabled.
-	c->linDamp = c->angDamp = c->zDamp = 1;
+	// 0x800811b8: DampeningMode (Car +0x38) 0 and 2 turn the damping (RigidBody +0x11c / +0x120 /
+	// +0x124) and the aero (Aerodynamics +0x28) on, 1 turns them all off; resolve_forces skips the
+	// aero then (its ResolveForces gives no force with +0x28 clear).
+	c->linDamp = c->angDamp = c->zDamp = c->dampMode != 1;
 	if (c->wheelsDown == 0)
 		c->zDamp = 0;
 	if (c->raceState == 4 && (c->drvThr > 0.3f || (c->wheelsDown == 4 && fabsf(c->R[0][2]) > 0.15f)))
@@ -2025,6 +2028,8 @@ void carsim_init(CarSim* c, const u8 cpi[0x2b0], const u8* cti) {
 	c->gravity = 1;
 	c->rbBoost = 1.0f;
 	c->catchBoost = 1.0f;  // Car +0x400
+	c->dampMode = 0;       // Car::__ct 0x800238dc
+	c->dampOkT = c->dampStartT = 0.0f;
 	c->draft = 0.0f;       // Car +0x464
 
 	for (int i = 0; i < 4; i++) {  // Wheel::__ct 0x80193640, Suspension::__ct 0x801956e0
@@ -2612,6 +2617,43 @@ void carsim_set_position(CarSim* c, const float pos[3]) {
 // 0x80080c58 (v and w from P and L, the components, the ground, the forces).
 void carsim_recompute_auxiliaries(CarSim* c) {
 	mover_aux(c);
+}
+
+// The WorldTimer in seconds, in whole ticks (4000 a second) like retail's.
+static float world_seconds(const CarSim* c) {
+	return (float)(int)(c->clock * 4000.0f) * 0.00025f;  // 0x8026a470
+}
+
+void carsim_set_dampen_mode(CarSim* c, int mode) {
+	c->dampMode = mode;
+	if (mode == 1) {
+		c->dampOkT = 0.0f;  // 0x8026a478
+		c->dampStartT = world_seconds(c);
+	}
+}
+
+// Mode 1 goes back to 0 once the car has had all four wheels down and no Collision for 0.1 s
+// (0x8026a474); mode 0 goes to 2 with a Collision, and 2 back to 0 with none and four wheels down.
+void carsim_reset_dampen_mode(CarSim* c, int collisions) {
+	const bool settled = collisions == 0 && c->wheelsDown == 4;
+	switch (c->dampMode) {
+	case 1:
+		if (!settled)
+			c->dampOkT = 0.0f;
+		else if (c->dampOkT == 0.0f)
+			c->dampOkT = world_seconds(c);
+		else if (world_seconds(c) - c->dampOkT >= 0.1f)
+			carsim_set_dampen_mode(c, 0);
+		break;
+	case 0:
+		if (collisions > 0)
+			carsim_set_dampen_mode(c, 2);
+		break;
+	case 2:
+		if (settled)
+			carsim_set_dampen_mode(c, 0);
+		break;
+	}
 }
 
 // RigidBody::ApplyImpulseWithScaledInverseInertiaTensor 0x80191564: |J| clipped at 1000

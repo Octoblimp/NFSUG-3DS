@@ -144,6 +144,7 @@ typedef struct {
 	float collScrape;           // Collision +0x34 the last tangential speed
 	float collImpulse[3];       // Collision +0x38 the impulses on A, summed
 	float collImpulseSum;       // Collision +0x48 their lengths, summed
+	bool collWild;              // Collision +0x10: CheckForWildCollision fired on it
 } CwWitness;
 
 // Contact (0x2c bytes; ctor 0x8007350c).
@@ -257,9 +258,14 @@ typedef struct CollWorldS {
 	// caller reads and clears `totalled`.
 	bool drag;
 	bool totalled[CW_MAX_CARS];
-	// Not a drag race: CheckForWildCollision's crash camera (0x8006d940) for a car in a two-car
-	// collision at 35 or more (the same held impulse). The caller reads and clears `crash`.
+	// CheckForWildCollision's other arm: a car in DampeningMode 0 hit at 30 or more in a two-car
+	// collision goes to mode 1 and gets the spin / flip kicks (`wild`, for the caller's log); at 35
+	// or more its crash camera (0x8006d940) is asked for (`crash`; the caller checks the drift
+	// race, the human and the jump camera). The caller reads and clears both. `seed`: World::Random's
+	// (World +0x2d0); NULL uses bRandom's default seed.
+	bool wild[CW_MAX_CARS];
 	bool crash[CW_MAX_CARS];
+	uint32_t* seed;
 	// NFSUG-3DS (#96c): a car slot the caller marks a ghost meets no other car (no witness either
 	// way): a remote racer's puppet, which its owner's console drives. It still meets the track
 	// and the smokeables. Kept across coll_world_set_car; coll_world_init clears it.

@@ -35,7 +35,8 @@ static struct {
 	float scale, scaleLeft;  // World +0x2e0 / +0x2e4
 	float simT;              // the sim's clock (r13-0x5508 x 0.00025)
 	float landT;             // Car +0x4a4
-	float zoneT;             // PORT: Car +0x4a8 (the drag car's clock) taken as the zone's start
+	float zoneT;             // PORT: Car +0x4a8 (when the wild collision's DampeningMode 1 began)
+	                         // taken as the zone's start: the crash camera asks for zone 6 then
 	float eye[3];            // Player +0x55c: the camera's place
 	float eye2[3];           // Player +0x57c: zone 7's
 	float side;              // CameraDataItems +0x88: the car's place across the frame, +-0.4
@@ -226,7 +227,7 @@ static void clear_zone(bool sound) {  // ClearZone
 	(void)sound;  // ClearZoneSound: PORT, none
 	if (!s_j.zone)
 		return;
-	// Zones 6 and 7: RestoreCameraMover, and a drag car not totalled gets SetDamageToZero and
+	// Zones 6 and 7: RestoreCameraMover, and a car in DampeningMode 1 not totalled gets SetDamageToZero and
 	// SetVisibleDamageEnabled(0) (the caller, by jumpcam_clears).
 	s_clears++;
 	char b[64];
@@ -302,10 +303,10 @@ float jumpcam_update(const JumpCamCar* c, float dt) {
 		clear_zone(true);
 		return sdt;
 	}
-	// Landing ends the zone (a drag car: all four down, 0.5 s on).
+	// Landing ends the zone (after a wild collision: all four down, 0.5 s on).
 	const int w = c->wheelsOnGround;
 	if ((s_j.zone == 6 || s_j.zone == 7) && !s_hold) {
-		if (c->drag ? (w == 4 && s_j.simT - s_j.zoneT > 0.5f) : w > 0)
+		if (c->wild ? (w == 4 && s_j.simT - s_j.zoneT > 0.5f) : w > 0)
 			clear_zone(true);
 	}
 	if ((s_j.frame++ + 3) & 7)
@@ -322,7 +323,7 @@ float jumpcam_update(const JumpCamCar* c, float dt) {
 	}
 	if (c->vel[2] < 0.0f && s_j.eye2[2] < c->pos[2])
 		s_j.eye2[2] = c->pos[2];
-	if (c->drag ? s_j.simT - s_j.zoneT > 3.0f : s_j.landT < s_j.simT) {  // DAT_8026a164
+	if (c->wild ? s_j.simT - s_j.zoneT > 3.0f : s_j.landT < s_j.simT) {  // DAT_8026a164
 		clear_zone(false);
 		request_zone(c, 7);
 	}

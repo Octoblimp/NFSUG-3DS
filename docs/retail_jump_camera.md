@@ -35,8 +35,8 @@ Player +0x60 is the current zone (0..7).
 - **The end of RequestZone.** RadialBlurOn; +0x60 = zone, +0x250 = 1.
 - **ClearZone 0x8002d82c** does these in order:
   - RadialBlurOff;
-  - for zones 1–2 and 6–7, RestoreCameraMover, and a drag car that is not totalled gets
-    SetDamageToZero;
+  - for zones 1–2 and 6–7, RestoreCameraMover, and a car in DampeningMode 1 (Car +0x38 == 1,
+    after a wild collision) that is not totalled gets SetDamageToZero;
   - ResetTimeScale; +100 = the old zone; +0x60 = 0;
   - ClearZoneSound (when asked); DetermineInputMode.
 
@@ -49,8 +49,9 @@ Player +0x60 is the current zone (0..7).
 
 ## FinishMovement's checks
 
-- **Every frame:** in zone 6 or 7, a wheel down ends the zone (ClearZone(1)). A drag car (Car +0x38 == 1)
-  instead needs all four wheels down and 0.5 s past Car +0x4a8.
+- **Every frame:** in zone 6 or 7, a wheel down ends the zone (ClearZone(1)). A car in DampeningMode 1
+  (Car +0x38 == 1, after a wild collision) instead needs all four wheels down and 0.5 s past Car
+  +0x4a8 (SetDampenMode(1)'s time, for a human's car).
 - **Every 8th frame** ((frame + 3) & 7 == 0), with no zone 6 or 7, all of these:
   - no wheel down (Car +0x3c8 == 0);
   - Player +0x48c == 0;
@@ -60,7 +61,8 @@ Player +0x60 is the current zone (0..7).
   now + air × 0.5 when air ≥ 0.9, else now + 5. When the height is over gJumpHeightMaximums, the air is
   over gJumpAirtimeMaximums, and IsJumpCamAvailable passes, RequestZone(6) runs.
 - **In zone 6:** while the car comes down (vz < 0), zone 7's eye height (+0x584) is raised to the car's.
-  Once the time passes +0x4a4 (a drag car: 3 s), ClearZone(0) and then RequestZone(7) run.
+  Once the time passes +0x4a4 (a car in DampeningMode 1: 3 s past +0x4a8), ClearZone(0) and then
+  RequestZone(7) run.
 
 ## The graphs
 
@@ -156,4 +158,4 @@ ends it.
     the edge still had the kerb's bollards and planters in the way (Azahar).
   - Zone 7's zoom is held at 20° (retail narrows it toward 12.25° with the speed).
   - The start is the car's position less its rest height.
-  - Not ported: the radial blur, ClearZoneSound, the drag car's SetDamageToZero and Player +0x48c. For a drag car, +0x4a8 is taken as the zone's start.
+  - Not ported: the radial blur, ClearZoneSound and Player +0x48c. For a car in DampeningMode 1, +0x4a8 is taken as the zone's start (the crash camera asks for zone 6 at the hit).

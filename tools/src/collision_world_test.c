@@ -15,7 +15,7 @@
  *   gcc -O2 -Wall -ffp-contract=off -Itools/src/host -I"3DS Files/source" \
  *     tools/src/collision_world_test.c "3DS Files/source/collworld.c" "3DS Files/source/collision.c" \
  *     "3DS Files/source/carsim.c" "3DS Files/source/topology.c" "3DS Files/source/rideinfo.c" \
- *     "3DS Files/source/carparts.c" "3DS Files/source/jdlz.c" -lm -o collision_world_test
+ *     "3DS Files/source/carparts.c" "3DS Files/source/jdlz.c" "3DS Files/source/brandom.c" -lm -o collision_world_test
  * run:
  *   collision_world_test ["PC Files" [CAR [TRACKB number]]]     (defaults GOLF, 1003)
  */

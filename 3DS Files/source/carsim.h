@@ -193,6 +193,12 @@ typedef struct {
 	float lurchStart, lurchLen;
 	int   damping;         // DampingSuitability
 	float douseTimer;      // 0: not running
+	// Car +0x38 DampeningMode: 0 normal; 1 after a wild collision (Collision::CheckForWildCollision:
+	// PhysicsMover::Move turns the damping and the aero off, the collision impulses spin the car
+	// with the whole inertia); 2 while the car is in a collision.
+	int   dampMode;
+	float dampOkT;         // Car +0x4ac: mode 1's first frame settled (s; 0 not yet)
+	float dampStartT;      // Car +0x4a8: when mode 1 began (s; retail stamps it for a human only)
 	bool  resetRequest, needAux;
 	bool  blinking;        // Car::IsBlinking (the reset flash), set by the caller
 	int   raceState;
@@ -351,3 +357,8 @@ void  carsim_inverse_inertia(const CarSim* c, float out[3][3]);  // body frame (
 void  carsim_rb_velocity(const CarSim* c, float out[3]);    // the rigid body's v (P / mass)
 void  carsim_angular_velocity(const CarSim* c, float out[3]);    // the rigid body's w, world
 bool  carsim_movement_doused(const CarSim* c);              // Car::IsMovementDoused 0x8002a178
+// Car::SetDampenMode 0x800298dc (mode 1: +0x4ac to 0, +0x4a8 now).
+void  carsim_set_dampen_mode(CarSim* c, int mode);
+// Car::ResetDampenMode 0x8002976c, Car::Move's first call. `collisions`: the car's collision
+// body's Collisions (CollisionBody +0x1a).
+void  carsim_reset_dampen_mode(CarSim* c, int collisions);

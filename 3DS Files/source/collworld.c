@@ -11,11 +11,8 @@
 //     the cars only (smokeable.c keeps them on the ground) and do not Break.
 //   * Car::IsPoofed in CarCollisionBody::IsBlinking; FinishMovement's replay events
 //     (Collision::IsTwoCarCollision 0x8006dad8).
-//   * CarCollisionBody::AddDamage 0x80072828 (CarDamage, Player::ImpactDamage) and
-//     AnimateCollisionReaction 0x800728c0 (Car::StartForceImpact).
-//   * Collision::AddImpulse 0x8006cca0's effects and sounds, and CheckForWildCollision (which
-//     sets Collision +0x10 and DampeningMode 1); +0x10 is taken as 0.
-//   * Car::ResetDampenMode 0x8002976c's SetDampenMode(2) on the mover while a Collision is live.
+//   * CarCollisionBody's AnimateCollisionReaction 0x800728c0 (Car::StartForceImpact).
+//   * Collision::AddImpulse 0x8006cca0's sounds and the rumble.
 //   * The yaw-control-inducing stamp (Car +0x134; IsYawControlInducingCollisionBody).
 //   * SCEA_GJKsimplexPair::DistanceSqr 0x800789c8 is not transcribed: distance_sqr below is an
 //     equivalent (the distance between the two simplices' hulls and the points that give it).
@@ -23,6 +20,8 @@
 
 #include <math.h>
 #include <string.h>
+
+#include "brandom.h"
 
 // ---- small vector helpers ----------------------------------------------------------------------
 
@@ -750,9 +749,11 @@ static float body_mass_inv(CollWorld* w, int h) {
 	return im <= 0.540541f ? im : 0.540541f;
 }
 
-// The inertia scale: 0.4 (0x8026f544 / 0x8026f55c), 1 in DampeningMode 1 (Car +0x38), which only
-// Collision::CheckForWildCollision sets (not yet), so always 0.4 here.
-#define CAR_INERTIA_SCALE 0.4f
+// The inertia scale: 0.4 (0x8026f544 / 0x8026f55c), 1 in DampeningMode 1 (Car +0x38, after a
+// wild collision: the hits turn the car with its whole inertia).
+static float car_inertia_scale(const CwCar* k) {
+	return k->sim->dampMode == 1 ? 1.0f : 0.4f;
+}
 
 // GetInertiaTensorInverse: CarCollisionBody 0x8007252c (the body-frame tensor's rows x the
 // scale); StaticCollisionBody the zero matrix (0x80307ce8).
@@ -766,9 +767,10 @@ static void body_inv_inertia(CollWorld* w, int h, float o[3][3]) {
 		return;
 	}
 	carsim_inverse_inertia(hcar(w, h)->sim, o);
+	const float s = car_inertia_scale(hcar(w, h));
 	for (int r = 0; r < 3; r++)
 		for (int k = 0; k < 3; k++)
-			o[r][k] *= CAR_INERTIA_SCALE;
+			o[r][k] *= s;
 }
 
 static float body_bounciness(CollWorld* w, int h) {
@@ -941,10 +943,9 @@ static void body_apply_impulse(CollWorld* w, int h, const float j[3], const floa
 	const float im = m > 0.0f ? 1.0f / m : 0.0f;
 	const float s = 0.540541f < im ? 0.540541f / im : 1.0f;  // 0x8026f548 = 1
 	const float J[3] = {j[0] * s, j[1] * s, j[2] * s};
-	carsim_apply_impulse_scaled(k->sim, J, r, CAR_INERTIA_SCALE);
-	// AddDamage 0x80072828 (CarDamage, |J|): the caller's damageHook. Not yet: its
-	// Player::ImpactDamage and AnimateCollisionReaction 0x800728c0 (Car::StartForceImpact over 4,
-	// 0x8026f560).
+	carsim_apply_impulse_scaled(k->sim, J, r, car_inertia_scale(k));
+	// AddDamage 0x80072828 (CarDamage, |J|): the caller's damageHook. Not yet:
+	// AnimateCollisionReaction 0x800728c0 (Car::StartForceImpact over 4, 0x8026f560).
 	const float jl = len3(J);
 	if (w->damageHook)
 		w->damageHook(w->damageCtx, -1 - h, jl, r);
@@ -956,14 +957,15 @@ static void body_apply_impulse(CollWorld* w, int h, const float j[3], const floa
 		k->stats.maxJ = jl;
 }
 
-// CarCollisionBody::Move 0x8007247c: BeginMove, Car::Move (PhysicsMover::Move; Car::Move's
-// ResetDampenMode, gear and reset bookkeeping are not yet), UpdatePosition
-// (PredictiveCollision r13-0x7b48 = 0).
+// CarCollisionBody::Move 0x8007247c: BeginMove, Car::Move (ResetDampenMode, PhysicsMover::Move;
+// Car::Move's gear and reset bookkeeping are not yet), UpdatePosition (PredictiveCollision
+// r13-0x7b48 = 0).
 static void body_move(CollWorld* w, int h, float dt) {
 	if (h >= 0)
 		return;
 	CwCar* k = hcar(w, h);
 	car_begin_move(k, dt);
+	carsim_reset_dampen_mode(k->sim, k->collisions);
 	carsim_move_physics(k->sim, dt);
 	car_update_position(k);
 }
@@ -1071,7 +1073,83 @@ static void witness_get_collision(CollWorld* w, CwWitness* x, const float p[3]) 
 	memcpy(x->collPoint, p, sizeof x->collPoint);
 	memset(x->collImpulse, 0, sizeof x->collImpulse);
 	x->collImpulseSum = 0.0f;
+	x->collWild = false;
 	// Not yet: EAXSound::CreateCollision; IsWallInvolved's smokeable count (+0x124).
+}
+
+// CheckForWildCollision 0x8006d204's arm for car body `h` (`sgn` 1 for the Collision's first
+// body, -1 for its second: j is the impulse on the first), with the held impulse m (30 .. 50):
+// Collision +0x10 and DampeningMode 1, then two kicks through CarCollisionBody::ApplyImpulse.
+static void wild_collision(CollWorld* w, CwWitness* x, int h, float sgn, const float p[3], const float j[3], float m) {
+	CwCar* k = hcar(w, h);
+	CarSim* c = k->sim;
+	const int slot = -1 - h;
+	x->collWild = true;  // Collision +0x10
+	carsim_set_dampen_mode(c, 1);
+	if (slot < CW_MAX_CARS)
+		w->wild[slot] = true;
+	float pos[3], v[3], wv[3], R[3][3];
+	body_pos(w, h, pos);
+	body_velocities(w, h, v, wv);  // GetVelocity: the rigid body's
+	body_rot(w, h, R);
+	float r[3] = {p[0] - pos[0], p[1] - pos[1], p[2] - pos[2]};
+	float d[3] = {j[0] * sgn, j[1] * sgn, j[2] * sgn};
+	normalize3(d);  // bNormalize: a zero vector stays zero
+	normalize3(v);
+	const float dot = dot3(d, v);
+	// A hit against the car's motion (cos under -0.97, 0x8026f0f0): a sideways kick, along the
+	// hit's part across the motion, of -cos x m x 0.2 (0x8026f0f4), level.
+	if (dot < -0.97f) {
+		float s[3] = {d[0] - v[0] * dot, d[1] - v[1] * dot, d[2] - v[2] * dot};
+		normalize3(s);
+		const float f = -dot * m * 0.2f;
+		const float J[3] = {s[0] * f, s[1] * f, 0.0f};
+		body_apply_impulse(w, h, J, r);
+	}
+	// The upward kick's point: the contact in the car's frame, level with the CG.
+	float lo[3];
+	for (int q = 0; q < 3; q++)
+		lo[q] = dot3(r, R[q]);
+	lo[2] = 0.0f;
+	bool kick = false;
+	if (-0.97f <= dot) {
+		// Two cars: the point's side pushed out by 1.19 (0x8026f104), held within 0.595
+		// (0x8026f100) of the front track (CarPhysicsInfo wheels 0 / 1, y).
+		kick = true;
+		lo[1] *= 1.19f;
+		const float cap = fabsf(c->wheel[0].pos[1] - c->wheel[1].pos[1]) * 0.595f;
+		if (cap < lo[1])
+			lo[1] = cap;
+		else if (lo[1] < -cap)
+			lo[1] = -cap;
+	} else {
+		// Head on: World::Random(100) over 49 moves the point to the other end (x -1.1,
+		// 0x8026f0f8); one well off the centre line (0x8026f0fc) comes in to 0.2 of it.
+		kick = true;
+		const int rn = w->seed ? b_random_seeded(100, w->seed) : b_random(100);
+		if (49 < rn)
+			lo[0] *= -1.1f;
+		if (0.13f < fabsf(lo[1]))
+			lo[1] *= 0.2f;
+	}
+	if (kick) {
+		for (int q = 0; q < 3; q++)
+			r[q] = lo[0] * R[0][q] + lo[1] * R[1][q] + lo[2] * R[2][q];
+		// |cos| x m x 0.0675 (0x8026f10c), x 1.2 in a drag race (0x8026f108), within +-4.1 of that
+		// scale (0x8026f110 / 0x8026f114).
+		const float sc = w->drag ? 1.2f : 1.0f;
+		float up = fabsf(dot) * m * 0.0675f * sc;
+		if (up < sc * -4.1f)
+			up = sc * -4.1f;
+		if (sc * 4.1f < up)
+			up = sc * 4.1f;
+		const float J[3] = {0.0f, 0.0f, up};
+		body_apply_impulse(w, h, J, r);
+	}
+	// The crash camera (0x8006d874): at 35 or more (DAT_8026f0e0) in a two-car collision. The
+	// caller checks the rest (not a drift race, a human's car, IsJumpCamAvailable).
+	if (35.0f <= m && slot < CW_MAX_CARS)
+		w->crash[slot] = true;
 }
 
 // Collision::AddImpulse 0x8006cca0: the sums and the last impulse's time / point / scrape.
@@ -1116,19 +1194,17 @@ static void collision_add_impulse(CollWorld* w, CwWitness* x, const float p[3], 
 			if (x->b < 0 && -1 - x->b < CW_MAX_CARS)
 				w->totalled[-1 - x->b] = true;
 		}
-	} else if (35.0f <= m && x->a < 0 && x->b < 0) {
-		// Its other arm, for a car not in a drag (Car +0x38 == 0) at an impulse of 30 or more
-		// (DAT_8026f0ec): with no replay playing, in a two-car collision (IsTwoCarCollision) at
-		// 35 or more (cr3), a human's car gets the crash camera (0x8006d940). The caller reads
-		// and clears `crash`.
-		if (-1 - x->a < CW_MAX_CARS)
-			w->crash[-1 - x->a] = true;
-		if (-1 - x->b < CW_MAX_CARS)
-			w->crash[-1 - x->b] = true;
 	}
-	// Not yet: the rest of CheckForWildCollision (Collision +0x10, DampeningMode 1), the sparks /
-	// sounds by terrain near a player and the rumble for a player's car (IsPlayerInvolved /
-	// GetCollidingCars).
+	// Its other arm, for each car in DampeningMode 0 at an impulse of 30 or more (DAT_8026f0ec)
+	// in a two-car collision (or a car / world-object one: no world objects here).
+	if (30.0f <= m && x->a < 0 && x->b < 0)
+		for (int i = 0; i < 2; i++) {
+			const int h = i == 0 ? x->a : x->b;
+			if (hcar(w, h)->sim->dampMode == 0)
+				wild_collision(w, x, h, i == 0 ? 1.0f : -1.0f, p, j, m);
+		}
+	// Not yet: the sounds by terrain near a player and the rumble for a player's car
+	// (IsPlayerInvolved / GetCollidingCars).
 }
 
 // ResetTrackPolygonThickness 0x8006f858 (SetTrackPolygonThickness 0x8006f6dc acts only between
@@ -1454,9 +1530,22 @@ static void contact_impulse(CollWorld* w, CwContact* ct) {
 			}
 		}
 		collision_add_impulse(w, x, p, JA, vtl);
-		// Collision +0x10 (CheckForWildCollision, not yet) is 0: no z removal for a car on four
-		// wheels. IsCarSmokeableWallContact: a smokeable with witnesses of its own against walls
-		// (+0x124) -- none here.
+		// After a wild collision (Collision +0x10), a car body on four wheels takes the impulse
+		// level with its CG: the arm loses its part along the car's up axis (Car +0xac).
+		if (x->collWild) {
+			for (int i = 0; i < 2; i++) {
+				const int h = i == 0 ? A : B;
+				float* rr = i == 0 ? rA : rB;
+				if (h >= 0 || hcar(w, h)->sim->wheelsDown != 4)
+					continue;
+				const float* u = hcar(w, h)->sim->R[2];
+				const float dd = dot3(rr, u);
+				for (int q = 0; q < 3; q++)
+					rr[q] -= u[q] * dd;
+			}
+		}
+		// IsCarSmokeableWallContact: a smokeable with witnesses of its own against walls (+0x124)
+		// -- none here.
 		body_apply_impulse(w, B, JB, rB);
 		body_apply_impulse(w, A, JA, rA);
 		if (s == 1.0f || stop)
@@ -1958,6 +2047,7 @@ void coll_world_multi_step(CollWorld* w, const CwCarStep step[CW_MAX_CARS], floa
 		CwCar* k = &w->car[s];
 		if (k->active)
 			car_begin_move(k, dt);
+		carsim_reset_dampen_mode(step[s].sim, k->active ? k->collisions : 0);  // Car::Move's first call
 		if (step[s].move)  // Car::Move's mover: a traffic car's TrafficMover
 			step[s].move(step[s].ctx, dt);
 		else

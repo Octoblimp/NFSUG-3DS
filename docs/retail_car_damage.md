@@ -66,7 +66,7 @@ racescene.c, collworld.c (the impulse hook) and carbuild.c (the box and the item
 
 - It runs only when the per-car visible flag (+8) is set. `SetVisibleDamageEnabled(1)` sets that
   flag. `CheckForWildCollision` calls it when a drag car is totalled, and again under the crash
-  camera.
+  camera; ClearZone clears it for a car in DampeningMode 1.
 - It first calls `BodyDamage::ApplyDamage` 0x8019caa0. When the visible total has changed, that
   runs each deform model's vertex function (BodyDamage +0x5c models from +0x60, 0x1c each) and
   re-packs the sector bytes. The PC car files have no deform models (see below), so it only
@@ -109,10 +109,12 @@ racescene.c, collworld.c (the impulse hook) and carbuild.c (the box and the item
 
 ## The crash camera (CheckForWildCollision 0x8006d874..0x8006d978)
 
-- It is for a car **not** in a drag (Car +0x38 == 0); a drag car takes the totalling arm instead.
+- It is the end of the wild collision (docs/retail_collision.md, "Wild collisions"), for a car in
+  DampeningMode 0 (Car +0x38). It runs in any race type; a drag race's totalling arm is separate.
 - The gates, in order:
   - the held impulse (|J|, at most 50) is 30 or more (DAT_8026f0ec), and the collision is a
-    two-car or a car / world-object one;
+    two-car or a car / world-object one (the wild collision's own gates; it has just put the car
+    in DampeningMode 1);
   - not a drift race (TheRaceParameters +0x64 = 0x802f5734, or r13-0x7a58);
   - `IsTwoCarCollision`, and the held impulse is 35 or more (DAT_8026f0e0);
   - the car's driver is a human (`GetDriverInfo` +4 == 1, +0x72c == 0);
@@ -122,11 +124,13 @@ racescene.c, collworld.c (the impulse hook) and carbuild.c (the box and the item
   Cameras slider at 0, a NIS, the coordinator not Racing), `CleanUpJumpCam` runs.
 - When it is taken, `SetDamageToFull` 0x8019d300 and `SetVisibleDamageEnabled(1)` run on the car.
   Outside a drag the Damage row is off, so the full damage reads 0 and nothing breaks.
-- FinishMovement ends zone 6 on the first frame a wheel is down, so the shot lasts only while the
-  hit has the car in the air.
-- `ClearZone` 0x8002d8d8: a drag car that is not totalled and leaves zone 6 or 7 gets
-  `SetDamageToZero` 0x8019d35c (RepairAllDamage: every sector to 0, then RethinkDamage) and
-  `SetVisibleDamageEnabled(0)`.
+- FinishMovement ends zone 6 for a car in DampeningMode 1 once all four wheels are down and 0.5 s
+  have passed since the hit (Car +0x4a8). Once the car has sat on four wheels with no Collision
+  for 0.1 s, ResetDampenMode puts it back in mode 0, and then any wheel down ends the zone.
+- `ClearZone` 0x8002d8d8: a car still in DampeningMode 1 (Car +0x38 == 1) that is not totalled
+  gets `SetDamageToZero` 0x8019d35c (RepairAllDamage: every sector to 0, then RethinkDamage) and
+  `SetVisibleDamageEnabled(0)`. So the full damage goes away after a long flight; when mode 0
+  comes back first, it stays.
 - Port:
   - collworld.c sets `crash` for both cars;
   - racescene.c's jump_cam_step reads car 0's (the human's) and calls `jumpcam_crash`;

@@ -421,11 +421,9 @@ Port choices:
 
 Not yet:
 
-- CarCollisionBody::AddDamage 0x80072828 and AnimateCollisionReaction 0x800728C0.
-- Collision::AddImpulse's sparks and sounds, CheckForWildCollision (Collision +0x10, DampeningMode
-  1; the inertia scale stays 0.4), and EAXSound::CreateCollision.
-- Car::ResetDampenMode's SetDampenMode(2) while a Collision is live, and the rest of Car::Move
-  (gear and reset bookkeeping) in the re-moves after a contact.
+- AnimateCollisionReaction 0x800728C0.
+- Collision::AddImpulse's sounds and EAXSound::CreateCollision.
+- The rest of Car::Move (gear and reset bookkeeping) in the re-moves after a contact.
 - The yaw-control-inducing stamp, Car +0x134.
 - GetTOI and EstimateClosestPoints: not ported. The contact time comes from FindContactTime's
   bisection.
@@ -438,6 +436,54 @@ Unverified:
 - The square roots. They only affect +0xd4..+0xe0, not the box.
 - CollisionImpulse's static-contact branch (§5, step 7).
 - The exact meaning of a few stamps (+0x12c..+0x134).
+
+## Wild collisions (CheckForWildCollision 0x8006d204, DampeningMode)
+
+- **DampeningMode** (Car +0x38): 0 normal, 1 after a wild collision, 2 while the car has a
+  Collision. Only the Car ctor (0), `SetDampenMode` 0x800298dc and `ResetDampenMode` 0x8002976c
+  write it.
+  - `SetDampenMode(1)` also clears +0x4ac and, for a human's car, stamps +0x4a8 with the
+    WorldTimer.
+  - `ResetDampenMode` is Car::Move's first call (so it runs in the re-moves too). "Settled" means
+    the collision body has no Collisions (+0x1a) and all four wheels are down (+0x3c8).
+    - Mode 1: when not settled, +0x4ac = 0. On the first settled frame, +0x4ac = now. Once it has
+      been settled for 0.1 s (0x8026a474), it goes to mode 0.
+    - Mode 0: any Collision puts it in mode 2.
+    - Mode 2: settled puts it back in mode 0.
+  - PhysicsMover::Move 0x800811b8: modes 0 and 2 turn the rigid body's damping (+0x11c / +0x120 /
+    +0x124) and the aero (Aerodynamics +0x28) on; mode 1 turns them all off. With +0x28 clear,
+    Aerodynamics::ResolveForces gives no force.
+  - The collision impulses' inertia scale (CarCollisionBody's GetInertiaTensorInverse and
+    ApplyImpulse) is 1.0 in mode 1 and 0.4 otherwise.
+- **CheckForWildCollision** (from Collision::AddImpulse with its J) does this for each of the
+  Collision's two bodies that is a car (+0x14 == 0). The held impulse is m = |J|, at most 50.
+  - A drag race's totalling arm (m ≥ 35) is in docs/retail_car_damage.md.
+  - The wild arm needs m ≥ 30, the car in mode 0, and a two-car (or car / world-object)
+    Collision. Then:
+    - Collision +0x10 = 1, and `SetDampenMode(1)`.
+    - Let d be the hit's direction (J for the first body, −J for the second), v the car's
+      direction of travel, and c = d·v.
+    - **Head-on hit** (c < −0.97): a level sideways kick at the contact. It points along d's part
+      across v and has size −c × m × 0.2.
+    - **Upward kick point:** the contact in the car's frame, at the CG's height.
+      - When c ≥ −0.97 (two cars only): its side offset × 1.19, held within 0.595 × the front
+        track width (CarPhysicsInfo wheels 0 / 1, y).
+      - Head-on: World::Random(100) > 49 puts the point at the other end (x × −1.1), and a side
+        offset over 0.13 shrinks to 0.2 of itself.
+    - **Upward kick** (0, 0, |c| × m × 0.0675) at that point, × 1.2 in a drag race, held within
+      ±4.1 of that scale. Both kicks go through CarCollisionBody::ApplyImpulse, so they also
+      damage the car.
+    - Then the crash camera (docs/retail_car_damage.md).
+- **Contact::CollisionImpulse** 0x800751a0: once its Collision has +0x10 set, each car body with
+  four wheels down loses the part of its impulse arm along its up axis (Car +0xac). The contact
+  then pushes level with the CG and cannot roll the car.
+- Port:
+  - carsim.c: `dampMode` / `dampOkT` / `dampStartT`, `carsim_set_dampen_mode` and
+    `carsim_reset_dampen_mode`.
+  - collworld.c: `wild_collision`, `collWild`, `car_inertia_scale`, the ResetDampenMode calls in
+    the step and body_move, and `wild` for the log.
+  - The random number is World::Random on the AI world's seed (CollWorld `seed`).
+  - The jump camera reads mode 1 (JumpCamCar `wild`) where its notes once said "drag".
 
 ## 7. Car vs car
 

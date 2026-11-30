@@ -22,7 +22,7 @@ typedef struct {
 	int wheelsOnGround; // Car +0x3c8
 	float restHeight;   // PORT: carsim_rest_height (AverageAir averages the four wheels' bottoms)
 	float downforce;    // AverageAir: 0.3 x speed x (CarPhysicsInfo +0x264 + +0x268) / +0x110
-	bool drag;          // Car +0x38 == 1
+	bool wild;          // Car +0x38 == 1: DampeningMode 1, after a wild collision (carsim dampMode)
 	int slider;         // TheRaceParameters +0x122: the Jump Cameras slider, 0 (off) .. 255
 	bool allowed;       // RequestZone: the race coordinator Racing (4), no NIS, one player
 	int track;          // TheRaceParameters: the track number (1001 / 1002 have an excluded spot)
