@@ -406,11 +406,48 @@ static bool s_backfireArm[RACE_MAX_CARS];
 // racer; NULL here: a car with no build).
 static CarDamage s_dmg[RACE_MAX_CARS];
 static bool s_dmgOn[RACE_MAX_CARS];
+// The damaged windows' textures (carbuild_window_textures: WINDOW_DAMAGE0..2, WINDOW2_DAMAGE0..2)
+// and the bytes they were loaded from (racescene_load takes racescene_set_window_textures' blob;
+// racescene_free frees both).
+static Model3D* s_winTex;
+static CarBlob s_winBlob, s_winPending;
+
+void racescene_set_window_textures(CarBlob b) {
+	free(s_winPending.data);
+	s_winPending = b;
+}
+
+static void window_textures_load(void) {
+	s_winBlob = s_winPending;
+	s_winPending = (CarBlob){ NULL, 0 };
+	s_winTex = s_winBlob.len ? model3d_load_mem("damaged windows", s_winBlob.data, s_winBlob.len) : NULL;
+}
+
+static void window_textures_free(void) {
+	model3d_free(s_winTex);
+	s_winTex = NULL;
+	free(s_winBlob.data);
+	s_winBlob = (CarBlob){ NULL, 0 };
+}
+
+static bool s_dbgDamageFull;  // racescene_debug_damage_full
+
+void racescene_debug_damage_full(bool on) {
+	s_dbgDamageFull = on;
+}
+
+static void damage_apply(int i);
 
 static void damage_init(int i, const CarBuild* car) {
 	s_dmgOn[i] = car != NULL;
 	if (car)
 		cardamage_init(&s_dmg[i], car->dmgBox, car->dmgMark, car->dmgHave);
+	if (car && s_dbgDamageFull && cardamage_enabled()) {
+		// PORT test hook (DebugDamage=2): every racer as SetDamageToFull leaves a totalled car.
+		cardamage_full(&s_dmg[i]);
+		s_dmg[i].visible = true;
+		damage_apply(i);
+	}
 }
 
 static float backfire_level(const u8* spec) {
@@ -1224,7 +1261,9 @@ static bool opponents_pre(float dt) {
 // not 0 triggers its CarEffect (the table's +0x1c: CARFX_BREAK_*, the radiator DAM_RADIATOR) at
 // BreakableCarDamageIntensities 0x802c5900[level] (0, 0.1, 0.4, 1), param 0. EAXSound::PlayGlass
 // (level 1) is empty in retail. Not yet: the environment-map switch (+0x18: the windows and
-// lights lose their shine) and UpdateCarReplacementTextures (the broken lights' textures).
+// lights lose their shine). UpdateCarReplacementTextures 0x801709e4 then gives each window
+// (items 8..13) its DamagedWindowHashes / DamagedWindow2Hashes texture for its level: 0 its own
+// WINDOW / WINDOW2, 1..3 WINDOW_DAMAGE0..2 / WINDOW2_DAMAGE0..2.
 static void damage_apply(int i) {
 	static const u8 k_fx[CARDMG_ITEMS] = { 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 6 };
 	static const float k_in[4] = { 0.0f, 0.1f, 0.4f, 1.0f };
@@ -1235,6 +1274,25 @@ static void damage_apply(int i) {
 	for (int k = 0; k < CARDMG_ITEMS; k++)
 		if ((ch >> k & 1) && lv[k])
 			particles_car_effect(i, k_fx[k], k_in[lv[k]], 0, NULL);
+	static const char* const k_winName[2][3] = {
+		{ "WINDOW_DAMAGE0", "WINDOW_DAMAGE1", "WINDOW_DAMAGE2" },
+		{ "WINDOW2_DAMAGE0", "WINDOW2_DAMAGE1", "WINDOW2_DAMAGE2" },
+	};
+	int swapped = 0, missing = 0;
+	for (int w = 0; w < 6; w++) {
+		const int k = CARDMG_WINDOW_FRONT + w;
+		if (!(ch >> k & 1))
+			continue;
+		for (int g = 0; g < 2; g++) {
+			const C3D_Tex* t = lv[k] ? model3d_texture(s_winTex, cp_hash(k_winName[g][lv[k] - 1])) : NULL;
+			const int nb = carrender_set_window(s_car[i], 1 + 6 * g + w, t);
+			swapped += nb;
+			missing += nb && lv[k] && !t;
+		}
+	}
+	if (swapped)
+		rlog("damage: car %d's windows retextured (%d batches%s)", i, swapped,
+		     missing ? ", some damaged textures not loaded" : "");
 	if (ch)
 		rlog("damage: car %d's breakables 0x%08lx (changed 0x%04lx), damage %.2f", i,
 		     (unsigned long)s_dmg[i].items, (unsigned long)ch, (double)cardamage_visible_total(&s_dmg[i]));
@@ -1571,6 +1629,7 @@ static void opponents_post(void) {
 
 bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* const cars[]) {
 	racescene_free();
+	window_textures_load();
 	s_debugCam = false;
 	s_frames = 0;
 	smear_set_log(smear_say);
@@ -2392,6 +2451,7 @@ void racescene_free(void) {
 		carrender_free(s_car[i]);
 		s_car[i] = NULL;
 	}
+	window_textures_free();
 	s_numCars = 0;
 	s_ready = false;
 	free(s_big);

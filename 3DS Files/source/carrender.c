@@ -100,7 +100,8 @@ CarRender* carrender_create(const CarBuild* car, void (*log)(const char* line)) 
 	CarRender* cr = (CarRender*)calloc(1, sizeof(CarRender));
 	if (!cr)
 		return NULL;
-	cr->car = model3d_load_mem("car", car->body.data, car->body.len);
+	cr->car = model3d_load_mem_tagged("car", car->body.data, car->body.len, NULL, car->bodyTags.data,
+	                                  (int)car->bodyTags.len);
 	if (!cr->car) {
 		free(cr);
 		return NULL;
@@ -113,7 +114,9 @@ CarRender* carrender_create(const CarBuild* car, void (*log)(const char* line)) 
 	for (int i = 0; i < 3; i++) {
 		const CarBlob* b = &car->lodBody[i];
 		const CarBlob* w = &car->lodWheel[i];
-		cr->lodCar[i] = b->len ? model3d_load_mem_shared(lodName[i][0], b->data, b->len, cr->car) : NULL;
+		cr->lodCar[i] = b->len ? model3d_load_mem_tagged(lodName[i][0], b->data, b->len, cr->car,
+		                                                 car->lodBodyTags[i].data, (int)car->lodBodyTags[i].len)
+		                       : NULL;
 		cr->lodWheel[i] = w->len && cr->wheel ? model3d_load_mem_shared(lodName[i][1], w->data, w->len, cr->wheel) : NULL;
 	}
 	cr->shadow = car->shadow.len ? model3d_load_mem("shadow", car->shadow.data, car->shadow.len) : NULL;
@@ -131,6 +134,15 @@ CarRender* carrender_create(const CarBuild* car, void (*log)(const char* line)) 
 	else if (!cr->wheel)
 		clog_(log, "the car has no wheel model -- no wheels");
 	return cr;
+}
+
+int carrender_set_window(CarRender* cr, int tag, const C3D_Tex* t) {
+	if (!cr)
+		return 0;
+	int n = model3d_set_tag_texture(cr->car, (u8)tag, t);
+	for (int i = 0; i < 3; i++)
+		n += model3d_set_tag_texture(cr->lodCar[i], (u8)tag, t);
+	return n;
 }
 
 void carrender_drop_fe_shadow(CarRender* cr) {

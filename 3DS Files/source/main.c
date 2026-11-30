@@ -343,6 +343,7 @@ static bool dir_has_data(const char* dir) {
 	return f != NULL;
 }
 
+static bool s_dbgDamageFull;  // DebugDamage=2 (test hook)
 static void load_config(int argc, char** argv) {
 	const bool homebrew = envIsHomebrew();
 	// The launcher decides envIsHomebrew(): Azahar booting a .3dsx straight from a path reports
@@ -422,6 +423,8 @@ static void load_config(int argc, char** argv) {
 		} else if (!strncasecmp(line, "DebugDamage=", 12)) {
 			// PORT test hook: the drag pause menu's Damage on from boot (DAT_802f571c)
 			cardamage_set_enabled(atoi(line + 12) != 0);
+			s_dbgDamageFull = atoi(line + 12) == 2;  // 2: every racer fully damaged, in any race
+			racescene_debug_damage_full(s_dbgDamageFull);
 			ulog("config: DebugDamage=%d (test hook: car damage on)", atoi(line + 12));
 		} else if (!strncasecmp(line, "DebugAutoDrive=", 15)) {
 			g_dbgAutoDrive = atoi(line + 15);
@@ -20228,6 +20231,16 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		ld_frame();
 	}
 	racescene_set_traffic_cars(traffic, ev->numTraffic < TRAFFIC_MAX ? ev->numTraffic : TRAFFIC_MAX);
+	{
+		// UpdateCarReplacementTextures' damaged windows. PORT: built for a drag race only, the one
+		// race whose pause menu has the Damage row (511 KB of textures left out of the others).
+		CarBlob wb;
+		if ((ev->raceType == QR_DRAG || s_dbgDamageFull) && carbuild_window_textures(g_globalB, g_globalBLen, 128, &wb)) {
+			ulog("RaceStarter: damaged window textures, %lu bytes", (unsigned long)wb.len);
+			racescene_set_window_textures(wb);
+		} else if (ev->raceType == QR_DRAG)
+			ulog("RaceStarter: no damaged window textures");
+	}
 	carbuild_set_lods(1);
 	// BeginGameFlowLoadingTrackCommon 0x8004985c: INGAMEA.BUN (empty by design), then INGAMEB.LZC
 	// with INGAMEB.BUN its textures (InGameTextures: the HUD's). PORT: both stay loaded after the

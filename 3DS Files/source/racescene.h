@@ -24,6 +24,11 @@ void racescene_set_player_reputation(float stars);
 // The traffic cars' models (ev->trafficCars[i], built like the opponents'), set before
 // racescene_load; the array is read during the load only (NULL entries get no car).
 void racescene_set_traffic_cars(const CarBuild* const traffic[], int n);
+// The damaged windows' textures (carbuild_window_textures) for the next racescene_load, which
+// takes `b` over; racescene_free frees it.
+void racescene_set_window_textures(CarBlob b);
+// PORT test hook (DebugDamage=2): every racer starts fully damaged and shown.
+void racescene_debug_damage_full(bool on);
 bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* const cars[]);
 void racescene_free(void);
 bool racescene_ready(void);

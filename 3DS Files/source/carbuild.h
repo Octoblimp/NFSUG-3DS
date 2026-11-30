@@ -51,6 +51,10 @@ typedef struct {
 	float dmgBox[4];
 	float dmgMark[15][2];
 	u16 dmgHave;
+	// NFSUG-3DS: each body batch's window (1..6 the WINDOW_ textures' windows, 7..12 the WINDOW2_
+	// ones', in BreakableCarItems' order from WINDOW_FRONT; 0 none), a byte per batch in the
+	// .nfsc's order, for model3d_load_mem_tagged; data NULL when the model has no window.
+	CarBlob bodyTags, lodBodyTags[3];
 } CarBuild;
 
 // `car` is the CarTypeInfo name (the preset's +0x08). `skinHash` / `wheelHash` are RideInfo's
@@ -63,6 +67,10 @@ bool carbuild_build(const char* gameDir, const char* car, const CarPart* const r
                     u32 skinHash, u32 wheelHash, const u8* globalB, u32 globalBLen, int maxTex,
                     CarBuild* out);
 void carbuild_free(CarBuild* b);
+// NFSUG-3DS: a textures-only .nfsc of the damaged windows (UpdateCarReplacementTextures):
+// WINDOW_DAMAGE0..2 then WINDOW2_DAMAGE0..2, for damage levels 1..3. Free with free(out->data).
+#define CARBUILD_WINDOW_TEX 6
+bool carbuild_window_textures(const u8* globalB, u32 globalBLen, int maxTex, CarBlob* out);
 // NFSUG-3DS: how many LODs carbuild_build makes, 1 (A only: the front end, which shows the car
 // whole, and the default) to 4 (A..D, the race). PORT: a setting rather than a parameter so the
 // front end's callers stay as they are. In the race the brakes are their LOD B model at every

@@ -41,6 +41,10 @@ void carrender_roll(CarRender* cr, float distance);
 // The fronts' steer (bWare u16, CarState +0x372) and each wheel's render compression (m, up +;
 // CarState +0x2fc) for the next draws. The front end's car keeps 0 and none.
 void carrender_set_wheels(CarRender* cr, u16 steer, const float lift[4]);
+// NFSUG-3DS: UpdateCarReplacementTextures 0x801709e4: window `tag` (carbuild.h's bodyTags, 1..12)
+// drawn with `t` at every LOD; NULL gives it its own WINDOW / WINDOW2 back. Returns how many
+// batches that took (all LODs).
+int carrender_set_window(CarRender* cr, int tag, const C3D_Tex* t);
 
 // CarRenderInfo::Render's order: the shadow's grid, the neon's (both at (origin x, y, groundZ),
 // turned by `rot`), the body and wheels opaque, then blended, then the car's flares (flares.c's

@@ -42,6 +42,13 @@ Model3D* model3d_load_mem(const char* path, const u8* d, size_t size);
 // 0xFFFFFFFF: carbuild's lower LODs, which share their LOD A model's textures). Free it before
 // `texFrom`.
 Model3D* model3d_load_mem_shared(const char* path, const u8* d, size_t size, const Model3D* texFrom);
+// NFSUG-3DS: the same with a tag per file batch (`tags` NULL or `ntags` short: 0). Batches with
+// different tags are never drawn as one, so model3d_set_tag_texture can swap a tag's texture.
+Model3D* model3d_load_mem_tagged(const char* path, const u8* d, size_t size, const Model3D* texFrom,
+                                 const u8* tags, int ntags);
+// Draws tag `tag`'s batches with `t` (the caller keeps it alive) in place of their own; NULL
+// gives them their own back. Returns how many drawn batches have the tag.
+int model3d_set_tag_texture(Model3D* m, u8 tag, const C3D_Tex* t);
 void model3d_free(Model3D* m);
 
 // NFSUG-3DS (#104, crowd.c): the model's vertex pool (linear: numVerts x 32 bytes, pos[3], normal

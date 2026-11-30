@@ -54,6 +54,10 @@ typedef struct {
 	u8 mat;    // a lit model's: its light material's lightmat index
 	bool env;  // a lit model's: its strip flags have 0x100, the reflection's (car_pack.py)
 	bool specAdds, envAdds;  // a lit model's: whether those layers add anything (matAdds)
+	// NFSUG-3DS: the caller's tag (model3d_load_mem_tagged; 0 none) and the texture
+	// model3d_set_tag_texture put in place of the batch's own (NULL: its own).
+	u8 tag;
+	const C3D_Tex* over;
 } Batch;
 
 struct Model3D {
@@ -430,7 +434,8 @@ static int mergeLitBatches(Model3D* m, const u16* src, u16* dst) {
 		o->indexCount = 0;
 		for (int j = i; j < m->numBatches; j++) {
 			const Batch* b = &m->batches[j];
-			if (used[j] || !b->indexCount || b->tex != a->tex || b->mat != a->mat || b->env != a->env)
+			if (used[j] || !b->indexCount || b->tex != a->tex || b->mat != a->mat || b->env != a->env ||
+			    b->tag != a->tag)
 				continue;
 			used[j] = true;
 			memcpy(dst + at, src + b->firstIndex, (size_t)b->indexCount * 2);
@@ -448,7 +453,7 @@ static int mergeLitBatches(Model3D* m, const u16* src, u16* dst) {
 			if (!a->indexCount || MAT_BLEND(m->mat[a->tex]) == MAT_BLEND_OPAQUE || MAT_ORDER(m->mat[a->tex]) != order)
 				continue;
 			Batch* last = n > firstBlended ? &out[n - 1] : NULL;
-			if (last && last->tex == a->tex && last->mat == a->mat && last->env == a->env) {
+			if (last && last->tex == a->tex && last->mat == a->mat && last->env == a->env && last->tag == a->tag) {
 				memcpy(dst + at, src + a->firstIndex, (size_t)a->indexCount * 2);
 				at += a->indexCount;
 				last->indexCount += a->indexCount;
@@ -483,6 +488,11 @@ Model3D* model3d_load_mem(const char* path, const u8* d, size_t size) {
 }
 
 Model3D* model3d_load_mem_shared(const char* path, const u8* d, size_t size, const Model3D* texFrom) {
+	return model3d_load_mem_tagged(path, d, size, texFrom, NULL, 0);
+}
+
+Model3D* model3d_load_mem_tagged(const char* path, const u8* d, size_t size, const Model3D* texFrom,
+                                 const u8* tags, int ntags) {
 	if (!d || size <= NFSC_HEADER || memcmp(d, "NFSC", 4) || rd32(d + 4) != NFSC_VERSION) {
 		mlog("%s: not an .nfsc v%d", path, NFSC_VERSION);
 		return NULL;
@@ -554,6 +564,7 @@ Model3D* model3d_load_mem_shared(const char* path, const u8* d, size_t size, con
 		Batch* o = &m->batches[i];
 		o->firstIndex = rd32(b);
 		o->indexCount = rd32(b + 4);
+		o->tag = tags && i < ntags ? tags[i] : 0;
 		o->tex = (s32)rd32(b + 8);
 		o->flags = rd32(b + 12);
 		if (m->lit) {
@@ -619,6 +630,18 @@ Model3D* model3d_load_mem_shared(const char* path, const u8* d, size_t size, con
 		m->numIndices / 3, fileBatches, m->numBatches, layers, m->numTex, (unsigned long)(texBytes / 1024),
 		shared, m->missing ? ", some batches lack their texture" : "");
 	return m;
+}
+
+int model3d_set_tag_texture(Model3D* m, u8 tag, const C3D_Tex* t) {
+	int n = 0;
+	if (!m || !tag)
+		return 0;
+	for (int i = 0; i < m->numBatches; i++)
+		if (m->batches[i].tag == tag) {
+			m->batches[i].over = t;
+			n++;
+		}
+	return n;
 }
 
 int model3d_missing_batches(const Model3D* m) {
@@ -757,7 +780,7 @@ static void drawRange(const Model3D* m, int texIdx, const Batch* b) {
 				L->envPower);
 		}
 	}
-	sc_tex0(&m->tex[animTexIdx(m, texIdx)]);
+	sc_tex0(b->over ? (C3D_Tex*)b->over : &m->tex[animTexIdx(m, texIdx)]);
 	C3D_DrawElements(GPU_TRIANGLES, (int)b->indexCount, C3D_UNSIGNED_SHORT, m->indices + b->firstIndex);
 	s_stats.draws++;
 	s_stats.idx += b->indexCount;
@@ -1000,7 +1023,7 @@ void model3d_draw_headlight_list(const Model3D* m, const C3D_Mtx* mvp, const u16
 			sc_alpha_test(want != 0, GPU_GREATER, want ? 0x40 : 0);
 			cut = want;
 		}
-		const C3D_Tex* t = &m->tex[animTexIdx(m, b->tex)];
+		const C3D_Tex* t = b->over ? b->over : &m->tex[animTexIdx(m, b->tex)];
 		if (t != last) {
 			C3D_TexBind(1, (C3D_Tex*)t);
 			last = t;

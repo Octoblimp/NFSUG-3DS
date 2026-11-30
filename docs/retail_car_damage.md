@@ -74,6 +74,33 @@ racescene.c, collworld.c (the impulse hook) and carbuild.c (the box and the item
   4. `UpdateCarReplacementTextures`.
 - Port: the effect fires through `particles_car_effect`.
 
+## The damaged windows (UpdateCarReplacementTextures 0x801709e4)
+
+- ApplyDamage ends with it, and the ctor runs it once. It covers only the six windows (items
+  8..13), never the lights.
+- Each window has two replacement entries, from the ctor's WINDOW_ six (CarRenderInfo +0x79c,
+  0x10 apart) and WINDOW2_ six (+0x7fc). The window's level (`GetDamageAmount`) picks the new
+  texture from `DamagedWindowHashes` 0x802c4278 and `DamagedWindow2Hashes` 0x802c4288:
+
+| Level | WINDOW_ entry | WINDOW2_ entry |
+| --- | --- | --- |
+| 0 | WINDOW | WINDOW2 |
+| 1 | WINDOW_DAMAGE0 | WINDOW2_DAMAGE0 |
+| 2 | WINDOW_DAMAGE1 | WINDOW2_DAMAGE1 |
+| 3 | WINDOW_DAMAGE2 | WINDOW2_DAMAGE2 |
+
+- A changed entry gets its cached TextureInfo (+8) reset to -1. It then zeroes +0x50c.
+- All eight textures are in GlobalB, at 128 x 128.
+- Port:
+  - carbuild tags each body batch whose solid texture is one of the twelve window names, for
+    LOD A and the race's lower LODs (`bodyTags`).
+  - model3d keeps tagged batches apart when it merges batches (`model3d_load_mem_tagged`), so
+    `model3d_set_tag_texture` can swap one window's texture.
+  - `carbuild_window_textures` builds the six damaged textures once per drag race (511 KB).
+  - The car files' glass is drawn with the window tint's light material, so the cracks show
+    dark.
+  - The test hook `DebugDamage=2` starts every racer fully damaged, in any race.
+
 ## Smoke
 
 - In 0x80027954, a car whose visible total is over 0.9 smokes `DAM_ENGINE` at 1.
@@ -82,7 +109,7 @@ racescene.c, collworld.c (the impulse hook) and carbuild.c (the box and the item
 
 ## Not ported yet
 
-- The broken-light replacement textures (`UpdateCarReplacementTextures`) and the envmap switch.
+- The envmap switch (the table's +0x18).
 - The crash camera when a totalled car's player gets it (RequestZone 6 at 0x8006d940). That path
   calls `SetDamageToFull` 0x8019d300, which adds 1.0 to every sector at impulse 9999.
   `cardamage_full` is ready for it.

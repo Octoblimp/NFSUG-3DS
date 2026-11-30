@@ -852,6 +852,10 @@ typedef struct {
 
 #define CAR_TABLE 0x3a
 
+// The windows' own texture names (the solids' WINDOW_* / WINDOW2_*).
+static const u32 k_win[6] = { 0x7B220DDFu, 0x1B0763A0u, 0xE7E4EF49u, 0x4CDEBFCAu, 0x60F8B13Cu, 0x0AB88F5Du };
+static const u32 k_win2[6] = { 0x90E09671u, 0x13EE21F2u, 0xD689A31Bu, 0xB8F3415Cu, 0x2433DF4Eu, 0xF95D432Fu };
+
 // GetUsedCarTextureInfo 0x8018c6d4 / SwitchSkin 0x801704bc: the car table.
 static int car_table(Repl* t, const CarPart* const ride[], const char* base, u32 skinHash, u32 wheelHash) {
 	char b[64];
@@ -873,11 +877,9 @@ static int car_table(Repl* t, const CarPart* const ride[], const char* base, u32
 	snprintf(b, sizeof b, "%s_WHEEL_BLUR", base);
 	t[8] = (Repl){ cp_hash(b), 0 };
 	// The WINDOW_ and WINDOW2_ sixes -> DamagedWindowHashes[0] / DamagedWindow2Hashes[0].
-	static const u32 win[6] = { 0x7B220DDFu, 0x1B0763A0u, 0xE7E4EF49u, 0x4CDEBFCAu, 0x60F8B13Cu, 0x0AB88F5Du };
-	static const u32 win2[6] = { 0x90E09671u, 0x13EE21F2u, 0xD689A31Bu, 0xB8F3415Cu, 0x2433DF4Eu, 0xF95D432Fu };
 	for (int i = 0; i < 6; i++) {
-		t[9 + i] = (Repl){ win[i], cp_hash("WINDOW") };
-		t[15 + i] = (Repl){ win2[i], cp_hash("WINDOW2") };
+		t[9 + i] = (Repl){ k_win[i], cp_hash("WINDOW") };
+		t[15 + i] = (Repl){ k_win2[i], cp_hash("WINDOW2") };
 	}
 	// 21..30 the lights, to 0; the rest unused.
 	return CAR_TABLE;
@@ -911,6 +913,18 @@ static void decal_tables(Repl zone[7][8], const CarPart* const ride[]) {
 			zone[z - 0x13][k].to = hash_extend(cp_attr(d, NAME, 0), sfx);
 		}
 	}
+}
+
+// The ctor's WINDOW_ and WINDOW2_ sixes (CarRenderInfo +0x79c / +0x7fc, 0x10 apart), in
+// BreakableCarItems' window order: front, rear, left front, left rear, right front, right rear.
+static u8 window_tag(u32 h) {
+	for (int i = 0; i < 6; i++) {
+		if (h == k_win[i])
+			return (u8)(1 + i);
+		if (h == k_win2[i])
+			return (u8)(7 + i);
+	}
+	return 0;
 }
 
 // eModel::ApplyReplacementTextureTable: the first entry from `h` with a `to`.
@@ -1171,11 +1185,13 @@ static bool pack_nfsc(CarBlob* out, const TexList* tl, const Tex* const* texs, i
 // car_pack.build: the parts' solids as one lit .nfsc. NFSUG-3DS: `share` as pack_nfsc's; the
 // textures it used go to `used` (NULL: not wanted).
 static bool build_model(CarBlob* out, const Part* parts, int np, TexSet* ts, const char* what,
-                        const TexList* share, TexList* used) {
+                        const TexList* share, TexList* used, CarBlob* tagsOut) {
 	const u32 DEFAULTALPHA = cp_hash("DEFAULTALPHA");
 	Vert* v = NULL;
 	u16* idx = NULL;
 	Batch* bat = NULL;
+	u8* tags = NULL;  // NFSUG-3DS: each batch's window tag (window_tag), for tagsOut
+	bool anyTag = false;
 	u32 nv = 0, ni = 0, nb = 0, capv = 0, capi = 0, capb = 0, dropped = 0, unresolved = 0;
 	TexList tl;
 	tl.n = 0;
@@ -1238,6 +1254,9 @@ static bool build_model(CarBlob* out, const Part* parts, int np, TexSet* ts, con
 			Batch* q = (Batch*)realloc(bat, sizeof(Batch) * capb);
 			if (!q) { free(texOf); ok = false; break; }
 			bat = q;
+			u8* qt = (u8*)realloc(tags, capb);
+			if (!qt) { free(texOf); ok = false; break; }
+			tags = qt;
 		}
 		double nm[16];
 		if (P->hasMtx) {
@@ -1319,6 +1338,8 @@ static bool build_model(CarBlob* out, const Part* parts, int np, TexSet* ts, con
 				     P->label);
 			}
 			const u32 packed = ((u32)ti & 0xFFFF) | ((flags & 0xFFFF) << 16);
+			tags[nb] = slot < s->ntex ? window_tag(rd32(s->tex + slot * 8)) : 0;
+			anyTag |= tags[nb] != 0;
 			bat[nb++] = (Batch){ ibase + first, count, (s32)packed, mat };
 		}
 		free(texOf);
@@ -1337,6 +1358,19 @@ static bool build_model(CarBlob* out, const Part* parts, int np, TexSet* ts, con
 		     "DEFAULTALPHA left out", what, (unsigned long)out->len, (unsigned long)nv, (unsigned long)(ni / 3),
 		     (unsigned long)nb, tl.n, (unsigned long)dropped);
 	(void)unresolved;
+	if (ok && tagsOut && anyTag) {
+		u32 nt = 0, mask = 0;
+		for (u32 i = 0; i < nb; i++)
+			if (tags[i]) {
+				nt++;
+				mask |= 1u << tags[i];
+			}
+		cblog("carbuild: %s: %lu window batches (windows 0x%04lx)", what, (unsigned long)nt, (unsigned long)(mask >> 1));
+		tagsOut->data = tags;
+		tagsOut->len = nb;
+		tags = NULL;
+	}
+	free(tags);
 	free(v);
 	free(idx);
 	free(bat);
@@ -1623,9 +1657,11 @@ void carbuild_free(CarBuild* b) {
 	free(b->flares.data);
 	free(b->wheels.data);
 	free(b->cv.data);
+	free(b->bodyTags.data);
 	for (int i = 0; i < 3; i++) {
 		free(b->lodBody[i].data);
 		free(b->lodWheel[i].data);
+		free(b->lodBodyTags[i].data);
 	}
 	memset(b, 0, sizeof *b);
 }
@@ -1884,13 +1920,14 @@ bool carbuild_build(const char* gameDir, const char* car, const CarPart* const r
 				}
 			}
 			ok = build_model(L ? &out->lodBody[L - 1] : &out->body, parts, np, &ts, bodyWhat[L],
-			                 L ? &bodyTex : NULL, race && !L ? &bodyTex : NULL);
+			                 L ? &bodyTex : NULL, race && !L ? &bodyTex : NULL,
+			                 L ? &out->lodBodyTags[L - 1] : &out->bodyTags);
 			const Solid* wm = L > 2 ? NULL : part_model_lod(&ss, ride[0x11], L);
 			if (ok && haveWheel && wm) {
 				Part wp = wheelPart;
 				wp.s = wm;
 				ok = build_model(L ? &out->lodWheel[L - 1] : &out->wheel, &wp, 1, &ts, wheelWhat[L],
-				                 L ? &wheelTex : NULL, race && !L ? &wheelTex : NULL);
+				                 L ? &wheelTex : NULL, race && !L ? &wheelTex : NULL, NULL);
 			}
 		}
 		if (ok)
@@ -1919,5 +1956,37 @@ bool carbuild_build(const char* gameDir, const char* car, const CarPart* const r
 		texpack_free(&ts.packs[i]);
 	if (!ok)
 		carbuild_free(out);
+	return ok;
+}
+
+// NFSUG-3DS: UpdateCarReplacementTextures 0x801709e4's damaged windows, DamagedWindowHashes
+// 0x802c4278[1..3] / DamagedWindow2Hashes 0x802c4288[1..3] (WINDOW_DAMAGE0..2,
+// WINDOW2_DAMAGE0..2; [0] is the WINDOW / WINDOW2 every car already has), from GLOBALB.
+bool carbuild_window_textures(const u8* globalB, u32 globalBLen, int maxTex, CarBlob* out) {
+	memset(out, 0, sizeof *out);
+	static TexSet ts;
+	memset(&ts, 0, sizeof ts);
+	ts.maxTex = maxTex;
+	if (!texpack_load_mem(globalB, globalBLen, &ts.packs[0]))
+		return false;
+	ts.npacks = 1;
+	static const char* const names[CARBUILD_WINDOW_TEX] = {
+		"WINDOW_DAMAGE0", "WINDOW_DAMAGE1", "WINDOW_DAMAGE2", "WINDOW2_DAMAGE0", "WINDOW2_DAMAGE1", "WINDOW2_DAMAGE2",
+	};
+	const Tex* texs[CARBUILD_WINDOW_TEX];
+	bool ok = true;
+	for (int i = 0; i < CARBUILD_WINDOW_TEX && ok; i++) {
+		texs[i] = tex_get(&ts, cp_hash(names[i]));
+		if (!texs[i]) {
+			cblog("carbuild: GLOBALB has no %s", names[i]);
+			ok = false;
+		}
+	}
+	const float bb[3] = { 0, 0, 0 };
+	if (ok)
+		ok = pack_nfsc(out, NULL, texs, CARBUILD_WINDOW_TEX, NULL, 0, NULL, 0, NULL, 0, bb, bb, 0, NULL, NULL);
+	for (int i = 0; i < ts.ntex; i++)
+		free(ts.tex[i].rgba);
+	texpack_free(&ts.packs[0]);
 	return ok;
 }
