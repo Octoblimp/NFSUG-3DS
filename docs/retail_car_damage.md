@@ -66,8 +66,13 @@ racescene.c, collworld.c (the impulse hook) and carbuild.c (the box and the item
 
 - It runs only when the per-car visible flag (+8) is set. `SetVisibleDamageEnabled(1)` sets that
   flag, and `CheckForWildCollision` calls it when a drag car is totalled.
+- It first calls `BodyDamage::ApplyDamage` 0x8019caa0. When the visible total has changed, that
+  runs each deform model's vertex function (BodyDamage +0x5c models from +0x60, 0x1c each) and
+  re-packs the sector bytes. The PC car files have no deform models (see below), so it only
+  re-packs.
 - For each item whose level changed since the last call:
-  1. the envmap switch;
+  1. for an item whose table +0x18 is set, `BodyDamage::SetEnvironmentMapping(marker, level == 0)`
+     0x8019cbb4, which is an empty function (`blr`) in retail, so nothing changes;
   2. `PlayGlass`, which is an empty function in retail;
   3. `TriggerEffect(effect, BreakableCarDamageIntensities[level])`, where the intensities are
      {0, 0.1, 0.4, 1};
@@ -109,7 +114,6 @@ racescene.c, collworld.c (the impulse hook) and carbuild.c (the box and the item
 
 ## Not ported yet
 
-- The envmap switch (the table's +0x18).
 - The crash camera when a totalled car's player gets it (RequestZone 6 at 0x8006d940). That path
   calls `SetDamageToFull` 0x8019d300, which adds 1.0 to every sector at impulse 9999.
   `cardamage_full` is ready for it.
