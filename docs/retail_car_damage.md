@@ -139,9 +139,12 @@ racescene.c, collworld.c (the impulse hook) and carbuild.c (the box and the item
 - Otherwise, a radiator at level 3 with a total over 0.65 steams `DAM_RADIATOR` at 1.
 - The drag heat's smoke comes before this and is separate (docs/retail_particles.md).
 
-## Not ported yet
+## Which cars have it
 
-- Damage on traffic cars.
+- The Car ctor (0x800238b0) makes a CarDamage (0xf8 bytes, at Car +0x850) only when the car
+  type's usage (CarTypeInfo +0xc54) is 0, a racer. Traffic cars (usage 2) have none, and every
+  CarDamage user checks +0x850 for null first, so they never take damage.
+- Port: racescene.c keeps a CarDamage for each racer only.
 
 ## Player::ImpactDamage 0x8002fd58
 
