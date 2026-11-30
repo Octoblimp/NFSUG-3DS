@@ -22833,6 +22833,8 @@ static void ucc_keys(u32 down) {
 		fesound_event(FE_SOUND_MENU_SELECT);
 		ucc_message(QR_MSG_ACCEPT, -1);
 	}
+	if (down & KEY_ZL)  // PORT: the help key; BaseNotify's help (the screen table's 0x355685EE)
+		screen_help("MU_UG_ChooseCareerCar.fng");
 }
 
 // The ctor 0x800d27b4 and BuldCarList 0x800d2cb0: every CarTypeInfo that is selectable (+0x40), a
