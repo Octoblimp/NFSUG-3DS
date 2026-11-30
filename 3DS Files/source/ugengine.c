@@ -833,6 +833,10 @@ typedef struct {
 	int witness;
 	float start;          // the Collision's start: a new one in the same witness slot is another
 	bool seen, carHit, impactDone;
+	bool inited;          // Initialize has run (+0x204)
+	int type;            // +0x348 GetSurfaceType (Initialize's)
+	int car;              // +0x334, -1 none
+	float normal0[3];     // +0x228 Collision +0x54 at Initialize
 	AemsInst impact, scrape;
 	AemsInst roll;        // stSmokableCollision +0x378: a WATER_DRUM's roll (FX_ROADNOISE 3)
 	int smoke;            // stSmokableCollision: the Smokeable's slot, -1 another kind
@@ -863,7 +867,10 @@ static struct {
 	AemsInst windInst;
 	// stSoundCollision / EAXCollision.
 	UgColl coll[UG_COLL_MAX];
-	int impCounter[4];    // r13-0x6f20 / -0x6f1c / -0x6f18 / -0x6f14 / -0x6f10's round robins
+	int impCounter[5];    // r13-0x6f20 / -0x6f1c / -0x6f18 / -0x6f14 / -0x6f10's round robins
+	// BeginImpact's LastImpactNormal 0x80342718 / LastImpactPosition 0x80342728 (Collision +0x54 /
+	// +0x24 of the last impact begun).
+	float lastImpN[3], lastImpP[3];
 	int smkCounter[11];   // GetSmokaebleImpactSndMapping's, r13-0x6f54 .. -0x6f2c
 	// EAXAITunerCar.
 	struct {
@@ -1173,11 +1180,17 @@ static int smoke_sample(int cat) {
 }
 
 // ImpactSlopeSensitivity 0x80281214, by GetSurfaceType (stCarOnCarCollision 0 / 1,
-// stWorldCollision 2 / 4, stSmokableCollision 7).
+// stWorldCollision 2..5, stSmokableCollision 7).
 static const float k_impSens[8] = { 12.0f, 1.0f, 1.0f, 1.0f, 17.0f, 13.0f, 1.0f, 7.0f };
 
+// BeginImpact 0x80148e4c's last lines: where the last impact began.
+static void last_impact(const float n[3], const float p[3]) {
+	memcpy(s_w.lastImpN, n, sizeof s_w.lastImpN);
+	memcpy(s_w.lastImpP, p, sizeof s_w.lastImpP);
+}
+
 void ugengine_collision_smoke(int witness, float start, float dv, const float point[3], int smoke, int category,
-                              bool awake, bool* rolled) {
+                              bool awake, bool* rolled, bool player) {
 	if (!s_w.on || !s_w.impact)
 		return;
 	UgColl* c = coll_find(witness, start, smoke);
@@ -1193,13 +1206,16 @@ void ugengine_collision_smoke(int witness, float start, float dv, const float po
 	const int inten = (int)(slope(dv, 0.0f, 3.0f * k_impSens[7], 0.0f, 1.0f) * 127.0f);
 	// ShouldBeginImpact 0x80149088: with the player involved (+0x34c bit 0,
 	// GetCollisionObjectsDescription 0x80146400) or over 9, when no other sound of the same
-	// smokeable has begun its impact. The port's smokeable collisions are all the player's
-	// (racescene.c), so the bit is always set and the intensity gates nothing.
+	// smokeable has begun its impact.
+	if (!player && inten <= 9)
+		return;
 	for (int k = 0; k < UG_COLL_MAX; k++)
 		if (&s_w.coll[k] != c && coll_busy(&s_w.coll[k]) && s_w.coll[k].smoke == smoke && s_w.coll[k].impactDone)
 			return;
 	c->impactDone = true;
 	memcpy(c->point, point, sizeof c->point);
+	static const float k_none[3] = { 0, 0, 0 };  // PORT: its Collision +0x54 is not passed
+	last_impact(k_none, point);
 	const int az = world_azim(point);
 	const float g = world_mix(point, &k_mc_SmokableCollisionObj);
 	// BeginImpact 0x80148e4c with the smokable's virtuals: SetImpactSampleIndex (the category's
@@ -1216,6 +1232,7 @@ void ugengine_collision_smoke(int witness, float start, float dv, const float po
 	// rolls: FX_ROADNOISE sample 3 (one-shot) at nBarrelSplashVol (r13-0x6e74, 0x55f0). With a car
 	// involved (+0x34c bit 4, always here) x BarrelImpulseScale (16000 .. 32767 over 15 .. 60) of
 	// the car's mph (+0x338, Initialize 0x80147810: speed x 2.237) >> 15.
+	// PORT: the player's mph, also for another car's hit.
 	if (category == 5 && awake && rolled && !*rolled && s_w.road) {
 		*rolled = true;
 		const int scale = (int)slope(s_fx.speed * 2.237f, 15.0f, 60.0f, 16000.0f, 32767.0f);
@@ -1226,35 +1243,79 @@ void ugengine_collision_smoke(int witness, float start, float dv, const float po
 	}
 }
 
+static float dot3f(const float a[3], const float b[3]) {
+	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+// stWorldCollision::ShouldBeginImpact 0x80149fd8's own tests, for a Collision about a car:
+// - a floorish hit (|n.z| over 0.707, 0x8027fed8) with the last impact's normal (cos over 0.95,
+//   0x8027fec0) within 1 m (0x8027fecc) of where it began is the same bounce;
+// - while a type-5 sound (a slow wall hit) of the same car lives, a hit whose normal is within
+//   0.8 (0x8027fedc) of that sound's is part of it.
+// (The base's "no impact begun" is impactDone.)
+static bool world_should_begin(const UgColl* c, const float n[3], const float point[3]) {
+	if (c->car < 0)
+		return true;
+	if (dot3f(s_w.lastImpN, n) > 0.95f && __builtin_fabsf(n[2]) > 0.707f) {
+		const float d[3] = { point[0] - s_w.lastImpP[0], point[1] - s_w.lastImpP[1], point[2] - s_w.lastImpP[2] };
+		if (dot3f(d, d) < 1.0f)
+			return false;
+	}
+	for (int k = 0; k < UG_COLL_MAX; k++) {
+		const UgColl* o = &s_w.coll[k];
+		if (o == c || !coll_busy(o) || o->smoke >= 0 || o->carHit || o->type != 5 || o->car != c->car)
+			continue;
+		if (__builtin_fabsf(dot3f(n, o->normal0)) > 0.8f)
+			return false;
+	}
+	return true;
+}
+
+// SetImpactSampleIndex: stCarOnCarCollision 0x80149c50 (0 -> 9..11, 1 -> 5..8) and
+// stWorldCollision 0x80149f14 (3 -> 0..2, 4 -> 9..11, 2 / 5 / 6 -> 5..8), each a round robin
+// (pre-incremented).
+static int impact_sample(bool carHit, int type) {
+	int* r;
+	int n, base;
+	if (carHit) {
+		if (type == 0) r = &s_w.impCounter[0], n = 3, base = 9;
+		else if (type == 1) r = &s_w.impCounter[1], n = 4, base = 5;
+		else return 0;
+	} else {
+		if (type == 3) r = &s_w.impCounter[2], n = 3, base = 0;
+		else if (type == 4) r = &s_w.impCounter[4], n = 3, base = 9;
+		else if (type == 2 || type == 5 || type == 6) r = &s_w.impCounter[3], n = 4, base = 5;
+		else return 0;
+	}
+	*r = (*r + 1) % n;
+	return base + *r;
+}
+
 void ugengine_collision(int witness, float start, float impulseSum, float scrape, const float point[3],
-                        const float impulse[3], bool carHit) {
+                        const UgCollInfo* info) {
 	if (!s_w.on || (!s_w.impact && !s_w.scrape))
 		return;
 	UgColl* c = coll_find(witness, start, -1);
 	if (!c)
 		return;
-	c->carHit = carHit;
+	if (!c->inited) {  // Initialize 0x80147810 (the first StartCollisionSample)
+		c->inited = true;
+		c->carHit = info->carHit;
+		c->type = info->type;
+		c->car = info->car;
+		memcpy(c->normal0, info->normal, sizeof c->normal0);
+	}
+	const bool carHit = c->carHit;
 	c->seen = true;
 	const int az = world_azim(point);
 	const float g = world_mix(point, &k_mc_NormalCollisionsObj);
-	// The surface (GetSurfaceType): a hit along the car's heading is head-on.
-	const float hc = __builtin_cosf(s_w.heading * (6.2831853f / 65536.0f));
-	const float hs = __builtin_sinf(s_w.heading * (6.2831853f / 65536.0f));
-	const float jl = sqrtf(impulse[0] * impulse[0] + impulse[1] * impulse[1] + impulse[2] * impulse[2]);
-	const bool headOn = jl > 0.0f && __builtin_fabsf((impulse[0] * hc + impulse[1] * hs) / jl) > 0.7f;
 	// BeginImpact 0x80148e4c, once per Collision (ShouldBeginImpact).
-	if (!c->impactDone && s_w.impact && impulseSum > 1.5f) {  // PORT: no smaller (wall rubs spam voices)
+	if (!c->impactDone && s_w.impact && impulseSum > 1.5f  // PORT: no smaller (wall rubs spam voices)
+	    && (carHit || world_should_begin(c, info->normal, point))) {
 		c->impactDone = true;
-		int type, sample;
-		if (carHit) {  // stCarOnCarCollision: 0 -> 9..11, 1 -> 5..8
-			type = headOn ? 1 : 0;
-			if (type == 0) { s_w.impCounter[0] = (s_w.impCounter[0] + 1) % 3; sample = 9 + s_w.impCounter[0]; }
-			else { s_w.impCounter[1] = (s_w.impCounter[1] + 1) % 4; sample = 5 + s_w.impCounter[1]; }
-		} else {       // stWorldCollision: 2 -> 5..8, 4 -> 9..11
-			type = headOn ? 2 : 4;
-			if (type == 4) { s_w.impCounter[2] = (s_w.impCounter[2] + 1) % 3; sample = 9 + s_w.impCounter[2]; }
-			else { s_w.impCounter[3] = (s_w.impCounter[3] + 1) % 4; sample = 5 + s_w.impCounter[3]; }
-		}
+		last_impact(info->normal, point);
+		const int type = c->type & 7;
+		const int sample = impact_sample(carHit, type);
 		// GenImpactIntensity 0x80148468: WallImpulseScale / CarImpulseScale (0 .. 1 over 0 .. 3)
 		// with ImpactSlopeSensitivity[GetSurfaceType] (+0x348) on its top, over the Collision's
 		// impulse sum (+0x48), x 127: a glancing hit 0 .. 36 (a car) / 0 .. 51 (the world), a
@@ -1265,17 +1326,18 @@ void ugengine_collision(int witness, float start, float impulseSum, float scrape
 		c->sample = sample;
 		if (vol > 0)
 			c->impact = aemsCreate(aemsClass("IMPACT_WORLD"), p);
-		// BeginMixerEnvelope (ShouldBeginMixerEnvelope): a glancing hit (the sound's type 0 with a car,
-		// 4 with the world) of intensity 120 or more swells the impacts' channel and ducks the car's
-		// own. PORT: its +0x34c bit 0 and +0x338 >= 80 gates are not traced.
-		if (inten >= 120 && (type == 0 || type == 4)) {
+		// BeginMixerEnvelope (ShouldBeginMixerEnvelope 0x801487f0, stCarOnCarCollision 0x80149934
+		// type 0, stWorldCollision 0x8014a3f4 type 4): with the player involved, about a car going
+		// 80 mph or more (0x8027fe60), intensity over 119: the impacts' channel swells and the car's
+		// own ducks.
+		if (info->player && info->car >= 0 && info->mph >= 80.0f && inten > 0x77 && type == (carHit ? 0 : 4)) {
 			mixmgr_envelope(MIX_CAR_IMPACT, &mix_env_fast_attack, 35.0f, mix_env_fast_attack.v2);
 			static const int k_duck[7] = { 1, 2, 3, 4, 5, 6, 8 };
 			for (int k = 0; k < 7; k++)
 				mixmgr_envelope(k_duck[k], &mix_env_duck, -50.0f, mix_env_duck.v2);
 		}
-		elog("impact: %s %s, sample %d, impulse %.1f, intensity %d, vol %d", carHit ? "car" : "world",
-		     headOn ? "head-on" : "glancing", sample, (double)impulseSum, inten, vol);
+		elog("impact: %s type %d (car %d%s), sample %d, impulse %.1f, intensity %d, vol %d", carHit ? "car" : "world",
+		     type, info->car, info->player ? ", the player's" : "", sample, (double)impulseSum, inten, vol);
 	}
 	// BeginScrape 0x801485dc once ShouldBeginScrape 0x80148738 finds the Collision's scrape (+0x34)
 	// at WallScrapeScale's x0 (UpdateTweaker: 0 .. 1 over 0 .. 40); GenScrapeIntensity 0x8014854c

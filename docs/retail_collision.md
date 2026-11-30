@@ -592,3 +592,55 @@ Not yet for car vs car:
 - The +0x134 yaw stamp.
 - FinishMovement's replay / two-car collision events (IsTwoCarCollision 0x8006DAD8).
 - Traffic and world objects.
+
+## Collision sounds (AddImpulse 0x8006cca0, stSoundCollision)
+
+After CheckForWildCollision, AddImpulse handles a Collision whose impulse lands near the player:
+- under 50 m across (0x8026f0b8): the effects, and Collision +0x54 = bNormalize(J);
+- under 100 m (GetDistanceToClosestPlayer, 0x8026f0c0): StartCollisionSample and
+  PlayScrapeCollision, for any car (not only the player's);
+- the player's rumble (TriggerPortRumble) has no 3DS equivalent.
+
+stSoundCollision::Initialize 0x80147810 runs at the first sample and fixes these fields:
+- +0x218: the start point (Collision +0x14).
+- +0x228: the normal (+0x54).
+- +0x344: the sound type (GetCollisionSoundType: 2 smokeable, 1 two cars, 0 world).
+- +0x348: GetSurfaceType.
+- +0x34c: the description bits (1 player, 2 smokeable, 4 wall, 8 two cars, 0x10 a car).
+- +0x334: the car (the player's if involved, else the faster).
+- +0x338: that car's mph (speed x 2.237).
+
+GetSurfaceType:
+- Two cars (stCarOnCarCollision 0x80149990): 0 or 1.
+  - The cars' level headings are taken first.
+  - If they are within 45° of each other (|cos| > 0.707), the result is 0 when each car was hit
+    along its line of travel (the start point from the car, |cos| > 0.8 with its velocity).
+    Otherwise it is 1.
+  - Crossing cars give 0.
+- The world (stWorldCollision 0x80149d10): 2 to 5.
+  - A wallish normal (|n.z| ≤ 0.707) is 4 when the car moves into it at over 1.80175 m/s, else 5.
+  - A floorish normal is 2 with the car's up axis under 0.1 high, 3 upright (over 0.707), else 4.
+
+SetImpactSampleIndex picks the sample, each from a pre-incremented round robin:
+- two cars: 0 → 9..11, 1 → 5..8;
+- the world: 3 → 0..2, 4 → 9..11, 2 / 5 / 6 → 5..8.
+
+stWorldCollision::ShouldBeginImpact skips two kinds of hit:
+- a floorish hit with the last impact's normal (cos > 0.95) within 1 m of where the last one
+  began;
+- a hit within 0.8 (cos) of the normal of a live type-5 sound of the same car.
+
+BeginImpact records LastImpactNormal / Position.
+
+ShouldBeginMixerEnvelope needs all of these:
+- the player is involved;
+- the car is going 80 mph or more;
+- the intensity is over 0x77;
+- the type is 0 (two cars) or 4 (the world).
+
+Car::StartForceImpact 0x80028b5c is `blr`, so AnimateCollisionReaction does nothing.
+
+Port (racescene.c coll_sound_info, ugengine.c ugengine_collision):
+- Implemented as retail.
+- The impact needs an impulse sum over 1.5 (PORT: smaller wall rubs spammed voices).
+- A smokeable hit by another car rolls the water barrel at the player's mph.

@@ -66,17 +66,26 @@ void ugengine_world_set(const float eye[3], const float carPos[3], const float c
 // Traffic car `slot` (0..7) this frame (EAXTrafficCar: its horn and drive-by): its CarType,
 // position and velocity (m/s). A slot not set in a frame goes quiet.
 void ugengine_traffic_set(int slot, int carType, const float pos[3], const float vel[3]);
-// A live Collision with the player's car this frame (call each frame it lasts): its witness and
-// start (together, which Collision), +0x48 impulse sum, +0x34 scrape speed (m/s), +0x24 point and
-// +0x38 summed impulse, and whether the other body is a car.
+// What stSoundCollision::Initialize 0x80147810 takes from the Collision and its cars.
+typedef struct {
+	bool carHit;          // GetCollisionSoundType 1: two cars (stCarOnCarCollision), else the world
+	int type;             // GetSurfaceType: 0 / 1 for two cars, 2..5 for the world (+0x348)
+	bool player;          // GetCollisionObjectsDescription bit 0: IsPlayerInvolved
+	int car;              // +0x334: the car it is about (a CollWorld slot), -1 none
+	float mph;            // +0x338: that car's speed x 2.237
+	float normal[3];      // Collision +0x54 now (the last impulse's direction)
+} UgCollInfo;
+// A live Collision this frame within AddImpulse's range of the player (call each frame it lasts):
+// its witness and start (together, which Collision), +0x48 impulse sum, +0x34 scrape speed (m/s),
+// +0x24 point, and the above (read on its first report, but normal every frame).
 void ugengine_collision(int witness, float start, float impulseSum, float scrape, const float point[3],
-                        const float impulse[3], bool carHit);
+                        const UgCollInfo* info);
 // The same for a Collision of the player's car with a Smokeable (GetCollisionSoundType 2:
 // stSmokableCollision, IMPACT_SMOKABLE, no scrape): `dv` its impulse sum x the smokeable's
 // GetMassInverse, `smoke` its CollWorld slot, `category` its SmokeableCategory, `awake` whether it
 // is loose, `rolled` its once-only WATER_DRUM roll flag.
 void ugengine_collision_smoke(int witness, float start, float dv, const float point[3], int smoke, int category,
-                              bool awake, bool* rolled);
+                              bool awake, bool* rolled, bool player);
 // TrolleySoundObject::Update for the running trolleys (worldobj_sounding "TrolleySoundObject"):
 // their positions and velocities, and the racers' positions (the bell's cars), each frame.
 void ugengine_trolleys(int n, const float pos[][3], const float vel[][3], int nCars, const float cars[][3],

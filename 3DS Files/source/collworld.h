@@ -140,7 +140,9 @@ typedef struct {
 	bool collision;             // +0x250 != 0
 	float collStart;            // Collision +0x08 (PORT: seconds of CollWorld clock, not ticks)
 	float collLastImpulse;      // Collision +0x0c
+	float collStartPoint[3];    // Collision +0x14 the point it began at
 	float collPoint[3];         // Collision +0x24 the last contact point
+	float collNormal[3];        // Collision +0x54 the last impulse's direction (AddImpulse)
 	float collScrape;           // Collision +0x34 the last tangential speed
 	float collImpulse[3];       // Collision +0x38 the impulses on A, summed
 	float collImpulseSum;       // Collision +0x48 their lengths, summed

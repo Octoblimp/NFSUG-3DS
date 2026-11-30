@@ -1512,6 +1512,84 @@ static void car_fx(int i, CarSim* c, const float p[3], TopoCoord* coord) {
 		particles_car_effect(i, PFX_DAM_ENGINE, 1.0f, 0, NULL);
 }
 
+static float v3dot(const float a[3], const float b[3]) {
+	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+static void v3norm(float a[3]) {  // bNormalize: a zero vector stays zero
+	const float l = sqrtf(v3dot(a, a));
+	if (l > 0.0f)
+		for (int k = 0; k < 3; k++)
+			a[k] /= l;
+}
+
+// What stSoundCollision::Initialize 0x80147810 reads (ugengine.h's UgCollInfo) for Collision x of
+// witness `wi` (car slots in a / b, -1 a track body).
+static void coll_sound_info(const CwWitness* x, const CwWitnessInfo* wi, bool player, UgCollInfo* ci) {
+	const CarSim* ca = wi->a >= 0 ? s_big->coll.car[wi->a].sim : NULL;
+	const CarSim* cb = wi->b >= 0 ? s_big->coll.car[wi->b].sim : NULL;
+	memset(ci, 0, sizeof *ci);
+	memcpy(ci->normal, x->collNormal, sizeof ci->normal);
+	ci->player = player;
+	ci->carHit = ca && cb;
+	// +0x334: the one car; of two, the player's, else the faster (the second on a tie).
+	ci->car = -1;
+	if (ca && cb) {
+		if (player)
+			ci->car = wi->a == 0 ? wi->a : wi->b;
+		else
+			ci->car = carsim_speed(ca) <= carsim_speed(cb) ? wi->b : wi->a;
+	} else if (ca || cb)
+		ci->car = ca ? wi->a : wi->b;
+	if (ci->car >= 0)
+		ci->mph = carsim_speed(s_big->coll.car[ci->car].sim) * 2.237f;  // 0x8027fe08
+	if (ci->carHit) {
+		// stCarOnCarCollision::GetSurfaceType 0x80149990: two cars moving along each other (their
+		// level headings' cos over 0.707, 0x8027fe9c) and each hit near its line of travel (where
+		// the Collision began, from the car, at a cos over 0.8 with its velocity, 0x8027fea0):
+		// 0; moving along each other otherwise 1; crossing 0.
+		float va[3], vb[3];
+		carsim_velocity(ca, va);
+		carsim_velocity(cb, vb);
+		float ha[3] = { va[0], va[1], 0.0f }, hb[3] = { vb[0], vb[1], 0.0f };
+		v3norm(ha);
+		v3norm(hb);
+		ci->type = 0;
+		if (fabsf(v3dot(ha, hb)) > 0.707f) {
+			float pa[3], pb[3];
+			carsim_position(ca, pa);
+			carsim_position(cb, pb);
+			float ra[3], rb[3];
+			for (int q = 0; q < 3; q++) {
+				ra[q] = x->collStartPoint[q] - pa[q];
+				rb[q] = x->collStartPoint[q] - pb[q];
+			}
+			v3norm(ra);
+			v3norm(rb);
+			v3norm(va);
+			v3norm(vb);
+			ci->type = fabsf(v3dot(ra, va)) > 0.8f && fabsf(v3dot(rb, vb)) > 0.8f ? 0 : 1;
+		}
+		return;
+	}
+	// stWorldCollision::GetSurfaceType 0x80149d10: a wallish hit (|n.z| at most 0.707,
+	// 0x8027feb0) is 4 with the car's velocity along the normal over 1.80175 m/s (0x8027feb8),
+	// else 5; a floorish one 2 with the car's up axis under 0.1 high (on its side or roof,
+	// 0x8027feb4), 3 upright (over 0.707), else 4. No car: 4.
+	ci->type = 4;
+	if (ci->car < 0)
+		return;
+	const CarSim* c = s_big->coll.car[ci->car].sim;
+	if (fabsf(x->collNormal[2]) <= 0.707f) {
+		float v[3];
+		carsim_velocity(c, v);
+		ci->type = fabsf(v3dot(x->collNormal, v)) > 1.80175f ? 4 : 5;
+	} else if (c->R[2][2] < 0.1f)  // R[2]: the up axis
+		ci->type = 2;
+	else if (c->R[2][2] > 0.707f)
+		ci->type = 3;
+}
+
 // Collision::AddImpulse 0x8006cca0's effects, within 50 m of the player: a scrape over the
 // terrain's ScrapeMin (intensity across its range, inheriting the slower body's velocity) and an
 // impact whose impulse is over ImpactMin.
@@ -3631,26 +3709,34 @@ void racescene_update(float dt, u32 held) {
 		}
 		ambstream_update(dt, trackworld_drivable_section(), eye, sp, carsim_speed(&s_sim));
 		s_fSoundAmb = svcGetSystemTick() - tAmb;
-		// EAXCollision: the player's live Collisions (stSoundCollision ends one whose last impulse is
-		// r13-0x7814 old: PORT 0.25 s).
+		// EAXCollision: the live Collisions whose last impulse came within AddImpulse's range of the
+		// player (StartCollisionSample: under 50 m across, 0x8026f0b8, and 100 m, 0x8026f0c0);
+		// stSoundCollision ends one whose last impulse is r13-0x7814 old: PORT 0.25 s.
 		const CollWorld* cw = &s_big->coll;
+		float pp[3];
+		carsim_position(&s_sim, pp);
 		for (int n = coll_world_witness_count(cw) - 1; n >= 0; n--) {
 			const int k = coll_world_witness_at(cw, n);
 			CwWitnessInfo wi;
-			if (k < 0 || !coll_world_witness_info(cw, k, &wi) || !wi.collision || (wi.a != 0 && wi.b != 0))
+			if (k < 0 || !coll_world_witness_info(cw, k, &wi) || !wi.collision)
 				continue;
 			const CwWitness* x = &cw->witness[k];
 			if (cw->clock - x->collLastImpulse > 0.25f)
 				continue;
+			const float dx = x->collPoint[0] - pp[0], dy = x->collPoint[1] - pp[1], dz = x->collPoint[2] - pp[2];
+			if (dx * dx + dy * dy >= 50.0f * 50.0f || dx * dx + dy * dy + dz * dz >= 100.0f * 100.0f)
+				continue;
+			const bool player = wi.a == 0 || wi.b == 0;  // IsPlayerInvolved: a car with a Player
 			if (wi.smoke >= 0) {  // GetCollisionSoundType 0x801464a8: 2, a smokeable
 				CwSmoke* sm = &s_big->coll.smoke[wi.smoke];
 				const float mi = sm->threshold != 0.0f ? 0.0f : sm->massInv;  // GetMassInverse
 				ugengine_collision_smoke(k, x->collStart, x->collImpulseSum * mi, x->collPoint, wi.smoke,
-				                         sm->category, sm->threshold == 0.0f, &sm->rolled);
+				                         sm->category, sm->threshold == 0.0f, &sm->rolled, player);
 				continue;
 			}
-			ugengine_collision(k, x->collStart, x->collImpulseSum, x->collScrape, x->collPoint, x->collImpulse,
-			                   wi.a >= 0 && wi.b >= 0);
+			UgCollInfo ci;
+			coll_sound_info(x, &wi, player, &ci);
+			ugengine_collision(k, x->collStart, x->collImpulseSum, x->collScrape, x->collPoint, &ci);
 		}
 	}
 	ugengine_race_time(race_ticks_to_seconds(s_race.raceTime));

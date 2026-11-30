@@ -11,8 +11,6 @@
 //     the cars only (smokeable.c keeps them on the ground) and do not Break.
 //   * Car::IsPoofed in CarCollisionBody::IsBlinking; FinishMovement's replay events
 //     (Collision::IsTwoCarCollision 0x8006dad8).
-//   * CarCollisionBody's AnimateCollisionReaction 0x800728c0 (Car::StartForceImpact).
-//   * Collision::AddImpulse 0x8006cca0's sounds and the rumble.
 //   * The yaw-control-inducing stamp (Car +0x134; IsYawControlInducingCollisionBody).
 //   * SCEA_GJKsimplexPair::DistanceSqr 0x800789c8 is not transcribed: distance_sqr below is an
 //     equivalent (the distance between the two simplices' hulls and the points that give it).
@@ -944,8 +942,8 @@ static void body_apply_impulse(CollWorld* w, int h, const float j[3], const floa
 	const float s = 0.540541f < im ? 0.540541f / im : 1.0f;  // 0x8026f548 = 1
 	const float J[3] = {j[0] * s, j[1] * s, j[2] * s};
 	carsim_apply_impulse_scaled(k->sim, J, r, car_inertia_scale(k));
-	// AddDamage 0x80072828 (CarDamage, |J|): the caller's damageHook. Not yet:
-	// AnimateCollisionReaction 0x800728c0 (Car::StartForceImpact over 4, 0x8026f560).
+	// AddDamage 0x80072828 (CarDamage, |J|): the caller's damageHook. AnimateCollisionReaction
+	// 0x800728c0 calls Car::StartForceImpact 0x80028b5c, an empty function in retail.
 	const float jl = len3(J);
 	if (w->damageHook)
 		w->damageHook(w->damageCtx, -1 - h, jl, r);
@@ -1071,6 +1069,8 @@ static void witness_get_collision(CollWorld* w, CwWitness* x, const float p[3]) 
 	body_count(w, x->b, 0, 1);
 	x->collStart = x->collLastImpulse = w->clock;
 	memcpy(x->collPoint, p, sizeof x->collPoint);
+	memcpy(x->collStartPoint, p, sizeof x->collStartPoint);
+	memset(x->collNormal, 0, sizeof x->collNormal);
 	memset(x->collImpulse, 0, sizeof x->collImpulse);
 	x->collImpulseSum = 0.0f;
 	x->collWild = false;
@@ -1160,6 +1160,10 @@ static void collision_add_impulse(CollWorld* w, CwWitness* x, const float p[3], 
 	x->collLastImpulse = w->clock;
 	memcpy(x->collPoint, p, sizeof x->collPoint);
 	x->collScrape = scrape;
+	// +0x54: bNormalize(J) (0x8006cff4; retail only within the effects' 50 m of a player, which
+	// is all that reads it).
+	memcpy(x->collNormal, j, sizeof x->collNormal);
+	normalize3(x->collNormal);
 	// MiscStyleManager::RegisterCollisionImpulse for each colliding car that is a player's
 	// (0x8006d090): the hook (style.c) picks the player's.
 	if (w->impulseHook)
@@ -1203,8 +1207,9 @@ static void collision_add_impulse(CollWorld* w, CwWitness* x, const float p[3], 
 			if (hcar(w, h)->sim->dampMode == 0)
 				wild_collision(w, x, h, i == 0 ? 1.0f : -1.0f, p, j, m);
 		}
-	// Not yet: the sounds by terrain near a player and the rumble for a player's car
-	// (IsPlayerInvolved / GetCollidingCars).
+	// The sounds (StartCollisionSample / PlayScrapeCollision within 100 m of a player): racescene.c
+	// scans the live Collisions for ugengine. The rumble for a player's car (TriggerPortRumble):
+	// PORT, none on a 3DS.
 }
 
 // ResetTrackPolygonThickness 0x8006f858 (SetTrackPolygonThickness 0x8006f6dc acts only between
