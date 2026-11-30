@@ -18,6 +18,8 @@ Player +0x60 is the current zone (0..7).
   | FinishMovement__3Carf 0x80024f3c | 6 (the jump), 7 (twice) |
 
 - **Gates.** RequestZone refuses all of these:
+  - a drift race (TheRaceParameters +0x64 = 0x802f5734, or r13-0x7a58);
+  - a smokeshow (+0x68 = 0x802f5738, or r13-0x7a5c);
   - a NIS playing;
   - game state 9;
   - the race coordinator (r13-0x7a50) anything but Racing (4);

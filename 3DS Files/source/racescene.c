@@ -2332,9 +2332,10 @@ static float jump_cam_step(float dt) {
 	c.downforce = s_sim.info.mass > 0.0f ? 0.3f * c.speed * (s_sim.info.a1 + s_sim.info.a2) / s_sim.info.mass : 0.0f;
 	c.drag = s_drag;
 	c.slider = s_jumpSlider;
-	// RequestZone: the coordinator Racing (4), no NIS (one player here). PORT: nor with the debug
-	// camera on.
-	c.allowed = s_rcState == RC_RACE_IN_PROGRESS && !s_nisOn && !s_debugCam;
+	// RequestZone: not a drift race (TheRaceParameters +0x64 / r13-0x7a58) or a smokeshow (+0x68 /
+	// r13-0x7a5c: none here), the coordinator Racing (4), no NIS (one player here). PORT: nor with
+	// the debug camera on.
+	c.allowed = !s_race.params.drift && s_rcState == RC_RACE_IN_PROGRESS && !s_nisOn && !s_debugCam;
 	c.track = s_track;
 	c.route = s_routeOn ? tr_location_route(&s_route) : NULL;
 	c.point = s_routeOn ? tr_location_point(&s_route) : NULL;

@@ -113,13 +113,13 @@ racescene.c, collworld.c (the impulse hook) and carbuild.c (the box and the item
 - The gates, in order:
   - the held impulse (|J|, at most 50) is 30 or more (DAT_8026f0ec), and the collision is a
     two-car or a car / world-object one;
-  - no replay plays (0x802f5734, r13-0x7a58);
+  - not a drift race (TheRaceParameters +0x64 = 0x802f5734, or r13-0x7a58);
   - `IsTwoCarCollision`, and the held impulse is 35 or more (DAT_8026f0e0);
   - the car's driver is a human (`GetDriverInfo` +4 == 1, +0x72c == 0);
   - the player is not already in zone 6 or 7, and `IsJumpCamAvailable` passes.
 - Then `RequestZone(6, 0, 1, 1)`. It slows the world and cuts to the jump camera's roadside shot
-  (docs/retail_jump_camera.md). When RequestZone refuses (the Jump Cameras slider at 0, a NIS,
-  the coordinator not Racing), `CleanUpJumpCam` runs.
+  (docs/retail_jump_camera.md). When RequestZone refuses (a drift race or a smokeshow, the Jump
+  Cameras slider at 0, a NIS, the coordinator not Racing), `CleanUpJumpCam` runs.
 - When it is taken, `SetDamageToFull` 0x8019d300 and `SetVisibleDamageEnabled(1)` run on the car.
   Outside a drag the Damage row is off, so the full damage reads 0 and nothing breaks.
 - FinishMovement ends zone 6 on the first frame a wheel is down, so the shot lasts only while the
@@ -141,7 +141,19 @@ racescene.c, collworld.c (the impulse hook) and carbuild.c (the box and the item
 
 ## Not ported yet
 
-- `Player::ImpactDamage`, and damage on traffic cars.
+- Damage on traffic cars.
+
+## Player::ImpactDamage 0x8002fd58
+
+- `CarCollisionBody::AddDamage` calls it after CarDamage::AddDamage, with |J|, for a car with a
+  Player.
+- It stores the hit at Player +0xc8. In a drift race, while bits 31..30 of +0xc4 are 10, it also
+  adds the hit to +0xcc and takes one off the byte at +0xc7 (at least 1).
+- Those fields belong to `Player::UpdateDriftRace` 0x8002fe10 (UpdateGameState, drift races
+  only). Its score (+0xd8) goes only to `FEngHud::PostDriftScore` / `PostDriftPenalty`, which are
+  empty functions (`blr`) in retail. Nothing else reads them: DriftGauge's +0xc4 is its own
+  field. The drift score the player sees is the DriftManager's (drift.c).
+- Port: nothing to do.
 
 ## PC car files
 
