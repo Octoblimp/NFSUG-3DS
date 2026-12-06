@@ -50,7 +50,17 @@ def _entries(d):
 
 
 def _is_junction(p):
-    return os.path.isjunction(p) or os.path.islink(p)
+    """A junction or a symlink. os.path.isjunction and DirEntry.is_junction are Python 3.12+;
+    before that a junction is the reparse tag on lstat."""
+    if os.path.islink(p):
+        return True
+    f = getattr(os.path, "isjunction", None)
+    if f is not None:
+        return f(p)
+    try:
+        return getattr(os.lstat(p), "st_reparse_tag", 0) == 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
+    except OSError:
+        return False
 
 
 def _make_junction(target, link):
@@ -158,8 +168,8 @@ def remove(overlay):
     with os.scandir(overlay) as it:
         entries = list(it)
     for e in entries:
-        if e.is_junction() or e.is_symlink():
-            if e.is_dir():
+        if _is_junction(e.path):
+            if not (os.path.islink(e.path) and not os.path.isdir(e.path)):
                 _unlink_dir_link(e.path)
             else:
                 os.unlink(e.path)

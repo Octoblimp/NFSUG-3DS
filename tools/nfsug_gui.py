@@ -191,8 +191,10 @@ class App:
         self.prune = tk.BooleanVar(value=bool(self.cfg.get("prune", False)))
         ttk.Checkbutton(row, text="Delete files the port no longer reads (never the saves)",
                         variable=self.prune).pack(side="left")
-        self.setup_btn = ttk.Button(row, text="Set up / update", command=self.setup)
+        self.setup_btn = ttk.Button(row, text="Set up / update", command=lambda: self.setup(False))
         self.setup_btn.pack(side="right")
+        self.list_btn = ttk.Button(row, text="Check what is out of date", command=lambda: self.setup(True))
+        self.list_btn.pack(side="right", padx=(0, 8))
 
     def _folder_row(self, parent, r, label, var, hint, on_pick=None):
         ttk.Label(parent, text=label).grid(row=r, column=0, sticky="w")
@@ -243,25 +245,43 @@ class App:
         self.root.after(100, self.pump)
 
     def _busy(self, on):
-        for b in (self.setup_btn, self.mod_btn):
+        for b in (self.setup_btn, self.mod_btn, getattr(self, "list_btn", None)):
             if b is not None:
                 b.configure(state="disabled" if on else "normal")
         self.stop_btn.configure(state="normal" if on else "disabled")
 
-    def setup(self):
+    def setup(self, list_only=False):
         pc, gd, prune = self.pc.get(), self.gd.get(), self.prune.get()
         self.cfg.update(prune=prune)
 
         def fn(log, prog):
-            rc = stage.stage(pc, gd, prune, log=log, progress=prog, stop=lambda: self.stop_flag)
-            return "Game data up to date in " + gd if rc == 0 else "Failed (see the log)."
-        self._start(fn, "set up " + gd)
+            lines = []
+
+            def log2(s):
+                lines.append(s)
+                log(s)
+            rc = stage.stage(pc, gd, prune, log=log2, progress=prog, stop=lambda: self.stop_flag,
+                             list_only=list_only)
+            if rc != 0:
+                return ("Problems found (see the end of the log)." if list_only else
+                        "Finished with problems: the end of the log lists them.")
+            if list_only:
+                return lines[-1] if lines else "Checked."
+            return "Game data up to date in " + gd
+        self._start(fn, ("check " if list_only else "set up ") + gd)
 
     def _start(self, fn, label):
         if self.worker and self.worker.is_alive():
             return
         if not self._check_pc():
             messagebox.showerror(TITLE, self.pc_state.cget("text") or "Pick the PC install.")
+            return
+        if not self.gd.get().strip():
+            messagebox.showerror(TITLE, "Pick the game data folder.")
+            return
+        why = stage.check_folders(self.pc.get(), self.gd.get())
+        if why:
+            messagebox.showerror(TITLE, why[0].upper() + why[1:] + ".")
             return
         self.cfg.update(pc=self.pc.get(), gamedir=self.gd.get())
         save_settings(self.cfg)

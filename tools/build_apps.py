@@ -2,8 +2,8 @@
 """
 Builds the NFSUG-3DS PC app (TASKS.md #9) into one folder that needs no Python: PyInstaller
 (pip install pyinstaller) over tools/nfsug_app.py. Copied from NFSU2-3DS tools/build_apps.py,
-cut down to what UG1's packers use: numpy, dspenc and vgmstream-cli (no ffmpeg, tex3ds or
-unicorn).
+cut down to what UG1's packers use: numpy, capstone (abk3ds.py lifts the sound banks' x86),
+dspenc and vgmstream-cli (no ffmpeg, tex3ds or unicorn).
 
     python tools/build_apps.py [--out "<folder>"] [--zip]
 
@@ -19,9 +19,9 @@ The folder (default: <repo>/PC Apps/NFSUG-3DS Tools):
     README.txt
 
 The packers stay real .py files under _internal/tools rather than inside the archive: stage.py
-dates its outputs against them (abk3ds.py) and runs them by path. The exes' icon is the PC
-game's own NFSU_icon.ico, taken from "PC Files" at build time when it is there (never kept in
-the repository).
+fingerprints them (a changed packer redoes its step) and runs them by path. The exes' icons
+are the project's own, drawn by tools/make_app_icons.py into tools/app_icons (as NFSU2-3DS's);
+nothing from the PC game goes into the app.
 """
 import argparse
 import ast
@@ -44,8 +44,10 @@ ENTRY = ["nfsug_app.py", "nfsug_gui.py", "nfsug_setup.pyw", "nfsug_mods.pyw", "s
          "scene_pack.py", "lightmat_pack.py", "nis_pack.py", "crowd_pack.py", "particle_pack.py",
          "track_pack.py", "worldobj_pack.py", "smoke_pack.py", "abk3ds.py"]
 SEARCH = [TOOLS, os.path.join(TOOLS, "eagl")]
-THIRD_PARTY = ["numpy", "tkinter", "concurrent.futures", "multiprocessing"]
-SOURCE_EXTRA = ["build_apps.py"]
+# abk3ds.py imports capstone inside a function: named here so the bundle never goes without it.
+THIRD_PARTY = ["numpy", "capstone", "capstone.x86", "tkinter", "concurrent.futures", "multiprocessing"]
+SOURCE_EXTRA = ["build_apps.py", "make_app_icons.py", "src/dspenc.c"]
+ICONS = os.path.join(TOOLS, "app_icons")
 
 
 def local_imports(path):
@@ -82,12 +84,12 @@ def tool_files():
     return sorted(seen)
 
 
-def spec_text(icon, mods):
+def spec_text(icons, mods):
     app = os.path.join(TOOLS, "nfsug_app.py")
     exes = []
     for key, console in (("cli", True), ("setup", False), ("mods", False)):
         exes.append("""EXE(pyz, a.scripts, [], exclude_binaries=True, name=%r, console=%s,
-    icon=%r, upx=False, debug=False, strip=False)""" % (NAMES[key], console, icon or "NONE"))
+    icon=%r, upx=False, debug=False, strip=False)""" % (NAMES[key], console, icons.get(key) or "NONE"))
     return """# Written by tools/build_apps.py; not kept.
 LOCAL = set(%r)
 a = Analysis([%r], pathex=[%r, %r], binaries=[], datas=[],
@@ -128,9 +130,13 @@ reads, from your own PC copy of the game. Nothing else needs installing.
   NFSUG-3DS Data Setup   Makes the game data folder from the PC game's folder
                          (the one Speed.exe is in). Copy the folder it makes
                          to the 3DS's SD card as /NFSUG (the CIA) or
-                         /3ds/NFSUG (the .3dsx). The first run takes several
-                         minutes; later runs only redo what changed. Your PC
-                         saves and mods (SAVE, scripts) are never copied.
+                         /3ds/NFSUG (the .3dsx). The first run takes a few
+                         minutes; later runs only redo what changed ("Check
+                         what is out of date" says what that is, changing
+                         nothing). Your PC saves and mods (SAVE, scripts) are
+                         never copied. If anything fails, the end of the log
+                         lists it. nfsug_setup.json in the data folder records
+                         what was packed; leave it there.
 
   NFSUG-3DS Mod Packer   Turns a PC mod (a folder laid out like the game's,
                          e.g. <mod>/CARS/SKYLINE/TEXTURES.BIN) into a 3DS mod
@@ -142,6 +148,7 @@ reads, from your own PC copy of the game. Nothing else needs installing.
 Command line -- the same work without a window:
 
   nfsug-3ds setup --pc "<PC game folder>" --gamedir "<SD>/NFSUG"
+  nfsug-3ds setup --pc "<PC game folder>" --gamedir "<SD>/NFSUG" --list
   nfsug-3ds setup --pc "<PC game folder>" --gamedir "<SD>/NFSUG" --prune
   nfsug-3ds mods --mod "<mod folder>" --pc "<PC game folder>" --gamedir "<SD>/NFSUG"
   nfsug-3ds gui setup        (or: gui mods) opens a window from the command line
@@ -149,8 +156,10 @@ Command line -- the same work without a window:
 
 bin/ holds the outside programs the sound packer uses: dspenc (the 3DS's
 ADPCM) and vgmstream-cli (EA audio), with their licences. source/ holds the
-Python the app is built from (the project's tools/ folder): with Python 3 and
-numpy, `python nfsug_app.py setup ...` does the same.
+Python the app is built from (the project's tools/ folder): with Python 3.10+
+and `pip install numpy capstone`, `python nfsug_app.py setup ...` does the
+same (dspenc and vgmstream-cli on PATH; dspenc builds from source/src/dspenc.c).
+--prune deletes only inside the folders Data Setup writes, never SAVE or mods.
 """
 
 
@@ -163,11 +172,11 @@ def main():
     files = tool_files()
     mods = sorted(set(os.path.splitext(os.path.basename(f))[0] for f in files))
     work = tempfile.mkdtemp(prefix="nfsug_build_")
-    icon = os.path.join(ROOT, "PC Files", "NFSU_icon.ico")
-    icon = icon if os.path.isfile(icon) else None
+    icons = {k: os.path.join(ICONS, k + ".ico") for k in NAMES}
+    icons = {k: p for k, p in icons.items() if os.path.isfile(p)}
     spec = os.path.join(work, "nfsug_apps.spec")
     with open(spec, "w", encoding="utf-8") as fh:
-        fh.write(spec_text(icon, mods))
+        fh.write(spec_text(icons, mods))
     print("build_apps: %d tool file(s); PyInstaller in %s" % (len(files), work), flush=True)
     r = subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--log-level", "WARN",
                         "--distpath", os.path.join(work, "dist"), "--workpath", os.path.join(work, "build"),
@@ -192,6 +201,8 @@ def main():
         for base in ((td, src) if f in files else (src,)):
             os.makedirs(os.path.dirname(os.path.join(base, rel)), exist_ok=True)
             shutil.copy2(f, os.path.join(base, rel))
+    if os.path.isdir(ICONS):
+        shutil.copytree(ICONS, os.path.join(src, "app_icons"), dirs_exist_ok=True)
     if os.name == "nt":
         copy_bins(out)
     with open(os.path.join(out, "README.txt"), "w", encoding="utf-8") as fh:

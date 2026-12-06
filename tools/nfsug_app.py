@@ -64,10 +64,17 @@ def main(argv):
     sys.path.insert(0, tools_dir())
     import toolbin
     os.environ["PATH"] = toolbin.path_with_bins(os.environ.get("PATH", ""))
-    # Line by line even into a file or a pipe (`nfsug-3ds setup > log.txt`).
+    # Line by line even into a file or a pipe (`nfsug-3ds setup > log.txt`). stage.py reads a
+    # packer's output as UTF-8 and says so in PYTHONIOENCODING, which a frozen exe does not apply
+    # by itself: without this, a path with letters outside the ANSI code page (a Cyrillic user
+    # folder) would stop a packer at its first print.
+    utf8 = os.environ.get("PYTHONIOENCODING", "").lower().replace("-", "").startswith("utf8")
     for f in (sys.stdout, sys.stderr):
         try:
-            f.reconfigure(line_buffering=True)
+            if utf8:
+                f.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+            else:
+                f.reconfigure(line_buffering=True)
         except Exception:
             pass
     exe = os.path.splitext(os.path.basename(sys.executable if getattr(sys, "frozen", False)

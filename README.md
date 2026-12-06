@@ -16,18 +16,26 @@ yet.
 
 1. Install `NFSUG-3DS.cia` with FBI (or another CIA installer). The `.3dsx` build runs from
    the Homebrew Launcher instead.
-2. Make the game's data from your own PC copy. With the PC game's folder copied to
-   `PC Files/` in this repository and the 3DS's SD card in the PC:
+2. Make the game's data from your own PC copy with **NFSUG-3DS Data Setup** (Windows, no
+   Python needed: `PC Apps/NFSUG-3DS Tools/`). Pick the PC game's folder (the one `Speed.exe`
+   is in) and the data folder, `E:/NFSUG` with `E:` the SD card (`E:/3ds/NFSUG` for the
+   `.3dsx`), then **Set up / update**. It copies only the files the port reads and bakes the
+   packs it makes from them (about 2.2 GB, a few minutes the first time; later runs redo only
+   what changed). **Check what is out of date** says what a run would do and changes nothing.
+   It never copies the PC game's `SAVE` or `scripts` folders, and if anything fails the end of
+   the log lists it. `PC Apps/NFSUG-3DS Tools/README.txt` has the command line and the Mod
+   Packer.
+
+   With Python 3 (tested on 3.13; `pip install numpy capstone`), the same from the command line on any
+   system:
 
    ```
-   python tools/stage.py --gamedir E:/NFSUG
+   python tools/stage.py --pc "<PC game folder>" --gamedir E:/NFSUG
+   python tools/stage.py --pc "<PC game folder>" --gamedir E:/NFSUG --list
    ```
 
-   (`E:` being the SD card; use `E:/3ds/NFSUG` for the `.3dsx`). It copies only the files the
-   port reads and bakes the packs it makes from them. It never copies the PC game's `SAVE` or
-   `scripts` folders. Without Python, the **NFSUG-3DS Data Setup** app does the same in a
-   window (built by `python tools/build_apps.py` into `PC Apps/NFSUG-3DS Tools/`; its
-   `nfsug-3ds setup --pc <PC game folder> --gamedir <SD>/NFSUG` is the command line).
+   (`--pc` defaults to `PC Files/` in this repository; `--prune` also deletes old packs the
+   port no longer reads, never `SAVE` or `mods`.)
 3. Put the SD card back and start the game from the HOME Menu.
 
 If the game crashes, a crash report needs the Luma3DS dump (`/luma/dumps/arm11/`) and
