@@ -20401,9 +20401,16 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	// last frame's GPU time if longer) keeps under it: past 33.3 ms a 30 Hz grid would wait for
 	// the next 66.7 ms slot, so a slow stretch goes back to every vblank. Not while loading,
 	// paused or on the results (the menus stay at 60).
+	// The measure (hardware log, 2026-12-05: locked at 100% yet 1 frame in 6 late with the work
+	// mean at 20 ms): citro3d's 30 Hz counter only gates C3D_FrameBegin; the GPU starts at
+	// C3D_FrameEnd and the picture swaps when it finishes. So a slot holds the draw's CPU (begin to
+	// submit) plus the larger of the GPU and the update that runs beside it -- not max(CPU, GPU).
 	bool locked = false;
-	float workAvg = 0.0f;  // the work's running mean (ms)
+	float workAvg = 0.0f;  // the measure's running mean (ms)
 	int onTime = 0, lockedFrames = 0, lockSwitches = 0;  // the 300-frame counts
+	int missLogged = 0, missed = 0, pathN = 0;  // the late-slot lines this race; the 300-frame counts
+	float pathSum = 0.0f, gpuMax = 0.0f;  // the 300-frame sum of the measure; the slowest GPU
+	float prevDraw = 0.0f;  // the last frame's draw CPU, whose GPU finishes in this frame
 	u64 tBegun = 0;
 	while (aptMainLoop()) {
 		const u64 tA = svcGetSystemTick();
@@ -20611,11 +20618,36 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 			int made = 0, evicted = 0;
 			float makeMs = 0.0f;
 			trackworld_frame_stats(&made, &makeMs, &evicted);
-			// PORT (#80): the lock's measure, the wait for the vblank and the GPU left out.
-			const float work = (float)((tE - tA) + (tG - tBegun)) * k;
+			// PORT (#80): the lock's measure, the waits left out: the draw's CPU plus the larger of
+			// the GPU (the last frame's, finished in this one's C3D_FrameBegin) and the update.
+			const float upd = (float)(tE - tA) * k;
+			const float draw = (float)(tG - tBegun) * k;
 			const float gpu = C3D_GetDrawingTime();
+			const float work = draw + (gpu > upd ? gpu : upd);
 			const bool racing = !s_ld.up && !paused && !post;
-			workAvg = workAvg > 0.0f ? workAvg + ((work > gpu ? work : gpu) - workAvg) * 0.1f : work;
+			workAvg = workAvg > 0.0f ? workAvg + (work - workAvg) * 0.1f : work;
+			// The late slot's own figures: the last frame's draw CPU and its GPU, this frame's
+			// update; the player's place, to find the spot on the track.
+			if (locked && racing && total >= 35.0f) {
+				missed++;
+				if (missLogged < 300) {
+					missLogged++;
+					float pos[3] = {0, 0, 0}, fwd[3];
+					u16 hd = 0;
+					racescene_map_car(0, pos, &hd, fwd);
+					ulog("late 30 FPS slot, frame %d: %.1f ms -- the last frame's draw %.1f + GPU %.1f = %.1f, "
+					     "update %.1f (step %.1f, paging %.1f: %d built), at %.0f %.0f %.0f",
+					     frames, (double)total, (double)prevDraw, (double)gpu, (double)(prevDraw + gpu), (double)upd,
+					     (double)rs[0], (double)rs[1], made, (double)pos[0], (double)pos[1], (double)pos[2]);
+				}
+			}
+			prevDraw = draw;
+			if (racing) {
+				pathSum += work;
+				pathN++;
+				if (gpu > gpuMax)
+					gpuMax = gpu;
+			}
 			const bool want = g_frameLock && racing && frames > 30 && (locked ? workAvg < 32.5f : workAvg < 29.0f);
 			if (want != locked) {
 				locked = want;
@@ -20650,11 +20682,14 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		cpuMean += C3D_GetProcessingTime();
 		if (frames % 300 == 0) {
 			ulog("RaceStarter: frame %d -- CPU %.2f ms, GPU %.2f ms (300-frame means: CPU %.2f, GPU %.2f; "
-			     "%d%% at 30 FPS or better, %d%% locked, work mean %.1f ms)", frames,
+			     "%d%% at 30 FPS or better, %d%% locked, %d late while locked, work mean %.1f ms, "
+			     "draw + max(GPU, update) mean %.1f ms, slowest GPU %.1f)", frames,
 			     (double)C3D_GetProcessingTime(), (double)C3D_GetDrawingTime(), (double)(cpuMean / 300.0f),
-			     (double)(gpuMean / 300.0f), onTime / 3, lockedFrames / 3, (double)workAvg);
+			     (double)(gpuMean / 300.0f), onTime / 3, lockedFrames / 3, missed, (double)workAvg,
+			     (double)(pathN ? pathSum / (float)pathN : 0.0f), (double)gpuMax);
 			gpuMean = cpuMean = 0.0f;
-			onTime = lockedFrames = 0;
+			onTime = lockedFrames = missed = pathN = 0;
+			pathSum = gpuMax = 0.0f;
 		}
 		if (!paused && !post && !s_ld.up)
 			gpuprobe_frame(frames);
