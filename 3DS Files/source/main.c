@@ -20411,7 +20411,7 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	int missLogged = 0, missed = 0, pathN = 0;  // the late-slot lines this race; the 300-frame counts
 	float pathSum = 0.0f, gpuMax = 0.0f;  // the 300-frame sum of the measure; the slowest GPU
 	float prevDraw = 0.0f;  // the last frame's draw CPU, whose GPU finishes in this frame
-	u64 tBegun = 0;
+	u64 tBegun = 0, tSynced = 0;
 	while (aptMainLoop()) {
 		const u64 tA = svcGetSystemTick();
 		hidScanInput();
@@ -20554,7 +20554,11 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		stereo_set(stereo_frame(slider, &pxInf, &screen, &hudShift) && !s_ld.up);
 		racescene_set_stereo(pxInf, screen);
 		gpuwatch_stage("race C3D_FrameBegin (the last frame's GPU)");
-		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		// C3D_FrameBegin(C3D_FRAME_SYNCDRAW) in two steps (#80): the tick's wait, then the GPU's,
+		// so the late-slot count sees the GPU still busy at the tick.
+		C3D_FrameSync();
+		tSynced = svcGetSystemTick();
+		C3D_FrameBegin(0);
 		tBegun = svcGetSystemTick();
 		gpuwatch_stage("race draw");
 		C2D_TargetClear(s_topTarget, C2D_Color32(0, 0, 0, 255));
@@ -20627,17 +20631,21 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 			const bool racing = !s_ld.up && !paused && !post;
 			workAvg = workAvg > 0.0f ? workAvg + (work - workAvg) * 0.1f : work;
 			// The late slot's own figures: the last frame's draw CPU and its GPU, this frame's
-			// update; the player's place, to find the spot on the track.
-			if (locked && racing && total >= 35.0f) {
+			// update; the player's place, to find the spot on the track. Late: the GPU still busy
+			// at the 30 Hz tick (its picture missed the slot), or the CPU past the tick (a whole
+			// slot lost). Not "over 35 ms end to end": a draw 2 ms longer than the last one reads
+			// as 35.3 ms with the slot kept (2026-12-05 log: 26 of 46 such lines had draw + GPU at most 30 ms).
+			const float gpuWait = (float)(tBegun - tSynced) * k;
+			if (locked && racing && (gpuWait > 0.5f || total > 45.0f)) {
 				missed++;
 				if (missLogged < 300) {
 					missLogged++;
 					float pos[3] = {0, 0, 0}, fwd[3];
 					u16 hd = 0;
 					racescene_map_car(0, pos, &hd, fwd);
-					ulog("late 30 FPS slot, frame %d: %.1f ms -- the last frame's draw %.1f + GPU %.1f = %.1f, "
-					     "update %.1f (step %.1f, paging %.1f: %d built), at %.0f %.0f %.0f",
-					     frames, (double)total, (double)prevDraw, (double)gpu, (double)(prevDraw + gpu), (double)upd,
+					ulog("late 30 FPS slot, frame %d: %.1f ms, the GPU %.1f ms past the tick -- the last frame's draw %.1f + "
+					     "GPU %.1f = %.1f, update %.1f (step %.1f, paging %.1f: %d built), at %.0f %.0f %.0f",
+					     frames, (double)total, (double)gpuWait, (double)prevDraw, (double)gpu, (double)(prevDraw + gpu), (double)upd,
 					     (double)rs[0], (double)rs[1], made, (double)pos[0], (double)pos[1], (double)pos[2]);
 				}
 			}
