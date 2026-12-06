@@ -3993,6 +3993,12 @@ static struct {
 	u32 draws, idx;
 	u64 ticks;
 } s_pass[PP_N];
+// The current frame's and the last frame's own figures (#80): a late 30 FPS slot names what the
+// frame whose GPU ran late drew.
+static struct {
+	u32 draws, idx;
+	u64 ticks;
+} s_passCur[PP_N], s_passLast[PP_N];
 static Model3DStats s_passAt;
 static u64 s_passT;
 static int s_passFrames;
@@ -4009,6 +4015,9 @@ static void pass_mark(int p) {
 	s_pass[p].draws += m.draws - s_passAt.draws;
 	s_pass[p].idx += m.idx - s_passAt.idx;
 	s_pass[p].ticks += t - s_passT;
+	s_passCur[p].draws += m.draws - s_passAt.draws;
+	s_passCur[p].idx += m.idx - s_passAt.idx;
+	s_passCur[p].ticks += t - s_passT;
 	s_passAt = m;
 	s_passT = t;
 }
@@ -4031,6 +4040,22 @@ static void pass_log(void) {
 	s_passFrames = 0;
 }
 
+void racescene_last_frame_passes(char* b, int n) {
+	int o = 0;
+	u32 draws = 0, idx = 0;
+	b[0] = 0;
+	for (int p = 0; p < PP_N && o < n; p++) {
+		draws += s_passLast[p].draws;
+		idx += s_passLast[p].idx;
+		if (s_passLast[p].draws)
+			o += snprintf(b + o, n - o, "%s%s %u / %u / %.2f", o ? ", " : "", kPassName[p],
+				(unsigned)s_passLast[p].draws, (unsigned)(s_passLast[p].idx / 3),
+				(double)ticks_ms(s_passLast[p].ticks));
+	}
+	if (o < n)
+		snprintf(b + o, n - o, "; total %u / %u", (unsigned)draws, (unsigned)(idx / 3));
+}
+
 void racescene_set_stereo(float pxInf, float screen) {
 	s_stereoPxInf = pxInf;
 	s_stereoScreen = screen > 0.0f ? screen : STEREO_FOCUS_MIN;
@@ -4039,6 +4064,10 @@ void racescene_set_stereo(float pxInf, float screen) {
 void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second) {
 	if (!s_ready)
 		return;
+	if (!second) {
+		memcpy(s_passLast, s_passCur, sizeof(s_passLast));
+		memset(s_passCur, 0, sizeof(s_passCur));
+	}
 	pass_start();
 	carrender_set_grid(GFX(SHADOW) != 0);  // SHADOW 0: no grid, no neon (0x56dc30)
 	carrender_set_min_lod(GFX(CARLOD) == 0 ? 1 : 0);  // CarLOD 0: never LOD A (0x40a580)

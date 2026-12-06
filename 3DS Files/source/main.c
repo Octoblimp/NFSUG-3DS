@@ -20412,6 +20412,8 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	float pathSum = 0.0f, gpuMax = 0.0f;  // the 300-frame sum of the measure; the slowest GPU
 	float prevDraw = 0.0f;  // the last frame's draw CPU, whose GPU finishes in this frame
 	u64 tBegun = 0, tSynced = 0;
+	int steady = 0;      // racing frames in a row that took two vblanks (30 FPS) with the lock off
+	bool lateLast = false;  // the last frame was a late slot (the passes go on a burst's first)
 	while (aptMainLoop()) {
 		const u64 tA = svcGetSystemTick();
 		hidScanInput();
@@ -20647,7 +20649,15 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 					     "GPU %.1f = %.1f, update %.1f (step %.1f, paging %.1f: %d built), at %.0f %.0f %.0f",
 					     frames, (double)total, (double)gpuWait, (double)prevDraw, (double)gpu, (double)(prevDraw + gpu), (double)upd,
 					     (double)rs[0], (double)rs[1], made, (double)pos[0], (double)pos[1], (double)pos[2]);
+					if (!lateLast) {
+						char pb[400];
+						racescene_last_frame_passes(pb, sizeof pb);
+						ulog("  its frame's passes (draws / tris / CPU ms): %s", pb);
+					}
 				}
+				lateLast = true;
+			} else {
+				lateLast = false;
 			}
 			prevDraw = draw;
 			if (racing) {
@@ -20656,13 +20666,25 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 				if (gpu > gpuMax)
 					gpuMax = gpu;
 			}
-			const bool want = g_frameLock && racing && frames > 30 && (locked ? workAvg < 32.5f : workAvg < 29.0f);
+			// Also on when the frames already take two vblanks each (hardware log, 2026-12-05 #3:
+			// 100% at 30 FPS with the lock off most of the race, the work mean at 33.4 ms -- with
+			// the lock off the draw read ~5 ms longer than with it on at the same spot, so the
+			// measure never fell under 29). Locking those changes no frame's length; it only
+			// keeps a quick one from showing after one vblank. Locked, the measure is the draw's
+			// own and turns it off past 32.5.
+			steady = !locked && racing && total > 30.0f && total < 36.0f ? steady + 1 : 0;
+			const bool want = g_frameLock && racing && frames > 30 &&
+			                  (locked ? workAvg < 32.5f : (workAvg < 29.0f || steady >= 45));
 			if (want != locked) {
 				locked = want;
 				C3D_FrameRate(locked ? 30.0f : 60.0f);
 				if (lockSwitches++ < 20)
 					ulog("RaceStarter: frame %d -- %s (work mean %.1f ms)", frames,
 					     locked ? "locked to 30 FPS" : "the 30 FPS lock off", (double)workAvg);
+				// The steady rule's lock starts its measure afresh: the mean carried over is the
+				// lock-off one (33.4 ms) and would turn the lock off again the next frame.
+				if (locked && workAvg >= 29.0f)
+					workAvg = 29.0f;
 			}
 			if (locked)
 				lockedFrames++;

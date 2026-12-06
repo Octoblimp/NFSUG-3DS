@@ -64,6 +64,9 @@ void racescene_finish_release(void);
 // the sounds' ambience (out[5]: the world objects' sounds and ambstream) and ugengine_update
 // (out[6]).
 void racescene_frame_ms(float out[7]);
+// PORT (#80): the frame before this one's passes (draws / tris / CPU ms, both eyes), for the
+// late 30 FPS slot lines: that frame's GPU is the one that ran late.
+void racescene_last_frame_passes(char* b, int n);
 // PORT, a test hook (nfsug_config.txt DebugFinishRace): `secs` > 0 after GO the race ends as
 // SimulateRaceFinish ends it. Set after racescene_load.
 void racescene_debug_finish_after(float secs);
