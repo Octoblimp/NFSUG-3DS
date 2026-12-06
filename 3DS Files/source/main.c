@@ -63,6 +63,7 @@
 #include "quickrace.h"
 #include "cardamage.h"
 #include "racescene.h"
+#include "framepace.h"
 #include "trackworld.h"
 #include "brandom.h"
 #include "trackinfo.h"
@@ -20412,7 +20413,8 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 	float pathSum = 0.0f, gpuMax = 0.0f;  // the 300-frame sum of the measure; the slowest GPU
 	float prevDraw = 0.0f;  // the last frame's draw CPU, whose GPU finishes in this frame
 	u64 tBegun = 0, tSynced = 0;
-	int steady = 0;      // racing frames in a row that took two vblanks (30 FPS) with the lock off
+	u32 tickPrev = 0;       // citro3d's tick counter at the last C3D_FrameSync
+	bool lockedPrev = false;  // locked through the whole last frame (its tick count is the lock's)
 	bool lateLast = false;  // the last frame was a late slot (the passes go on a burst's first)
 	while (aptMainLoop()) {
 		const u64 tA = svcGetSystemTick();
@@ -20560,8 +20562,12 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		// so the late-slot count sees the GPU still busy at the tick.
 		C3D_FrameSync();
 		tSynced = svcGetSystemTick();
+		const u32 tick = C3D_FrameCounter(0);
+		const u32 ticks = tickPrev ? tick - tickPrev : 1;  // 1: on time; 2+: a whole tick lost
+		tickPrev = tick;
 		C3D_FrameBegin(0);
 		tBegun = svcGetSystemTick();
+		framepace_wait_ticks_take();  // this frame's present wait only (below)
 		gpuwatch_stage("race draw");
 		C2D_TargetClear(s_topTarget, C2D_Color32(0, 0, 0, 255));
 		C2D_TargetClear(s_botTarget, C2D_Color32(0, 0, 0, 255));
@@ -20627,7 +20633,12 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 			// PORT (#80): the lock's measure, the waits left out: the draw's CPU plus the larger of
 			// the GPU (the last frame's, finished in this one's C3D_FrameBegin) and the update.
 			const float upd = (float)(tE - tA) * k;
-			const float draw = (float)(tG - tBegun) * k;
+			// Less the present wait (framepace.c: C3D_FrameEnd holds the display transfer until
+			// the last frame's swap is on screen). Hardware log, 2026-12-05 #4: with the GPU done
+			// just past a tick, the draw waited to the next vblank -- every such frame read
+			// draw + GPU = 33.4 ms, so the measure never fell under 29 and the lock stayed off.
+			const float paceWait = (float)framepace_wait_ticks_take() * k;
+			const float draw = (float)(tG - tBegun) * k - paceWait;
 			const float gpu = C3D_GetDrawingTime();
 			const float work = draw + (gpu > upd ? gpu : upd);
 			const bool racing = !s_ld.up && !paused && !post;
@@ -20638,17 +20649,21 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 			// slot lost). Not "over 35 ms end to end": a draw 2 ms longer than the last one reads
 			// as 35.3 ms with the slot kept (2026-12-05 log: 26 of 46 such lines had draw + GPU at most 30 ms).
 			const float gpuWait = (float)(tBegun - tSynced) * k;
-			if (locked && racing && (gpuWait > 0.5f || total > 45.0f)) {
+			// Late: citro3d's 30 Hz counter moved twice or more since the last frame's wait, a
+			// slot with no new picture. Not "the GPU busy at the tick": done a little past it,
+			// its swap shows at the next vblank and the frames stay an even 33.4 ms apart, one
+			// vblank behind (the 2026-12-05 #4 log: 58 such "late" frames each exactly 33.4 ms).
+			if (locked && lockedPrev && racing && ticks > 1) {
 				missed++;
 				if (missLogged < 300) {
 					missLogged++;
 					float pos[3] = {0, 0, 0}, fwd[3];
 					u16 hd = 0;
 					racescene_map_car(0, pos, &hd, fwd);
-					ulog("late 30 FPS slot, frame %d: %.1f ms, the GPU %.1f ms past the tick -- the last frame's draw %.1f + "
-					     "GPU %.1f = %.1f, update %.1f (step %.1f, paging %.1f: %d built), at %.0f %.0f %.0f",
-					     frames, (double)total, (double)gpuWait, (double)prevDraw, (double)gpu, (double)(prevDraw + gpu), (double)upd,
-					     (double)rs[0], (double)rs[1], made, (double)pos[0], (double)pos[1], (double)pos[2]);
+					ulog("late 30 FPS slot, frame %d: %.1f ms, %u ticks, the GPU %.1f ms past the tick -- the last frame's draw %.1f + "
+					     "GPU %.1f = %.1f, update %.1f (step %.1f, paging %.1f: %d built), present wait %.1f, at %.0f %.0f %.0f",
+					     frames, (double)total, (unsigned)ticks, (double)gpuWait, (double)prevDraw, (double)gpu, (double)(prevDraw + gpu), (double)upd,
+					     (double)rs[0], (double)rs[1], made, (double)paceWait, (double)pos[0], (double)pos[1], (double)pos[2]);
 					if (!lateLast) {
 						char pb[400];
 						racescene_last_frame_passes(pb, sizeof pb);
@@ -20666,25 +20681,14 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 				if (gpu > gpuMax)
 					gpuMax = gpu;
 			}
-			// Also on when the frames already take two vblanks each (hardware log, 2026-12-05 #3:
-			// 100% at 30 FPS with the lock off most of the race, the work mean at 33.4 ms -- with
-			// the lock off the draw read ~5 ms longer than with it on at the same spot, so the
-			// measure never fell under 29). Locking those changes no frame's length; it only
-			// keeps a quick one from showing after one vblank. Locked, the measure is the draw's
-			// own and turns it off past 32.5.
-			steady = !locked && racing && total > 30.0f && total < 36.0f ? steady + 1 : 0;
-			const bool want = g_frameLock && racing && frames > 30 &&
-			                  (locked ? workAvg < 32.5f : (workAvg < 29.0f || steady >= 45));
+			lockedPrev = locked;
+			const bool want = g_frameLock && racing && frames > 30 && (locked ? workAvg < 32.5f : workAvg < 29.0f);
 			if (want != locked) {
 				locked = want;
 				C3D_FrameRate(locked ? 30.0f : 60.0f);
 				if (lockSwitches++ < 20)
 					ulog("RaceStarter: frame %d -- %s (work mean %.1f ms)", frames,
 					     locked ? "locked to 30 FPS" : "the 30 FPS lock off", (double)workAvg);
-				// The steady rule's lock starts its measure afresh: the mean carried over is the
-				// lock-off one (33.4 ms) and would turn the lock off again the next frame.
-				if (locked && workAvg >= 29.0f)
-					workAvg = 29.0f;
 			}
 			if (locked)
 				lockedFrames++;
