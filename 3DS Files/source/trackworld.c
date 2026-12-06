@@ -1146,6 +1146,11 @@ void trackworld_set_lod_swap(bool on) {
 void trackworld_set_lod_view(const float eye[3], float H) {
 	memcpy(s_lodEye, eye, sizeof(s_lodEye));
 	s_lodScale = H > 1.0f ? LOD_H / H : 1.0f;
+	// PORT (#80, NFSUG-3DS): the bands reach at most twice as far as at LOD_H's view. The jump
+	// camera's 20-degree zoom (g_InitJumpZoom) put them 4.8 x out, the far city at full detail:
+	// GPU 26.7 ms + draw 8.8 there on hardware (2026-12-05), the 30 FPS slot missed.
+	if (s_lodScale < 0.5f)
+		s_lodScale = 0.5f;
 	s_lodView = true;
 }
 

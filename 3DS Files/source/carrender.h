@@ -29,7 +29,8 @@ float carrender_ride_height(const CarRender* cr);
 // (0x80163908): 0 when `pos` is more than 3 m behind the camera's plane (`eye`, unit `fwd`), else
 // (int)(3 H / (dist - 3)), or (int)(2 H) when dist - 3 <= 1.5; `H` is CalculateH (0x80005654),
 // 256 / tan(fov / 2). The LOD walks CarBodyLodSwapSize (0x8028366c: 120, 45, 20, 0); a car of
-// 3 px or fewer is not drawn. A LOD the build lacks draws the one above it. Returns the size.
+// 3 px or fewer is not drawn. A LOD the build lacks draws the one above it. Returns the size the
+// swaps used: the 3DS top screen's, half the PC figure (#80).
 // The front end never calls it: its cars draw LOD A.
 int carrender_pick_lod(CarRender* cr, float H, const float eye[3], const float fwd[3], const float pos[3]);
 // The LOD carrender_pick_lod chose (0..3; -1 not drawn), for the log.

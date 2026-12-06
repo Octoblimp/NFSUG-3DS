@@ -206,12 +206,17 @@ int carrender_pick_lod(CarRender* cr, float H, const float eye[3], const float f
 		px = dist > radius * 0.5f ? (int)(radius * H / dist) : (int)(H + H);
 	}
 	// Render: CarBodyLodSwapSize (0x8028366c), capped at 3; 3 px or fewer is not drawn.
+	// PORT (#80, NFSUG-3DS): the swap sizes are the PC's, on its 480 lines; the top screen has 240,
+	// so a car there is half the pixels the figure says. The swaps take the 3DS's size (px / 2):
+	// the start's pack had all four racers at LOD B, GPU 25.5 + draw 9.7 ms on hardware
+	// (2026-12-05), the 30 FPS slot missed. The cull keeps the figure (no earlier pop-out).
 	static const int swap[4] = { 120, 45, 20, 0 };
+	const int lodPx = px / 2;
 	int lod = s_minLod;
-	while (lod < 3 && px < swap[lod])
+	while (lod < 3 && lodPx < swap[lod])
 		lod++;
 	cr->lod = px <= 3 ? -1 : lod;
-	return px;
+	return lodPx;
 }
 
 int carrender_lod(const CarRender* cr) {
