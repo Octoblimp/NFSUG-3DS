@@ -4163,7 +4163,15 @@ void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second) {
 	if (s_env && s_car[0] && GFX(ENVMAP) > 0) {
 		const float envEye[3] = { s_carOrigin[0][0], s_carOrigin[0][1], s_carOrigin[0][2] + 0.95f };
 		if (!second) {
-			envmap_set_level(GFX(ENVMAP));
+			// PORT: in 3-D every other pass is drawn twice, so ENVMAP 3 (all six faces every
+			// frame, ~25k more triangles than 2) takes the GameCube's schedule (level 2).
+			const int lvl = eyeSide != 0 && GFX(ENVMAP) > 2 ? 2 : GFX(ENVMAP);
+			static int s_envLogged = -1;
+			if (lvl != GFX(ENVMAP) && s_envLogged != lvl) {
+				rlog("env map: ENVMAP %d drawn at level %d in 3-D", GFX(ENVMAP), lvl);
+				s_envLogged = lvl;
+			}
+			envmap_set_level(lvl);
 			envmap_render_with(s_env, draw_env_face, NULL, eye, envEye);
 		}
 		float viewRot[3][3];
