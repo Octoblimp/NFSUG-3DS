@@ -8,6 +8,11 @@
  *   2. hits a wall at 20 degrees -- it must slide along, keeping most of its speed along the wall;
  *   3. leaves the car at rest on the road (and then drives it straight away from the wall) -- no
  *      contacts at all, and the state bit-identical to carsim_update's;
+ *   4. at the 3DS's race frame (1/12 s) at 120 mph, head-on and at 30 degrees, in racescene.c
+ *      cars_step's coll_world_substeps steps -- never through;
+ *   5. (race 1003) the construction site's walls at 6..89 degrees, 95 / 120 mph, 0.1 s frames: one
+ *      step a frame grazes through polygon 4 into the pocket behind it (the v0.6.0 tester's stuck
+ *      car), the substeps never go through or crowbar-fail;
  * checking the state for NaNs throughout, and that the hull's vertex +0xc indices are their own
  * positions (GJKPolytope::GetSPImpl returns them).
  *
@@ -220,7 +225,14 @@ static bool corridor_clear(const TrackPolygon* t, const float m[3], const float 
 	return true;
 }
 
+static int find_walls_at(Wall* out, int room, const float* near, float reach);
 static int find_walls(Wall* out, int room) {
+	return find_walls_at(out, room, NULL, 0.0f);
+}
+
+// near != NULL: walls whose base middle is within `reach` (2D) of near, >= 2 m long and >= 0.5 m
+// tall with level road 1-4 m in front (a barrier, not a building), no corridor check.
+static int find_walls_at(Wall* out, int room, const float* near, float reach) {
 	int n = 0;
 	const int np = topo_poly_count();
 	for (int r = 0; r < np && n < room; r++) {
@@ -249,19 +261,31 @@ static int find_walls(Wall* out, int room) {
 		if (nb < 2)
 			continue;
 		const float len = hypotf(b1[0] - b0[0], b1[1] - b0[1]);
-		if (len < 5.0f)
+		if (len < (near ? 2.0f : 5.0f))
 			continue;
 		const float m[3] = {(b0[0] + b1[0]) * 0.5f, (b0[1] + b1[1]) * 0.5f, zmin};
+		if (near && hypotf(m[0] - near[0], m[1] - near[1]) > reach)
+			continue;
 		for (int si = 0; si < 2; si++) {
 			const float s = si ? -1.0f : 1.0f;
-			float z;
-			if (!road_in_front(&t, m, s, 1.0f, 14.0f, &z))
+			float z, mr[3] = {m[0], m[1], m[2]};
+			if (near) {  // a wall that goes on below the road: the road's height 2 m out
+				TopoCoord tc;
+				topo_coord_init(&tc);
+				const float q[3] = {m[0] + t.n[0] * s * 2.0f, m[1] + t.n[1] * s * 2.0f, zmax};
+				bool hit = false;
+				const float e = topo_get_elevation(&tc, q, NULL, NULL, &hit);
+				if (!hit || e < zmin || e > zmax)
+					continue;
+				mr[2] = e;
+			}
+			if (!road_in_front(&t, mr, s, 1.0f, near ? 4.0f : 14.0f, &z))
 				continue;
-			if (zmax - z < 1.5f)
+			if (zmax - z < (near ? 0.5f : 1.5f))
 				continue;
 			const float tn[3] = {(b1[0] - b0[0]) / len, (b1[1] - b0[1]) / len, 0.0f};
 			const float mz[3] = {m[0], m[1], z};
-			if (!corridor_clear(&t, mz, tn, s, len, 3.0f, 14.0f))
+			if (!near && !corridor_clear(&t, mz, tn, s, len, 3.0f, 14.0f))
 				continue;
 			Wall* wl = &out[n++];
 			wl->t = t;
@@ -414,8 +438,8 @@ typedef struct {
 	float firstNormal[3];
 } RunResult;
 
-static RunResult run(const Wall* wl, const float start[3], const float dir[3], float speed, float secs, bool coll,
-                     float throttle, bool verbose) {
+static RunResult run_dt(const Wall* wl, const float start[3], const float dir[3], float speed, float secs, bool coll,
+                        float throttle, bool verbose, float dt, bool split) {
 	RunResult r;
 	memset(&r, 0, sizeof r);
 	r.minSide = r.minHull = 1e30f;
@@ -429,15 +453,39 @@ static RunResult run(const Wall* wl, const float start[3], const float dir[3], f
 	CarSimInput in;
 	memset(&in, 0, sizeof in);
 	in.throttle = throttle;
-	const float dt = 1.0f / 60.0f;
-	const int frames = (int)(secs * 60.0f + 0.5f);
+	const int frames = (int)(secs / dt + 0.5f);
 	for (int f = 0; f < frames; f++) {
+		int n = 1;
+		if (coll && split) {  // racescene.c cars_step's steps
+			CwCarStep cs[CW_MAX_CARS];
+			memset(cs, 0, sizeof cs);
+			cs[0].sim = c;
+			n = coll_world_substeps(cs, dt);
+		}
+		CwStats sum;  // the frame's, over its steps
+		memset(&sum, 0, sizeof sum);
 		if (coll)
-			coll_car_world_step(&s_coll, c, &in, probe, &s_probeCoord, dt);
+			for (int i = 0; i < n; i++) {
+				coll_car_world_step(&s_coll, c, &in, probe, &s_probeCoord, dt / (float)n);
+				const CwStats* q = &s_coll.stats;
+				if (q->contacts && !sum.contacts) {
+					sum.lastT = q->lastT;
+					memcpy(sum.lastNormal, q->lastNormal, sizeof sum.lastNormal);
+				}
+				sum.tests += q->tests;
+				sum.contacts += q->contacts;
+				sum.resolutions += q->resolutions;
+				sum.crowbarFails += q->crowbarFails;
+				if (q->resolutions)
+					sum.lastRec = q->lastRec;
+				sum.bodies = q->bodies > sum.bodies ? q->bodies : sum.bodies;
+				sum.witnesses = q->witnesses > sum.witnesses ? q->witnesses : sum.witnesses;
+				sum.maxJ = q->maxJ > sum.maxJ ? q->maxJ : sum.maxJ;
+			}
 		else
 			carsim_update(c, &in, probe, &s_probeCoord, dt);
 		check_nan(c, coll ? "with collisions" : "without collisions");
-		if (coll && s_coll.stats.resolutions == 0)
+		if (coll && s_coll.stats.resolutions == 0 && dt < 0.02f)  // the 60 Hz runs (the slow ones test tunnelling)
 			check_gjk(&s_coll);
 		const float sd = wall_side(wl, c->pos), hs = hull_side(wl, c);
 		// Only while the CG is beside the wall's own stretch.
@@ -450,7 +498,7 @@ static RunResult run(const Wall* wl, const float start[3], const float dir[3], f
 				r.minHull = hs;
 		}
 		if (coll) {
-			const CwStats* st = &s_coll.stats;
+			const CwStats* st = &sum;
 			if (st->contacts && r.firstContactFrame < 0) {
 				r.firstContactFrame = f;
 				r.firstT = st->lastT;
@@ -485,6 +533,11 @@ static RunResult run(const Wall* wl, const float start[3], const float dir[3], f
 	r.vtAfter = dot3(c->v, wl->tan);
 	r.speedAfter = sqrtf(dot3(c->v, c->v));
 	return r;
+}
+
+static RunResult run(const Wall* wl, const float start[3], const float dir[3], float speed, float secs, bool coll,
+                     float throttle, bool verbose) {
+	return run_dt(wl, start, dir, speed, secs, coll, throttle, verbose, 1.0f / 60.0f, false);
 }
 
 static void print_result(const char* tag, const RunResult* r, bool coll) {
@@ -641,6 +694,83 @@ int main(int argc, char** argv) {
 		const bool gok = c.contacts > 0 && c.minSide > 0.0f && c.vnAfter > -1.0f && c.vtAfter > 0.6f * c.vtBefore;
 		glancePass += gok;
 		expect(gok, "glancing: contacts, never through, slides on with >60% of its speed along the wall");
+	}
+
+	// 4. The 3DS's race frame (12 FPS, 1/12 s): head-on at 120 mph and at 30 degrees, as one
+	// collision step a frame (the hardware's v0.6.0: through the barrier) and as cars_step's
+	// coll_world_substeps steps (never through).
+	const float mph120 = 53.645f, slow = 1.0f / 12.0f;
+	int oneThrough = 0, splitPass = 0, splitTried = 0;
+	for (int wi = 0; wi < nw && splitTried < 6; wi++) {
+		const Wall* wl = &walls[wi];
+		const float into[3] = {-wl->t.n[0] * wl->s, -wl->t.n[1] * wl->s, 0.0f};
+		const float il = hypotf(into[0], into[1]);
+		const float dir[3] = {into[0] / il, into[1] / il, 0.0f};
+		for (int k = 0; k < 2; k++) {
+			const float ang = (k ? 30.0f : 90.0f) * 3.14159265f / 180.0f;
+			const float g[3] = {dir[0] * sinf(ang) + wl->tan[0] * cosf(ang),
+			                    dir[1] * sinf(ang) + wl->tan[1] * cosf(ang), 0.0f};
+			const float out = k ? 4.0f : 12.0f, back = k ? out / tanf(ang) : 0.0f;
+			const float gs[3] = {wl->base[0] - dir[0] * out - wl->tan[0] * back,
+			                     wl->base[1] - dir[1] * out - wl->tan[1] * back, wl->base[2]};
+			float zs;
+			if (k && !road_in_front(&wl->t, gs, wl->s, 0.0f, 0.0f, &zs))
+				continue;
+			printf("\nwall %d, %s at 120 mph, 1/12 s frames:\n", wi, k ? "30 degrees" : "head-on");
+			RunResult a = run_dt(wl, gs, g, mph120, 2.0f, true, 0.0f, false, slow, false);
+			print_result("one step a frame", &a, true);
+			RunResult b = run_dt(wl, gs, g, mph120, 2.0f, true, 0.0f, false, slow, true);
+			print_result("coll_world_substeps", &b, true);
+			oneThrough += a.minSide <= 0.0f;
+			splitTried++;
+			const bool ok = b.contacts > 0 && b.minSide > 0.0f && b.vnAfter > -1.0f;
+			splitPass += ok;
+			expect(ok, "1/12 s frames in coll_world_substeps steps: contacts, the CG never crosses the plane");
+		}
+	}
+	printf("\n1/12 s frames at 120 mph: one step a frame through %d / %d, coll_world_substeps held %d / %d\n",
+	       oneThrough, splitTried, splitPass, splitTried);
+
+	// 5. Race 1003's construction site, where the hardware's v0.6.0 went through a barrier at
+	// (1494, 62) -- grazing polygon 4 at 95 mph, into the pocket behind it: every wall within 25 m
+	// (not the 4 m pillars) at 6..89 degrees, 95 and 120 mph, full throttle, 0.1 s frames (the
+	// hardware's slowest). One step a frame goes through polygon 4 at 6 degrees; the steps never.
+	if (strcmp(track, "1003") == 0) {
+		static Wall bar[32];
+		const float site[2] = {1494.0f, 62.0f};
+		const int nb = find_walls_at(bar, 32, site, 25.0f);
+		int through1 = 0, throughN = 0, tried = 0;
+		for (int wi = 0; wi < nb; wi++) {
+			const Wall* wl = &bar[wi];
+			const float into[3] = {-wl->t.n[0] * wl->s, -wl->t.n[1] * wl->s, 0.0f};
+			const float il = hypotf(into[0], into[1]);
+			const float dir[3] = {into[0] / il, into[1] / il, 0.0f};
+			printf("\nconstruction site barrier %d (record %d, terrain %d): base (%.1f, %.1f, %.2f), %.1f m long, %.1f m "
+			       "tall\n", wi, wl->t.rec, wl->t.terrain, wl->base[0], wl->base[1], wl->base[2], wl->len, wl->top);
+			if (wl->len < 10.0f)  // the site's 4 m pillars: no clear run-up
+				continue;
+			static const float angs[] = {6.0f, 10.0f, 20.0f, 45.0f, 89.0f}, speeds[] = {42.6f, 53.645f};
+			for (int k = 0; k < 10; k++) {
+				const float deg = angs[k % 5], sp = speeds[k / 5];
+				const float ang = deg * 3.14159265f / 180.0f;
+				const float g[3] = {dir[0] * sinf(ang) + wl->tan[0] * cosf(ang),
+				                    dir[1] * sinf(ang) + wl->tan[1] * cosf(ang), 0.0f};
+				const float out = 4.0f, back = out / tanf(ang);
+				const float gs[3] = {wl->base[0] - dir[0] * out - wl->tan[0] * back,
+				                     wl->base[1] - dir[1] * out - wl->tan[1] * back, wl->base[2]};
+				RunResult a = run_dt(wl, gs, g, sp, 1.0f, true, 1.0f, false, 0.1f, false);
+				RunResult b = run_dt(wl, gs, g, sp, 1.0f, true, 1.0f, false, 0.1f, true);
+				tried++;
+				through1 += a.minSide <= 0.0f;
+				throughN += b.minSide <= 0.0f || b.crowbarFails > 0;
+				printf("  %3.0f mph %2.0f degrees: one step a frame CG %+.2f m (crowbar failures %d), coll_world_substeps CG "
+				       "%+.2f m (crowbar failures %d)\n", sp * 2.23694f, deg, a.minSide, a.crowbarFails, b.minSide,
+				       b.crowbarFails);
+			}
+		}
+		printf("\nconstruction site, 95 and 120 mph, 0.1 s frames: %d barriers; through one step a frame %d / %d, "
+		       "coll_world_substeps %d / %d\n", nb, through1, tried, throughN, tried);
+		expect(tried > 0 && throughN == 0, "construction site: coll_world_substeps never through a barrier, no crowbar failure");
 	}
 
 	// 3. At rest on the road beside the first wall, parallel to it with the CG 1.5 m out (the hull's

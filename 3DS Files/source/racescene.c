@@ -3126,9 +3126,51 @@ static void cars_step(float dt, const CarSimInput* pin, bool opp) {
 		traffic_steps(st);  // car slots RACE_MAX_CARS.. by each traffic car's mover
 	drafts_update(st);
 	const u64 t0 = svcGetSystemTick();
-	smokeable_pre_step(&s_big->coll, st, dt);  // ConvertToSmokeable: the virgins the cars reach
-	coll_world_multi_step(&s_big->coll, st, dt);
-	smokeable_update(&s_big->coll, dt, s_sim.pos);  // Smokeable::Move
+	// PORT: a long frame in steps no car crosses more than CW_STEP_REACH in (collworld.h): one
+	// step of a 3DS race frame let the player through the construction site's barrier. The logs
+	// below read the frame's contacts, so each step's stats are gathered into the last's.
+	if (dt > 0.1f)
+		dt = 0.1f;  // as coll_world_multi_step
+	const int n = coll_world_substeps(st, dt);
+	const float sdt = dt / (float)n;
+	CwStats ws0, cs0[CW_MAX_CARS];
+	for (int i = 0; i < n; i++) {
+		smokeable_pre_step(&s_big->coll, st, sdt);  // ConvertToSmokeable: the virgins the cars reach
+		coll_world_multi_step(&s_big->coll, st, sdt);
+		smokeable_update(&s_big->coll, sdt, s_sim.pos);  // Smokeable::Move
+		CwStats* ws = &s_big->coll.stats;
+		if (i == 0) {
+			ws0 = *ws;
+			for (int k = 0; k < CW_MAX_CARS; k++)
+				cs0[k] = s_big->coll.car[k].stats;
+			continue;
+		}
+		for (int k = -1; k < CW_MAX_CARS; k++) {  // -1: the world's
+			CwStats* sum = k < 0 ? &ws0 : &cs0[k];
+			const CwStats* now = k < 0 ? ws : &s_big->coll.car[k].stats;
+			sum->tests += now->tests;
+			sum->contacts += now->contacts;
+			sum->crowbarFails += now->crowbarFails;
+			if (now->resolutions) {
+				sum->resolutions += now->resolutions;
+				sum->carHits += now->carHits;
+				sum->lastT = now->lastT;
+				sum->lastRec = now->lastRec;
+				sum->lastOther = now->lastOther;
+				memcpy(sum->lastNormal, now->lastNormal, sizeof sum->lastNormal);
+				memcpy(sum->lastJ, now->lastJ, sizeof sum->lastJ);
+			}
+			if (now->maxJ > sum->maxJ)
+				sum->maxJ = now->maxJ;
+			sum->bodies = now->bodies;
+			sum->witnesses = now->witnesses;
+		}
+	}
+	if (n > 1) {
+		s_big->coll.stats = ws0;
+		for (int k = 0; k < CW_MAX_CARS; k++)
+			s_big->coll.car[k].stats = cs0[k];
+	}
 	s_prof.sim += svcGetSystemTick() - t0;
 	// PORT: the log takes the first frame of each run of car-vs-car contact frames.
 	static bool s_hitWas;

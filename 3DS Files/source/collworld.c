@@ -2009,6 +2009,25 @@ static bool hull_ok(const CwCar* k) {
 	return hull && (hull->type == COLL_PRIM_POLYTOPE || hull->type == COLL_PRIM_BOX);
 }
 
+int coll_world_substeps(const CwCarStep step[CW_MAX_CARS], float dt) {
+	if (!(dt > 0.0f))
+		return 1;
+	if (dt > 0.1f)
+		dt = 0.1f;  // as coll_world_multi_step
+	float top = 0.0f;
+	for (int s = 0; s < CW_MAX_CARS; s++) {
+		const CarSim* c = step[s].sim;
+		if (!c)
+			continue;
+		// The CG's speed and the hull's ends' swing (a spun car, its 2.5 m from the CG).
+		const float sp = sqrtf(dot3(c->v, c->v)) + sqrtf(dot3(c->w, c->w)) * 2.5f;
+		if (sp > top)  // NaN never passes
+			top = sp;
+	}
+	const int n = (int)ceilf(top * dt / CW_STEP_REACH);
+	return n < 1 ? 1 : n > CW_MAX_SUBSTEPS ? CW_MAX_SUBSTEPS : n;
+}
+
 // PORT: World::DoTimestep's order for every car in `step` (collworld.h).
 void coll_world_multi_step(CollWorld* w, const CwCarStep step[CW_MAX_CARS], float dt) {
 	if (!(dt > 0.0f))

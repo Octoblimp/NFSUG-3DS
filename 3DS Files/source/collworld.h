@@ -305,6 +305,13 @@ void coll_world_reset_car(CollWorld* w, int slot);
 // One frame of every car in `step` (indexed by slot) with collisions; see the top of this file.
 // A slot with no body or no hull that has a sim still moves, without collisions.
 void coll_world_multi_step(CollWorld* w, const CwCarStep step[CW_MAX_CARS], float dt);
+// PORT: how many coll_world_multi_step calls of dt / n a frame of `dt` takes. Retail steps the
+// world at 60 Hz, under a metre a step at race speed; a 3DS race frame (12-15 FPS) as one step
+// moves a car 4 m and more, past a barrier's wafer before any test sees it. So no car in `step`
+// moves more than CW_STEP_REACH a step (at most CW_MAX_SUBSTEPS).
+#define CW_STEP_REACH 0.75f
+#define CW_MAX_SUBSTEPS 8
+int coll_world_substeps(const CwCarStep step[CW_MAX_CARS], float dt);
 // NFSUG-3DS (#107): smokeable `i` (0..CW_MAX_SMOKE-1) gone: its witnesses and Collisions dropped,
 // the slot free.
 void coll_world_smoke_free(CollWorld* w, int i);
