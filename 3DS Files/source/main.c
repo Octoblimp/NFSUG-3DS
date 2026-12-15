@@ -6448,9 +6448,13 @@ static bool run_rims_brand(C3D_RenderTarget* top, C3D_RenderTarget* bot, const c
 // 0x8011e5d4, IsRimStyleLocked 0x8011e628, GetStockRim 0x8011e794, ctor 0x8011e7dc,
 // ScrollPickables 0x8011ee2c, AddPickable 0x8011ef4c, MoveForwardPackage 0x8011f030,
 // MoveBackPackage 0x8011f088, RedrawHeading 0x8011f1a0, NotificationMessage 0x8011f510.
-// r13-0x71cc is read in five places and written nowhere, so it is 0: A always goes on to
-// MU_GarageRimsBrowser.fng (the sizes), PartsPriceGroup and RimsSizeIcon stay hidden, and the
-// install / buy dialogs and +0x84 (back to the brands after an install) are never reached.
+// r13-0x71cc is read in five places and written nowhere on GC (0: A goes on to
+// MU_GarageRimsBrowser.fng, the sizes). The PC's (0x6f88a8, five reads in 0x50d500..0x50e3e9) is 1
+// in .data: each style is listed at the size its level gives for the car's fit (level 4: fit - 6,
+// else fit + level - 9), the price and the size icon show, and A installs or buys from here
+// (IsInstallingPart 0x8011f8a0, IsBuyingPart 0x8011f9c0, CanPlayerPurchasePart 0x8011f800), then
+// +0x84 switches back to the brands. The port follows the PC (RIMS_SIZE_BY_LEVEL): with the GC's
+// rule the PC's data lists no style at all for most cars (the stock wheel's size fits no rim).
 // Not yet: the career's newly-unlocked level (UnlockTeller::GetNewlyUnlockedPartLevel 0x801ba0d0,
 // mode 1 only).
 
@@ -6458,6 +6462,7 @@ static bool run_rims_brand(C3D_RenderTarget* top, C3D_RenderTarget* bot, const c
 #define RS_PRICE_G 0x7C5A7469u  // PartsPriceGroup
 #define RS_SIZE    0xC53843DEu  // RimsSizeIcon
 #define RS_MAX 20               // the package's thumbnails
+#define RIMS_SIZE_BY_LEVEL 1    // the PC's 0x6f88a8 (GC r13-0x71cc 0)
 #define RIM_SIZE_ATTR  0xEB0101E2u // the rim's size in inches (GetRimSizeIconHash's)
 #define RIM_STYLE_ATTR 0x10C98090u // the style hash, also its thumbnail's texture
 #define RIM_FIT_ATTR   0xCE7D8DB5u // matched against the car type's +0xdc byte
@@ -6473,6 +6478,7 @@ static struct {
 	TScroller ts;          // +0x48
 	RsPickable pick[RS_MAX];
 	int count, cur;        // +0x40 list, +0x3c current
+	bool installed;        // +0x84: back to the brands on the next tick
 	bool done;
 	const char* to;
 } s_rs;
@@ -6481,6 +6487,10 @@ static struct {
 // after a back).
 static u32 s_lastRimStyle;
 static u32 s_rimStyle = 0xFFFFFFFFu;
+
+static u32 rim_size_icon_hash(int size);
+static bool rm_is_buying(const CarPart* p);
+static void rims_brand_owned(u32 brand);
 
 static s8 rim_attr_i(const CarPart* p, u32 attr) {
 	return (s8)cp_attr(p, attr, 0); // GetAppliedAttributeIParam, a char
@@ -6554,8 +6564,43 @@ static void rs_redraw_heading(void) {
 		snprintf(suffix, sizeof suffix, " (%s)", lang_text(0xED56BE1Fu));
 	const char* name = c->name[0] ? c->name : lang_text(cp_hash_seeded("_NAME", c->style));
 	fe_printf_at(fe_find_object(RS_HEADING), "%s%s", name, suffix);
-	fe_set_visible(RS_PRICE_G, false);
-	fe_set_visible(RS_SIZE, false);
+	if (!RIMS_SIZE_BY_LEVEL) {
+		fe_set_visible(RS_PRICE_G, false);
+		fe_set_visible(RS_SIZE, false);
+		return;
+	}
+	// 0x8011f378: the locked icon, the size icon, the level message, the price (not with the
+	// +0xef64 word, in Customize or once bought).
+	fe_set_visible(0xA8A3681Au, rs_locked(c->part));
+	const u32 icon = rim_size_icon_hash(rim_attr_i(c->part, RIM_SIZE_ATTR));
+	fe_set_visible(RS_SIZE, icon != 0);
+	const int o = fe_find_object(RS_SIZE);
+	if (icon && o >= 0)
+		g_texSet[o] = icon;
+	hbb_send(gmgr_msg_for_upgrade_level(c->part->level));
+	if (rd32le(g_userProfile.state + UP_S_EF64) != 0 || g_browserMode == 2 ||
+	    unl_has_bought_part(g_userProfile.state + UP_S_CAREER, c->part))
+		fe_set_visible(RS_PRICE_G, false);
+	else {
+		fe_set_visible(RS_PRICE_G, true);
+		fe_printf(0x082D80BCu, "%d", (int)car_part_cost(c->part));
+	}
+}
+
+// IsInstallingPart 0x8011f8a0: a wide body always (the career); else, bought in the career or in
+// Customize, when it is not the installed one (else GenericOKDialog {0x368294c0, 0x639}).
+static bool rs_is_installing(const CarPart* p) {
+	if (g_browserMode == 1) {
+		if (p->slot == 6)
+			return true;
+		if (!unl_has_bought_part(g_userProfile.state + UP_S_CAREER, p))
+			return false;
+	} else if (g_browserMode != 2)
+		return false;
+	if (!gmgr_is_part_installed(p->slot, p))
+		return true;
+	ok_dialog_open(0x368294C0u, 0x639u, 0, 0, NULL);
+	return false;
 }
 
 // ScrollPickables 0x8011ee2c: no wrap; the level icon, the preview, the strip, the heading, sounds
@@ -6591,6 +6636,15 @@ static void rs_message(u32 msg) {
 			fesound_trigger(7);
 			return;
 		}
+		if (RIMS_SIZE_BY_LEVEL) { // 0x8011f5d8: install or buy this style's rim from here
+			const bool installing = rs_is_installing(c->part);
+			const bool buying = rm_is_buying(c->part); // IsBuyingPart 0x8011f9c0: the rims browser's
+			if (installing)
+				gpb_confirm(0x76D94941u, 0x639u, GPB_MSG_INSTALL, 0x541389E5u);
+			else if (buying)
+				gpb_confirm(0x39223856u, 0x639u, GPB_MSG_BUY, 0x541389E5u);
+			return;
+		}
 		s_lastRimStyle = c->style;
 		// MoveForwardPackage 0x8011f030: this screen on the list, DAT_80341310 = the style, the sizes.
 		static const char k_pkg[] = "MU_GarageRimsBrowser.fng";
@@ -6610,6 +6664,27 @@ static void rs_message(u32 msg) {
 		s_rs.to = gmgr_pop_screen();
 		s_rs.done = true;
 		break;
+	case GPB_MSG_INSTALL: { // 0xf0aadebb: InstallPart (slot 5 twice), +0x84
+		const CarPart* p = s_rs.pick[s_rs.cur].part;
+		if (p->slot == 5)
+			gmgr_install_part(5, p);
+		gmgr_install_part(p->slot, p);
+		ulog("GarageRimsStyleBrowser: installed %s (slot 0x%x)", cp_name(p), p->slot);
+		s_rs.installed = true;
+		break;
+	}
+	case GPB_MSG_BUY: { // 0x2f6484d0: InstallPart, BuyPart (the career's), SetRimsBrandOwned, +0x84
+		const CarPart* p = s_rs.pick[s_rs.cur].part;
+		gmgr_install_part(p->slot, p);
+		if (g_browserMode == 1)
+			career_buy_part(g_userProfile.state + UP_S_CAREER, p);
+		rims_brand_owned(p->x0c);
+		ulog("GarageRimsStyleBrowser: bought %s for %d; money %d", cp_name(p), (int)car_part_cost(p),
+		     (int)career_money());
+		rs_redraw_heading();
+		s_rs.installed = true;
+		break;
+	}
 	case 0xC98356BAu: { // the tick: ThumbnailScroller::Update, CheckForMouseButtonOver (no mouse)
 		static u64 last;
 		const u64 now = osGetTime();
@@ -6618,6 +6693,10 @@ static void rs_message(u32 msg) {
 		if (dt > 0.1f)
 			dt = 0.1f;
 		ts_update(&s_rs.ts, dt);
+		if (s_rs.installed && !s_rs.done) { // +0x84: FEngSwitchPackages to the brands
+			s_rs.to = "MU_GarageRimsBrandBrowser.fng";
+			s_rs.done = true;
+		}
 		break;
 	}
 	default:
@@ -6652,8 +6731,11 @@ static bool run_rims_style(C3D_RenderTarget* top, C3D_RenderTarget* bot, const c
 	for (const CarPart* p = cp_get_part(wheels, CP_ANY_SLOT, 0, NULL, CP_ANY_LEVEL); p;
 	     p = cp_get_part(wheels, CP_ANY_SLOT, 0, p, CP_ANY_LEVEL)) {
 		const bool bought = unl_has_bought_part(career, p);
-		bool allow = true; // r13-0x71cc 0
-		if (p->level == 4 && !bought)
+		// PC 0x50d615: with 0x6f88a8 the career lists every level, Customize levels 0-1 and what
+		// it owns (0x5a3570: everything unlocked or bought); GC (r13-0x71cc 0) everything.
+		bool allow = !RIMS_SIZE_BY_LEVEL || g_browserMode == 1 || (g_browserMode == 2 && p->level <= 1) ||
+		             unl_unlock_everything() || bought;
+		if (p->level == 4 && !bought && !unl_unlock_everything())
 			allow = false;
 		if (unl_unlock_everything())
 			allow = true;
@@ -6666,8 +6748,10 @@ static bool run_rims_style(C3D_RenderTarget* top, C3D_RenderTarget* bot, const c
 		if (!group && p->x0c != brand->hash)
 			continue;
 		const u32 style = cp_attr(p, RIM_STYLE_ATTR, 0);
-		// r13-0x71cc 0: the installed rim's size; and the car type's fit.
-		const bool fits = rim_attr_i(p, RIM_SIZE_ATTR) == instSize && rim_attr_i(p, RIM_FIT_ATTR) == fit;
+		// The size: PC 0x6f88a8 the level's for the car's fit (0x50d5c7), GC the installed rim's;
+		// and the car type's fit.
+		const int want = !RIMS_SIZE_BY_LEVEL ? instSize : p->level == 4 ? fit - 6 : fit + p->level - 9;
+		const bool fits = rim_attr_i(p, RIM_SIZE_ATTR) == want && rim_attr_i(p, RIM_FIT_ATTR) == fit;
 		bool have = false;
 		for (int k = 0; k < s_rs.count; k++)
 			have = have || s_rs.pick[k].style == style;
