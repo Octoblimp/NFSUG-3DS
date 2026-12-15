@@ -264,6 +264,9 @@ static bool g_fullTrackMap;
 static int g_optTrackMap = 1;     // 1 3-D, 3 2-D, 6 off; 5 the full map (PORT, see above)
 static bool g_optMetric;          // KM/H
 static bool g_optLeaderBoard = true;
+// The rear-view mirror (GC 0x802f57ec, ResetToDefaults 1; the PC's 0x78a3f4, its profile byte
+// 0x7588d4): the pause menu's Display > Rearview.
+static bool g_optMirror = true;
 // Options > Display > Setup Player HUD (HUDMenu on MU_OptionsHUD.fng, below): cDisplaySettings
 // (GC 0x8031d020, ctor 0x800b691c: every toggle 1, the split time 0) keeps per player [0] / [1]
 // Gauges +0x08 / +0x0c, Position +0x10 / +0x14, Lap Info +0x18 / +0x1c, Score +0x20 / +0x24 and
@@ -14197,6 +14200,7 @@ static void opt_to_image(void) {
 		qr_reset_options();  // the UserProfile ctor's, as the race screens would
 	wr32le(s_optImage, 0);
 	memcpy(s_optImage + 4, up->name, 13);
+	s_optImage[up_opt_offset(0x10)] = g_optMirror ? 1 : 0;       // 0x7588d4 (Speed.exe 0x4bf5b0)
 	s_optImage[up_opt_offset(0x11)] = g_optLeaderBoard ? 1 : 0;  // 0x7588d5 (draw 0x4d0570)
 	for (int p = 0; p < 2; p++) {  // the HUD toggles 0x7588d6..0x7588dd, the split times 0x7588e4 / e8
 		for (int k = 0; k < OPT_HUD_TOGGLES; k++)
@@ -14247,6 +14251,7 @@ static void opt_to_image(void) {
 // +0x5c to the sound driver and +0x38 to EAXSound::UpdateVolumes 0x51cc10).
 static void opt_from_image(void) {
 	g_optLeaderBoard = s_optImage[up_opt_offset(0x11)] != 0;
+	g_optMirror = s_optImage[up_opt_offset(0x10)] != 0;
 	// PORT: an .opt the port wrote before it kept the HUD settings has every toggle of both players
 	// 0 (player 2's cannot be changed on a 3DS); that one keeps the defaults.
 	bool hudKept = false;
@@ -15438,9 +15443,10 @@ static bool fe_script_running(int obj, u32 hash) {
 //   Controller Vibration 0x358CDBD4 (the PC's Force Feedback, 0x4bf0c0); PORT: greyed, as the
 //              front end's, no rumble on a 3DS.
 //   Display    Gauges 0x5E51CAB9 (ToggleGauges 0x800cd65c), then (not in a drag race) the Track
-//              Map 0xD67D2086 (ScrollTrackMap 0x800cd7f0, the front end's row). Not here: the PC's
-//              row 2 (PC_Customize_Graphics.fng, 0x4bf770; the 3DS has no such settings in a race)
-//              and Rearview 0xD02C18BC (a bumper camera's mirror; the port draws none).
+//              Map 0xD67D2086 (ScrollTrackMap 0x800cd7f0, the front end's row), with the PC's
+//              Rearview 0xD02C18BC (0x4bf2d0 / 0x4bf580, one player) between them. Not here: the
+//              PC's row 2 (PC_Customize_Graphics.fng, 0x4bf770; the 3DS has no such settings in a
+//              race).
 //   Hud        by race (SetupHud 0x800cfaac): Split Time 0xE6ADC177 (CycleSplitTime -1 / +1 over
 //              0..4), Position 0xB97124D2, Leader Board 0xA9877C52, Lap Info 0xCD432BE5, Score
 //              0x51493C59 -- drag: split, position, score; drift: all five; free run: split, lap
@@ -15451,7 +15457,7 @@ static bool fe_script_running(int obj, u32 hash) {
 // clicks it; the .opt is written when the options close.
 enum { PO_NONE, PO_MASTER, PO_MUSIC, PO_SPEECH, PO_DRIVECAM, PO_JUMPCAM, PO_TRANSMISSION, PO_STABILITY,
 	PO_DAMAGE, PO_VIBRATION, PO_GAUGES, PO_TRACKMAP, PO_SPLIT, PO_POSITION, PO_LEADERBOARD, PO_LAPINFO,
-	PO_SCORE };
+	PO_SCORE, PO_REARVIEW };
 #define PO_ROWS 5
 #define PO_CATEGORIES 6
 static struct {
@@ -15581,6 +15587,8 @@ static int po_rows_for(int c, int row[PO_ROWS]) {
 		break;
 	case 4:
 		row[n++] = PO_GAUGES;
+		// Speed.exe 0x4c1f27: one player, Rearview (DrawRearview 0x4bf2d0) after the graphics row.
+		row[n++] = PO_REARVIEW;
 		if (!po_is_drag())
 			row[n++] = PO_TRACKMAP;
 		break;
@@ -15668,6 +15676,10 @@ static void po_draw_row(int row, int n) {
 		fe_set_language_at(name, 0x5E51CAB9u);
 		h = g_optHud[0][OPT_HUD_GAUGES] ? 0x0000063Cu : 0x0000CCFAu;
 		break;
+	case PO_REARVIEW:
+		fe_set_language_at(name, 0xD02C18BCu);
+		h = g_optMirror ? 0x0000063Cu : 0x0000CCFAu;
+		break;
 	case PO_TRACKMAP:
 		opt_draw_row(OPR_TRACKMAP, n);
 		return;
@@ -15753,6 +15765,10 @@ static void po_scroll_row(int row, int n, int d) {
 		break;
 	case PO_GAUGES:
 		g_optHud[0][OPT_HUD_GAUGES] ^= true;
+		break;
+	case PO_REARVIEW:  // 0x4bf580: 0x78a3f4 flipped, the profile's 0x7588d4 with it
+		g_optMirror = !g_optMirror;
+		ulog("MU_PauseOptions_PC.fng: Rearview %s", g_optMirror ? "on" : "off");
 		break;
 	case PO_TRACKMAP:
 		opt_scroll_row(OPR_TRACKMAP, n, d);
@@ -17689,8 +17705,7 @@ static void post_draw(void) {
 // +0..+3 zero) and the options' display bytes (TheRaceParameters +0x11c, a tGlobalDisplaySettings;
 // its ResetToDefaults 0x80033cdc gives mirror 0x802f57ec 1, units 0x802f57ed (language != 0), 1P
 // map mode 0x802f57ee 0 (which SetTrackMapMode turns into mode 1), leaderboard 0x802f57f1 2). The
-// port takes the map mode's and the leaderboard's defaults and, until the options are ported, the
-// mirror as off and the units as miles.
+// port keeps the map mode, the leaderboard, the mirror (g_optMirror) and the units in the options.
 
 #define HUD_MAX_REG 24
 typedef struct {
@@ -17937,10 +17952,13 @@ static void hud_features(u32* hiOut, u32* loOut) {
 		const bool leaderboardOption = g_optLeaderBoard;  // 0x802f57f1 (Options > Display)
 		if ((S & 0x200) && !goalTimeSet && !hud_free_run(r) && leaderboardOption && !drag)
 			v |= 0x800000;
-		const bool mirrorOption = false;  // 0x802f57ec: not yet
+		const bool mirrorOption = g_optMirror;  // 0x802f57ec
 		lo = v;
-		if (mirrorOption)
+		if (mirrorOption) {
 			lo |= 0x1000;
+			if (racescene_looking_back())  // Player +0x490
+				lo &= ~0x1000u;
+		}
 		if (r->params.goal == 2 && !r->params.pointToPoint)
 			lo &= ~0x200u;
 		if ((r->numCars == 1 || hud_free_run(r)) && !drift)
@@ -19536,12 +19554,15 @@ static void hud_dg_update(const CarSim* car) {
 
 // Player::UpdateHud 0x8002f2d8, then the package's scripts.
 static void hud_update(void) {
-	if (!s_hud.open)
+	if (!s_hud.open) {
+		racescene_set_mirror(false);
 		return;
+	}
 	const int was = g_layer;
 	g_layer = HUD_LAYER;
 	u32 hi, lo;
 	hud_features(&hi, &lo);
+	racescene_set_mirror((lo & 0x1000) != 0);  // SetRearViewMirrorCameraMover (SetHudFeatures)
 	if (hi != s_hud.playerHi || lo != s_hud.playerLo) {
 		hud_track_map_features(s_hud.playerLo, lo);
 		hud_set_features(hi, lo);
@@ -19578,6 +19599,75 @@ static void hud_update(void) {
 }
 
 // The package over the race on the top screen (the frame's top target bound), as gm_draw does.
+// ---- the rear-view mirror on the HUD ------------------------------------------------------------
+// INGAMEB's RVM (0x0000DBD4, the frame and its glass) and RVM_MASK (0xCF29D0DF, the mirror's
+// shape), eFixUpTablesPlat 0x80003fc0. Decoded on the first race frame that has the mirror, freed
+// with INGAMEB's textures.
+static C3D_Tex s_rvmFrame, s_rvmMask;
+static Tex3DS_SubTexture s_rvmFrameSub, s_rvmMaskSub;
+static int s_rvmTexState;  // 0 not tried, 1 both decoded, -1 missing
+
+static void rvm_free_textures(void) {
+	if (s_rvmTexState == 1) {
+		C3D_TexDelete(&s_rvmFrame);
+		C3D_TexDelete(&s_rvmMask);
+	}
+	s_rvmTexState = 0;
+}
+
+static bool rvm_textures(void) {
+	if (s_rvmTexState == 0) {
+		s_rvmTexState = -1;
+		const TexPackEntry* f = g_packs[PK_INGAMEBTEX].ok ? texpack_find(&g_packs[PK_INGAMEBTEX].pack, 0x0000DBD4u) : NULL;
+		const TexPackEntry* m = g_packs[PK_INGAMEBTEX].ok ? texpack_find(&g_packs[PK_INGAMEBTEX].pack, 0xCF29D0DFu) : NULL;
+		if (f && m && texpack_decode_entry(f, 0, false, &s_rvmFrame, &s_rvmFrameSub)) {
+			if (texpack_decode_entry(m, 0, false, &s_rvmMask, &s_rvmMaskSub))
+				s_rvmTexState = 1;
+			else
+				C3D_TexDelete(&s_rvmFrame);
+		}
+		ulog("HUD: rear-view mirror textures RVM / RVM_MASK %s", s_rvmTexState == 1 ? "decoded" : "missing -- no mirror");
+	}
+	return s_rvmTexState == 1;
+}
+
+// DisplayRVMs' second texture stage: RVM_MASK's alpha. PORT: put into the picture's alpha once a
+// frame, before the HUD draws it.
+static void rvm_mask_pass(void) {
+	C3D_RenderTarget* t = NULL;
+	if (!racescene_mirror(&t) || !t || !rvm_textures())
+		return;
+	C2D_Prepare();
+	C2D_SceneBegin(t);
+	C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_ALPHA);
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+	const C2D_Image img = { &s_rvmMask, &s_rvmMaskSub };
+	C2D_DrawImageAt(img, 0.0f, 0.0f, 0.5f, NULL, (float)t->frameBuf.width / s_rvmMaskSub.width,
+		(float)t->frameBuf.height / s_rvmMaskSub.height);
+	C2D_Flush();
+	C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_ALL);
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA,
+		GPU_ONE_MINUS_SRC_ALPHA);
+}
+
+// DisplayRVMs 0x80006aa4: the picture at x 224..416, y 20..84 of the GameCube's 640 x 448, its u
+// from 1 to 0 (a mirror); OverlayRVMImages 0x80006990: RVM over it at 225..415. On the HUD's
+// 640 x 480 canvas (y scaled by 480 / 448).
+static void rvm_draw_hud(void) {
+	C3D_Tex* tex = racescene_mirror(NULL);
+	if (!tex || !rvm_textures())
+		return;
+	const float ky = CANVAS_H / 448.0f;
+	const float s = g_canvasScale, x0 = g_canvasLeft, y0 = g_canvasTop;
+	static const Tex3DS_SubTexture k_pic = { 256, 64, 1.0f, 1.0f, 0.0f, 0.0f };
+	const C2D_Image pic = { tex, &k_pic };
+	C2D_DrawImageAt(pic, x0 + 224.0f * s, y0 + 20.0f * ky * s, 0.5f, NULL, 192.0f * s / 256.0f,
+		64.0f * ky * s / 64.0f);
+	const C2D_Image frame = { &s_rvmFrame, &s_rvmFrameSub };
+	C2D_DrawImageAt(frame, x0 + 225.0f * s, y0 + 20.0f * ky * s, 0.5f, NULL, 190.0f * s / s_rvmFrameSub.width,
+		64.0f * ky * s / s_rvmFrameSub.height);
+}
+
 static void hud_draw(void) {
 	if (!s_hud.open)
 		return;
@@ -19588,6 +19678,7 @@ static void hud_draw(void) {
 	g_canvasScale = TOP_H / CANVAS_H;
 	g_canvasLeft = (TOP_W - CANVAS_W * g_canvasScale) * 0.5f;
 	g_canvasTop = 0.0f;
+	rvm_draw_hud();
 	g_hudPass = 0;  // PORT: the top screen's objects (hud_place_objects)
 	draw_screen();
 	g_hudPass = -1;
@@ -20298,6 +20389,7 @@ static void fe_restore_after_race(void) {
 		texpack_free(&g_packs[PK_TRACKTEX].pack);
 	g_packs[PK_TRACKTEX].ok = false;
 	g_trackTexNum = -1;
+	rvm_free_textures();
 	if (g_packs[PK_INGAMEBTEX].ok)
 		texpack_free(&g_packs[PK_INGAMEBTEX].pack);
 	g_packs[PK_INGAMEBTEX].ok = false;
@@ -20885,6 +20977,8 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 		for (int eye = 0; eye < (s_stereo ? 2 : 1); eye++) {
 			C3D_RenderTarget* t = eye ? s_topRight : s_topTarget;
 			racescene_draw(t, s_stereo ? (eye ? 1 : -1) : 0, eye == 1);
+			if (eye == 0)
+				rvm_mask_pass();
 			C2D_Prepare();
 			C2D_SceneBegin(t);
 			// PORT (#81): the 3-D HUD Depth: the left eye's 2D shifted right, the right eye's left,

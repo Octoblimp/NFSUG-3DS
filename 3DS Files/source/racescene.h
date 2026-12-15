@@ -45,6 +45,11 @@ void racescene_update(float dt, u32 held);
 // racescene_set_stereo (second: the right eye's pass reuses the wet road's and the env map's
 // pictures).
 void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second);
+// The rear-view mirror (HUD bit 0x1000): on / off each frame, the look-back button held, and the
+// picture racescene_draw made this frame (NULL: none) with its render target.
+void racescene_set_mirror(bool on);
+bool racescene_looking_back(void);
+C3D_Tex* racescene_mirror(C3D_RenderTarget** target);
 
 // PORT (#81): the stereo eyes for racescene_draw: the far distance's separation in pixels across
 // the panel's 400 (display.h's 3-D Depth x the slider) and the screen plane's distance in metres

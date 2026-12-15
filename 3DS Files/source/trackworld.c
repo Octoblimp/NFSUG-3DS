@@ -1139,6 +1139,24 @@ static bool box_visible(const C3D_Mtx* vp, const float lo[3], const float hi[3])
 	return true;
 }
 
+// The view's far plane (0: none, the main views' 10000 reach past every section). A section whose
+// box is further from the LOD eye is skipped.
+static float s_farCull;
+void trackworld_set_far_cull(float far) {
+	s_farCull = far;
+}
+
+static bool box_beyond_far(const float lo[3], const float hi[3]) {
+	if (s_farCull <= 0.0f || !s_lodView)
+		return false;
+	float d2 = 0.0f;
+	for (int k = 0; k < 3; k++) {
+		const float e = s_lodEye[k], d = e < lo[k] ? lo[k] - e : e > hi[k] ? e - hi[k] : 0.0f;
+		d2 += d * d;
+	}
+	return d2 > s_farCull * s_farCull;
+}
+
 void trackworld_set_lod_swap(bool on) {
 	s_lodSwap = on;
 }
@@ -1320,7 +1338,8 @@ void trackworld_draw(const C3D_Mtx* vp) {
 			WSec* s = &s_sec[i];
 			if (pass == MODEL3D_OPAQUE)
 				s->nhlist = 0;
-			if (s->state != SEC_LOADED || s->want != WANT_CURRENT || !box_visible(vp, s->bbmin, s->bbmax))
+			if (s->state != SEC_LOADED || s->want != WANT_CURRENT || !box_visible(vp, s->bbmin, s->bbmax) ||
+				box_beyond_far(s->bbmin, s->bbmax))
 				continue;
 			if (s->groups && s_lodView) {
 				if (pass == MODEL3D_OPAQUE)

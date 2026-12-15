@@ -62,6 +62,9 @@ void trackworld_set_headlight(const float planes[6][4]);
 // DrawAScenery's LODs (trackworld.c): the view's position and H (256 / tan(fov / 2)) for the
 // next trackworld_draw.
 void trackworld_set_lod_view(const float eye[3], float H);
+// A view's far plane for trackworld_draw (sections whose box is further from the LOD eye are
+// skipped); 0 turns it off. The rear-view mirror's 192.
+void trackworld_set_far_cull(float far);
 // #100 WorldLOD < 2: the player view's LOD-0 picks swapped for the next model (track_pack.py KIND_*).
 void trackworld_set_lod_swap(bool on);
 

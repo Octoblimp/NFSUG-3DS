@@ -120,6 +120,15 @@ static EnvMap* s_env;
 #define WET_H 256
 static C3D_Tex s_wetTex;
 static C3D_RenderTarget* s_wetTarget;
+// The rear-view mirror's picture (RVM view 3, DisplayRVMs 0x80006aa4): RGBA8 so main.c can put
+// RVM_MASK's shape into its alpha. The 192 x 64 GameCube rect is 3:1; the texture's 4:1 is
+// squeezed to it when drawn.
+#define RVM_W 256
+#define RVM_H 64
+#define RVM_ASPECT 3.0f
+static C3D_Tex s_rvmTex;
+static C3D_RenderTarget* s_rvmTarget;
+static bool s_rvmTexOk, s_rvmOn, s_rvmDrawn;
 static bool s_wetTexOk;
 static const float s_wetST[4] = { 0.5f, 0.5f, 0.5f, 0.5f };
 // The cars, in the race's input order (AddRacingCars 0x800361bc: the player, then the AI in
@@ -1770,6 +1779,18 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		}
 		rlog("wet road: %s (%dx%d)", s_wetTarget ? "on" : "no VRAM -- dry roads", WET_W, WET_H);
 	}
+	// The rear-view mirror's picture (VRAM: 64 KB colour + 64 KB depth).
+	if (!s_rvmTarget) {
+		s_rvmTexOk = C3D_TexInitWithParams(&s_rvmTex, NULL,
+			(C3D_TexInitParams){ RVM_W, RVM_H, 0, GPU_RGBA8, GPU_TEX_2D, true });
+		if (s_rvmTexOk) {
+			C3D_TexSetFilter(&s_rvmTex, GPU_LINEAR, GPU_LINEAR);
+			C3D_TexSetWrap(&s_rvmTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+			s_rvmTarget = C3D_RenderTargetCreateFromTex(&s_rvmTex, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH24_STENCIL8);
+		}
+		rlog("rear-view mirror: %s (%dx%d)", s_rvmTarget ? "on" : "no VRAM -- no mirror", RVM_W, RVM_H);
+	}
+	s_rvmDrawn = false;
 
 	// InitCars 0x80021128: CalculateRacerPositions(4, ...), then each start position p (DriverInfo
 	// +3, 1..4) gets RacerStartLocation p - 1: the player's car (control mode 1), the opponents'
@@ -2573,6 +2594,13 @@ void racescene_free(void) {
 	if (s_wetTexOk)
 		C3D_TexDelete(&s_wetTex);
 	s_wetTexOk = false;
+	if (s_rvmTarget)
+		C3D_RenderTargetDelete(s_rvmTarget);
+	s_rvmTarget = NULL;
+	if (s_rvmTexOk)
+		C3D_TexDelete(&s_rvmTex);
+	s_rvmTexOk = false;
+	s_rvmOn = s_rvmDrawn = false;
 	s_env = NULL;
 	model3d_set_car_env(NULL, NULL);
 	skyrender_free();
@@ -4104,6 +4132,106 @@ void racescene_set_stereo(float pxInf, float screen) {
 	s_stereoScreen = screen > 0.0f ? screen : STEREO_FOCUS_MIN;
 }
 
+// ---- the rear-view mirror ----------------------------------------------------------------------
+// FEngHud::SetHudFeatures 0x800b6560: HUD bit 0x1000 (Player::DetermineHudFeatures 0x8002ec48: the
+// display settings' mirror byte, not while looking back) makes the RearViewMirrorCameraMover
+// (Player::SetRearViewMirrorCameraMover 0x8002b6e0) for view 3; main.c turns it on and off.
+void racescene_set_mirror(bool on) {
+	if (on != s_rvmOn)
+		rlog("rear-view mirror %s", on ? "on" : "off");
+	s_rvmOn = on;
+	if (!on)
+		s_rvmDrawn = false;
+}
+
+// Player +0x490: the look-back button is held (RacingJoyHandler 0x80032e7c).
+bool racescene_looking_back(void) {
+	return s_ready && s_simOn && s_dcam.lookbackTarget > 0.0f;
+}
+
+C3D_Tex* racescene_mirror(C3D_RenderTarget** target) {
+	if (!s_rvmDrawn || !s_rvmTarget)
+		return NULL;
+	if (target)
+		*target = s_rvmTarget;
+	return &s_rvmTex;
+}
+
+// RearViewMirrorCameraMover::Update 0x8009293c: the player's car matrix turned to look out of its
+// back, RVMOffsetInCar (0, 0.5, 0) added in the view (the eye half a metre up the car), the
+// camera's FOV 0x4e20 (Camera +0xc4, across) and its near / far 0.75 / 192 (+0xbc / +0xc0,
+// 0x802715d8). The view's picture: the scenery, the other cars, the traffic and their lights.
+// PORT: drawn once a frame for both eyes, no reflection, shadows, particles or crowd.
+static void rvm_draw(void) {
+	s_rvmDrawn = false;
+	if (!s_rvmOn || !s_rvmTarget || !s_simOn || s_debugCam || s_nisCamOn || !s_car[0])
+		return;
+	const u64 t0 = svcGetSystemTick();
+	const float (*R)[3] = (const float (*)[3])s_carRot[0];
+	float pos[3], eye[3], look[3], up[3];
+	carsim_position(&s_sim, pos);
+	for (int k = 0; k < 3; k++) {
+		up[k] = R[2][k];
+		eye[k] = pos[k] + 0.5f * R[2][k];
+		look[k] = eye[k] - R[0][k];
+	}
+	const float fovx = (float)0x4e20 * BANGLE_TO_RAD;
+	const float fovy = 2.0f * atanf(tanf(fovx * 0.5f) / RVM_ASPECT);
+	C3D_Mtx proj, view, vp;
+	Mtx_Persp(&proj, fovy, RVM_ASPECT, 0.75f, 192.0f, false);
+	Mtx_LookAt(&view, FVec3_New(eye[0], eye[1], eye[2]), FVec3_New(look[0], look[1], look[2]),
+		FVec3_New(up[0], up[1], up[2]), false);
+	Mtx_Multiply(&vp, &proj, &view);
+	float f[3] = { look[0] - eye[0], look[1] - eye[1], look[2] - eye[2] };
+	norm3(f);
+	float r[3] = { f[1] * up[2] - f[2] * up[1], f[2] * up[0] - f[0] * up[2], f[0] * up[1] - f[1] * up[0] };
+	norm3(r);
+	const float dn[3] = { f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0] };
+	Model3DLight light;
+	model3d_light_fe(&light, r, dn, f);
+	const float H = carrender_calc_h(fovx);
+	trackworld_set_lod_view(eye, H);
+	C3D_FrameDrawOn(s_rvmTarget);
+	model3d_begin();
+	model3d_clear(0xFF000000u);
+	skyrender_draw(&vp);
+	headlight_set(GFX(HEADLIGHTS) != 0);
+	trackworld_set_far_cull(192.0f);
+	trackworld_draw(&vp);
+	trackworld_set_far_cull(0.0f);
+	headlight_set(false);
+	worldobj_draw(&vp, eye);
+	for (int i = 1; i < s_numCars; i++)
+		if (s_car[i] && !car_blinked_out(i)) {
+			carrender_pick_lod(s_car[i], H, eye, f, s_carOrigin[i]);
+			carrender_draw(s_car[i], &vp, (const float (*)[3])s_carRot[i], s_carOrigin[i], s_ground[i], eye,
+				&light, NULL, s_seconds);
+		}
+	traffic_draw(&vp, H, eye, f, &light);
+	if (GFX(LIGHTGLOW) != 0) {
+		FlareView fv = { .vp = &vp, .h = H, .type = FLARE_VIEW_MAIN };
+		memcpy(fv.eye, eye, sizeof(fv.eye));
+		memcpy(fv.right, r, sizeof(fv.right));
+		memcpy(fv.down, dn, sizeof(fv.down));
+		memcpy(fv.fwd, f, sizeof(fv.fwd));
+		for (int i = 1; i < s_numCars; i++)
+			if (s_car[i] && !car_blinked_out(i))
+				carrender_draw_flares(s_car[i], &fv, (const float (*)[3])s_carRot[i], s_carOrigin[i], false,
+					s_ai[i].pd.brake);
+		for (int i = 0; i < s_numTraffic; i++) {
+			const TrafficCar* tc = &s_big->tcar[i];
+			if (s_tCar[i] && tc->placed && traffic_movement(tc) != TRAFFIC_MOVE_NONE)
+				carrender_draw_flares(s_tCar[i], &fv, (const float (*)[3])s_tRot[i], s_tOrigin[i], true,
+					tc->ai.pd.brake);
+		}
+	}
+	model3d_end();
+	s_rvmDrawn = true;
+	static int s_rvmLog;
+	if (s_rvmLog++ % 300 == 0)
+		rlog("rear-view mirror: drawn in %.2f ms", (double)(svcGetSystemTick() - t0) / (double)SYSCLOCK_ARM11 * 1000.0);
+}
+
 void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second) {
 	if (!s_ready)
 		return;
@@ -4198,6 +4326,8 @@ void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second) {
 	const float dn[3] = { f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0] };
 	Model3DLight light;
 	model3d_light_fe(&light, r, dn, f);
+	if (!second)
+		rvm_draw();  // view 3 (eDisplayFrame draws the RVM views before the player's)
 	u64 t0 = svcGetSystemTick();
 	trackworld_set_lod_view(eye, carrender_calc_h((float)fov * BANGLE_TO_RAD));
 	// #56, eDisplayFrame's reflection pass (view 4, before the main views): the same camera into
