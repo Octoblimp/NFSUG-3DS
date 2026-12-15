@@ -2138,7 +2138,7 @@ static void gm_update_stats_bars(void) {
 		gm_show_stats();
 		if (!s_gm.haveSpec && !s_gm.loggedPreset) {
 			s_gm.loggedPreset = true;
-			ulog("GarageMain: the ratings of a preset car (its PhysicsUpgradeSpecification) -- not yet");
+			ulog("GarageMain: the boot's preset car has no PhysicsUpgradeSpecification here -- no ratings");
 		}
 		gm_rate();
 		if (s_gm.rated)
@@ -23476,7 +23476,9 @@ static void ucc_preview(void) {
 	if (paint)
 		s_ucc.ride.ride[0x1e] = paint;
 	carloader_load(&s_ucc.ride);
-	gm_set_ride(s_ucc.ride.ride, cti, NULL);
+	// RideInfo::Init 0x80188e54 clears the upgrade levels: a stock ride's spec, all zero.
+	static const u8 k_stockSpec[RI_SPEC_SIZE];
+	gm_set_ride(s_ucc.ride.ride, cti, k_stockSpec);
 	miniworld_set_car_visible(true);
 }
 
