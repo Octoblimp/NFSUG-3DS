@@ -26024,6 +26024,11 @@ static void app_quit_now(const char* where) {
 
 // ---- main ----------------------------------------------------------------------------------
 
+// EAXSound::PlayUISoundFX's triggers 0x12..0x52: EAXFrontEnd (FE_MB, ugengine.c).
+static void fe_ui_sound(int trigger) {
+	ugengine_fe_ui(g_gameDir, trigger);
+}
+
 int main(int argc, char** argv) {
 	gfxInitDefault();
 	osSetSpeedupEnable(true);
@@ -26130,6 +26135,7 @@ int main(int argc, char** argv) {
 		char abk[300];
 		game_path(abk, sizeof(abk), "SOUND/GLOBAL/FE_COMMON_MB.ABK");
 		fesound_load(abk);
+		fesound_set_frontend(fe_ui_sound);  // EAXFrontEnd's FE_MB triggers
 		// The graphics settings until a profile's "<name>.cfg" is read (display.h, #100).
 		display_first_run(&g_display);
 		display_boot_res();  // PORT: the last profile's resolution from the first screen on

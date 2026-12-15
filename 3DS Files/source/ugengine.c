@@ -2517,7 +2517,11 @@ static void fe_destroy(int car, int st) {
 	s_fd.ending[car][st] = false;
 }
 
+static AemsInst s_feLoop[2];  // EAXFrontEnd +0x26c, +0x270 (sample 0x12)
+
 void ugengine_fe_free(void) {
+	fx_release(&s_feLoop[0]);
+	fx_release(&s_feLoop[1]);
 	for (int c = 0; c < 2; c++)
 		for (int s = 0; s < 3; s++)
 			fx_release(&s_fd.inst[c][s]);
@@ -2560,6 +2564,37 @@ static void fe_end(int st, int car) {
 		s_fd.ending[car][st] = true;
 		s_fd.endT[car][st] = 0.3f;
 	}
+}
+
+void ugengine_fe_ui(const char* gameDir, int trigger) {
+	if (trigger < 0x12 || trigger > 0x52 || !fe_bank(gameDir))
+		return;
+	const int idx = trigger - 0x12;
+	// AdjustVolume(0x7fff, global channel 5), then the FE volume (+0x64; PORT: full, the SFX bus
+	// carries the options' volume).
+	int vol = mixmgr_global(0x7fff, MIX_G_FE);
+	if (vol <= 0)
+		vol = 12500;  // as fesound.c: the race types leave channel 5 at 0
+	if (vol > 0x7fff)
+		vol = 0x7fff;
+	int32_t p[4] = { idx < 0 ? 0 : idx > 0x4b ? 0x4b : idx, vol, 0x1000, 0 };
+	int refs = 0;
+	if (trigger <= 0x26) {
+		AemsInst* slot = &s_feLoop[idx == 0x12 ? 1 : 0];
+		fx_release(slot);  // PORT: retail overwrites the pointer; the last one is let go here
+		p[0] = idx;
+		*slot = aemsCreate(aemsClass("PlayFrontEndSample_loop"), p);
+		refs = *slot ? aemsRefCount(*slot) : 0;
+	} else {
+		AemsInst i = aemsCreate(aemsClass("PlayFrontEndSample"), p);
+		if (i) {
+			refs = aemsRefCount(i);
+			aemsRelease(i);
+		}
+	}
+	elog("FE: PlayUISoundFX 0x%x -> %s sample %d (%s)", trigger,
+	     trigger <= 0x26 ? "PlayFrontEndSample_loop" : "PlayFrontEndSample", p[0],
+	     refs >= 2 ? "FE_MB answered" : "no module in FE_MB answered");
 }
 
 void ugengine_fe_drive(const char* gameDir, bool on, int carType) {

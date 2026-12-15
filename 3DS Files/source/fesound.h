@@ -47,3 +47,5 @@ void fesound_mute_nav(bool on);
 // trigger - 0x12, the garage's own sounds (Sound/FE/FE_MB.abk), which the port does not load yet:
 // those log once and stay silent.
 void fesound_trigger(int trigger);
+// Triggers 0x12..0x52 (EAXFrontEnd's FE_MB): handed to this (main.c: ugengine_fe_ui).
+void fesound_set_frontend(void (*play)(int trigger));

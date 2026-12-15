@@ -41,6 +41,9 @@ void ugengine_fe(const char* gameDir, const u8* cti, float dt);
 // GarageMainScreen's TriggerDriveOn (`on`: the new car of CarType `carType` idles and drives on)
 // and TriggerDriveOff (the shown car's idle ends, it drives off).
 void ugengine_fe_drive(const char* gameDir, bool on, int carType);
+// EAXFrontEnd::Play 0x80136e40 (EAXSound::PlayUISoundFX 0x80130fb0's triggers 0x12..0x52): FE_MB's
+// PlayFrontEndSample_loop (0x12..0x26, kept until the next) or PlayFrontEndSample (one-shot).
+void ugengine_fe_ui(const char* gameDir, int trigger);
 // Frees FE_MB (a race's load does it itself).
 void ugengine_fe_free(void);
 

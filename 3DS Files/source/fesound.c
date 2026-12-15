@@ -16,6 +16,7 @@
 
 static int s_clipOf[TRIGGERS]; // trigger -> bank clip (BNKl entry), -1: none
 static bool s_ok;
+static void (*s_frontend)(int trigger);
 
 // EAXCommon::Play's AdjustVolume: the mix's global channel 5 (the front end's and the pause
 // menu's 12500). PORT: the race types leave channel 5 at 0, which would silence the post-race
@@ -170,9 +171,11 @@ void fesound_trigger(int trigger) {
 			audioSfxBankPlay(AUDIO_FEBANK_COMMON, s_clipOf[trigger], AUDIO_BUS_SFX, fe_gain(), 0.0f);
 		return;
 	}
-	static bool told;
-	if (trigger <= 0x52 && !told) {
-		told = true;
-		slog("PlayUISoundFX trigger 0x%x: EAXFrontEnd (Sound/FE/FE_MB.abk) -- not yet", trigger);
-	}
+	// EAXSound::PlayUISoundFX 0x80130fb0: 0x12..0x52 go to EAXFrontEnd (FE_MB).
+	if (trigger <= 0x52 && s_frontend)
+		s_frontend(trigger);
+}
+
+void fesound_set_frontend(void (*play)(int trigger)) {
+	s_frontend = play;
 }
