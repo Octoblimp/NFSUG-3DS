@@ -40,6 +40,8 @@ enum {
 bool fesound_load(const char* path);
 // MakeFrontendSound for a common screen.
 void fesound_event(int event);
+// PORT: up / down / left / right menu sounds off while the touch screen walks to a tapped item.
+void fesound_mute_nav(bool on);
 // EAXSound::PlayUISoundFX (UG1 Speed.elf 0x80130fb0), for the screens that call it themselves:
 // eMenuSoundTriggers 0..0x11 go to EAXCommon (this bank); 0x12..0x52 go to EAXFrontEnd as
 // trigger - 0x12, the garage's own sounds (Sound/FE/FE_MB.abk), which the port does not load yet:

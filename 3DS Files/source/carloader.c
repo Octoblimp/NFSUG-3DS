@@ -175,6 +175,11 @@ bool carloader_loading(void) {
 	return s_ld.isLoading;
 }
 
+// PORT: a car asked for, loading, or loaded and not yet switched to.
+bool carloader_busy(void) {
+	return s_ld.pending || s_ld.isLoading || s_ld.nextLoaded;
+}
+
 bool carloader_next_loaded(void) {
 	return s_ld.nextLoaded;
 }

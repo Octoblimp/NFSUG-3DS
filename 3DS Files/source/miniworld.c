@@ -780,6 +780,21 @@ static void car_switch(void) {
 //   4: parked. A load running: no current car or the same type -> state 2, else
 //      MoveToCarDriveOffCamera and state 0. None running and one loaded: switch to it in place.
 static void drive_tick(float dt) {
+	// PORT: with a magazine shown the car is invisible until the cover is set (SetRenderingCar-
+	// Invisible), so the magazine's car is swapped in place: the drive-off would take the camera
+	// off the magazine's shot (MoveToCarDriveOffCamera) and leave the car out of it. Seen with a
+	// PC profile's magazines, whose cars are not the garage's current car.
+	if (s_mv.mode == MV_MAGAZINE) {
+		if (!carloader_loading() && carloader_next_loaded()) {
+			car_switch();
+			wlog("car: the magazine's car -- swapped in place");
+		}
+		s_drive.state = 4;
+		s_drive.x = s_drive.prevX = s_drive.dx = 0.0f;
+		s_mv.lookX = 0.0f;
+		s_carOrigin[0] = 0.0f;
+		return;
+	}
 	switch (s_drive.state) {
 	case 0:
 		if (s_mv.mode != MV_DRAMATIC)
@@ -1048,7 +1063,12 @@ void miniworld_draw(C3D_RenderTarget* top) {
 	model3d_begin();
 	// The sky: SkydomeLocalWorld (0x8034c1a8), identity in the front end (SkyInitModel
 	// 0x80177054 finds no scenery instance for it there).
-	model3d_draw(s_sky, &vp, MODEL3D_OPAQUE);
+	// PORT: a magazine's cover is its background picture (DummyMagazineBack.fng's MagazineBack),
+	// the car, then the cover (main.c run_magazine_screen draws the picture first): no sky or road
+	// over the picture.
+	const bool mag = s_mv.mode == MV_MAGAZINE;
+	if (!mag)
+		model3d_draw(s_sky, &vp, MODEL3D_OPAQUE);
 
 	// MiniWorld::SetupRenderParameters 0x800bb6b4 and Render 0x800bb828, main view: 2 x 2 + 1
 	// segments 100 m apart, the first at (pos - u x 100) - 2 x 100 with u = floor(pos / 100),
@@ -1064,9 +1084,10 @@ void miniworld_draw(C3D_RenderTarget* top) {
 		Mtx_Identity(&seg[k]);
 		Mtx_Translate(&seg[k], segX[k], MW_POSITION_Y, MW_POSITION_Z, true);
 		Mtx_Multiply(&mvp[k], &vp, &seg[k]);
-		model3d_draw(s_road, &mvp[k], MODEL3D_OPAQUE);
+		if (!mag)
+			model3d_draw(s_road, &mvp[k], MODEL3D_OPAQUE);
 	}
-	for (int k = 0; k < nvis * 2 + 1; k++)
+	for (int k = 0; !mag && k < nvis * 2 + 1; k++)
 		model3d_draw(s_road, &mvp[k], MODEL3D_BLENDED);
 
 	// The camera's frame (bWare's: right, down, forward): forward, right = forward x up,
@@ -1088,7 +1109,8 @@ void miniworld_draw(C3D_RenderTarget* top) {
 	// eDisplayFrame: the scenery (flushed, 0x80005008), then the road's flares
 	// (MiniWorld::RenderFlares, flareType 0), then RenderFrontEndCars (0x800052a0): the shadow's
 	// strips before the car's parts, then its flares (RenderFEFlares 0x80175514).
-	road_flares(&fv, segX, nvis * 2 + 1);
+	if (!mag)
+		road_flares(&fv, segX, nvis * 2 + 1);
 	// RenderFrontEndCars: carrender_draw (CarRenderInfo::Render's shadow grid, the neon layer
 	// 0x80173c1c, the parts, the flares), the grids on the road (z 0) under the upright car.
 	Model3DLight light;
@@ -1096,7 +1118,8 @@ void miniworld_draw(C3D_RenderTarget* top) {
 		model3d_light_fe(&light, r, d, f);
 		carrender_draw(s_cr, &vp, k_carRot, s_carOrigin, 0.0f, eye, &light, &fv, s_mw.seconds);
 	}
-	model3d_draw(s_sky, &vp, MODEL3D_BLENDED);
+	if (!mag)
+		model3d_draw(s_sky, &vp, MODEL3D_BLENDED);
 	model3d_end();
 }
 

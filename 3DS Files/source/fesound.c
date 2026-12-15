@@ -148,7 +148,14 @@ bool fesound_load(const char* path) {
 	return s_ok;
 }
 
+static bool s_navMute;
+void fesound_mute_nav(bool on) {
+	s_navMute = on;
+}
+
 void fesound_event(int event) {
+	if (s_navMute && event >= FE_SOUND_MENU_LEFT && event <= FE_SOUND_MENU_DOWN)
+		return;  // PORT: the touch screen's walk to a tapped item (main.c touch_keys)
 	const int t = get_common_sound(event);
 	if (!s_ok || t < 0 || t >= TRIGGERS || s_clipOf[t] < 0)
 		return;

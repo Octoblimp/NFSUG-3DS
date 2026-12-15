@@ -24,7 +24,9 @@ void carloader_boot_loaded(int type);
 void carloader_load(const CarRide* r);
 // Update 0x800bcb78 (UpdateGarageCarLoaders, from FEngUpdate 0x80103a6c: once a frame).
 void carloader_update(void);
-bool carloader_loading(void);      // +0x1c94
+bool carloader_loading(void);
+// PORT: a car asked for, loading, or loaded and not yet switched to (the magazine's wait).
+bool carloader_busy(void);      // +0x1c94
 bool carloader_next_loaded(void);  // +0x1c98
 bool carloader_have_current(void); // +0x1c9c
 bool carloader_types_differ(void); // DoCarTypesDiffer 0x800bcdfc (+0x1ca4)

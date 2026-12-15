@@ -930,7 +930,9 @@ static int ug_samantha_reward_speech(int ev);
 static int ug_magazine_speech_ix(int ev);
 static bool ug_is_magazine_event(const u8* d);
 
+static u32 g_screenGen;  // PORT: counts load_screen calls (touch_keys' walk ends on a new screen)
 static bool load_screen(const char* name) {
+	g_screenGen++;
 	if (!g_frontB && !g_globalB)
 		return false;
 	free(g_screen);
@@ -1918,9 +1920,10 @@ static const MovieScreen k_trailerScreen = { "TrailerMovie.fng", "MOVIES/NASCAR.
 // input is off (fes_pad_input; the splash's "appear" script turns it off until "Press enter"
 // has faded in). The touch screen stands in for the mouse, which FEngine::Update handles apart
 // (ProcessMouseForPackage), so it stays.
+static u32 touch_keys(u32 down);
 static u32 fe_keys_down(void) {
 	const u32 down = hidKeysDown();
-	return fes_pad_input() ? down : (down & KEY_TOUCH);
+	return fes_pad_input() ? touch_keys(down) : (down & KEY_TOUCH);
 }
 
 // Once a frame: audio.c hands finished sound voices back, and the front-end playlist moves on.
@@ -21241,6 +21244,191 @@ static bool qrt_enter(void) {
 
 // One Quick Race screen until it switches package; the options or the transmission dialog over it
 // when open. False when the app is closing.
+// ---- PORT: the touch screen for every menu (the PC build's mouse) -------------------------------
+// The user (2026-12-15): every menu should take the touch screen. The PC build clicks with the
+// mouse; here fe_keys_down, which every front-end loop reads, turns a tap on the bottom screen
+// into the keys that screen already takes, so each screen's own code (and retail's messages) runs:
+//  - a button prompt ("$JOY_EVENT_FENG_SELECT$" A, CANCEL B, HELP ZL, BUTTON1 X, triggers L / R,
+//    PAD_* the +Control Pad) is that button;
+//  - the PC's mouse hotspots (mouse_over_L/R/U/D, the select and scrolling arrows) are the pad;
+//  - the current button (FEPackage +0x8c) is A;
+//  - another item: Down (then Up) one a frame, the move sounds muted, until the current button is
+//    the one tapped, then A, as a click selects and accepts. The walk ends on a new screen, a
+//    dialog, a full turn of the list or when the current button stops moving.
+// Screens with taps of their own (MU_Main, the dialogs, the profile and load / save screens, the
+// magazine browser, the Underground menu, the online menus) keep them: a tap they take changes the
+// screen, which ends the walk.
+#define TOUCH_WALK_MAX 40
+static struct {
+	bool on;
+	int px, py, dir, steps, start, last, still;
+	u32 gen;
+} s_tw;
+
+static bool touch_obj_rect(int i, float r[4], int depth) {
+	if (i < 0 || !g_screen || i >= g_screen->widgetCount || g_placed[i].hidden || depth > 8)
+		return false;
+	const FngWidget* w = &g_screen->widgets[i];
+	if (w->type == FNG_TYPE_STRING)
+		return text_rect(i, r);
+	if ((w->type == FNG_TYPE_IMAGE || w->type == FNG_TYPE_COLOREDIMAGE) && w->hasSize)
+		return ps_rect(i, 0.0f, 0.0f, r);
+	if (w->type != FNG_TYPE_GROUP)
+		return false;
+	bool any = false;
+	for (int k = 0; k < g_screen->widgetCount; k++) {
+		float c[4];
+		if (g_screen->widgets[k].parentIndex == i && touch_obj_rect(k, c, depth + 1)) {
+			if (!any) {
+				memcpy(r, c, sizeof c);
+				any = true;
+			} else {
+				r[0] = fminf(r[0], c[0]);
+				r[1] = fminf(r[1], c[1]);
+				r[2] = fmaxf(r[2], c[2]);
+				r[3] = fmaxf(r[3], c[3]);
+			}
+		}
+	}
+	return any;
+}
+
+static bool touch_in(int i, int px, int py, float pad) {
+	float r[4];
+	return touch_obj_rect(i, r, 0) && px >= r[0] - pad && px <= r[2] + pad && py >= r[1] - pad &&
+		py <= r[3] + pad;
+}
+
+// The key a prompt's "$JOY_EVENT_...$" stands for, 0 for none.
+static u32 touch_prompt_key(const char* t) {
+	static const struct { const char* name; u32 key; } map[] = {
+		{ "JOY_EVENT_FENG_SELECT", KEY_A }, { "JOY_EVENT_MENU_SELECT", KEY_A },
+		{ "JOY_EVENT_FENG_CANCEL", KEY_B }, { "JOY_EVENT_MENU_CANCEL", KEY_B },
+		{ "JOY_EVENT_FENG_HELP", KEY_ZL }, { "JOY_EVENT_FENG_BUTTON1", KEY_X },
+		{ "JOY_EVENT_FENG_LTRIGGER", KEY_L }, { "JOY_EVENT_FENG_RTRIGGER", KEY_R },
+		{ "JOY_EVENT_FENG_BUTTON2", KEY_L }, { "JOY_EVENT_FENG_BUTTON3", KEY_R },
+		{ "JOY_EVENT_FENG_PAD_UP", KEY_UP }, { "JOY_EVENT_FENG_PAD_DOWN", KEY_DOWN },
+		{ "JOY_EVENT_FENG_PAD_LEFT", KEY_LEFT }, { "JOY_EVENT_FENG_PAD_RIGHT", KEY_RIGHT },
+	};
+	for (const char* s = t ? strchr(t, '$') : NULL; s; s = strchr(s + 1, '$')) {
+		const char* name;
+		size_t n;
+		const char* e = pad_token(s, &name, &n);
+		for (size_t k = 0; k < sizeof map / sizeof map[0]; k++)
+			if (strlen(map[k].name) == n && memcmp(map[k].name, name, n) == 0)
+				return map[k].key;
+		s = e - 1;
+		if (!*e)
+			break;
+	}
+	return 0;
+}
+
+static u32 touch_arrow_key(u32 hash) {
+	static u32 h[12];
+	static const u32 key[12] = { KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
+	                             KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_LEFT, KEY_RIGHT };
+	if (!h[0]) {
+		static const char* const names[12] = { "mouse_over_L", "mouse_over_R", "mouse_over_U",
+			"mouse_over_D", "Select_arrow_left", "Select_arrow_right", "UP_scrolling_arrow",
+			"DOWN_scrolling_arrow", "left_arrow", "right_arrow", "arrow_left", "arrow_right" };
+		for (int k = 0; k < 12; k++)
+			h[k] = fe_hash_upper(names[k]);
+	}
+	for (int k = 0; k < 12; k++)
+		if (h[k] == hash)
+			return key[k];
+	return 0;
+}
+
+static void touch_walk_end(const char* why) {
+	if (s_tw.on)
+		ulog("touch: walk ended (%s) after %d step(s)", why, s_tw.steps);
+	s_tw.on = false;
+	fesound_mute_nav(false);
+}
+
+static u32 touch_keys(u32 down) {
+	if (!g_screen || g_layer != 0) {
+		touch_walk_end("no screen");
+		return down;
+	}
+	if (s_tw.on) {
+		if (down & ~KEY_TOUCH & (KEY_A | KEY_B | KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT)) {
+			touch_walk_end("a key");
+			return down;
+		}
+		if (s_tw.gen != g_screenGen || g_dlg.open || s_qro.open) {
+			touch_walk_end("the screen changed");
+			return down;
+		}
+		const int b = g_fes.button;
+		if (b >= 0 && touch_in(b, s_tw.px, s_tw.py, 2.0f)) {
+			touch_walk_end("on the tapped item: A");
+			fesound_event(FE_SOUND_MENU_DOWN);
+			return down | KEY_A;
+		}
+		s_tw.still = b == s_tw.last ? s_tw.still + 1 : 0;
+		s_tw.last = b;
+		if ((s_tw.steps > 0 && b == s_tw.start) || s_tw.still >= 3 || s_tw.steps >= TOUCH_WALK_MAX) {
+			if (s_tw.dir == KEY_DOWN && b != s_tw.start) {  // the list's end: back up
+				s_tw.dir = KEY_UP;
+				s_tw.still = 0;
+			} else {
+				touch_walk_end("not found");
+				return down;
+			}
+		}
+		s_tw.steps++;
+		return down | (u32)s_tw.dir;
+	}
+	if (!(down & KEY_TOUCH) || g_dlg.open || s_qro.open)
+		return down;
+	touchPosition tp;
+	hidTouchRead(&tp);
+	const int px = tp.px, py = tp.py;
+	// The prompts and the hotspots first, the smallest box under the tap winning.
+	u32 key = 0;
+	float best = 1e9f;
+	bool onSomething = false;
+	for (int i = 0; i < g_screen->widgetCount; i++) {
+		float r[4];
+		if (!touch_obj_rect(i, r, 0) || px < r[0] - 3 || px > r[2] + 3 || py < r[1] - 3 || py > r[3] + 3)
+			continue;
+		const float area = (r[2] - r[0]) * (r[3] - r[1]);
+		if (area < 320.0f * 240.0f * 0.6f)
+			onSomething = true;
+		const FngWidget* w = &g_screen->widgets[i];
+		u32 k = w->hasObjHash ? touch_arrow_key(w->objHash) : 0;
+		if (!k && w->type == FNG_TYPE_STRING) {
+			const FfnFont* f;
+			k = touch_prompt_key(drawn_string(i, &f));
+		}
+		if (k && area < best) {
+			best = area;
+			key = k;
+		}
+	}
+	if (key) {
+		ulog("touch: %d,%d -- %s", px, py, key == KEY_A ? "A" : key == KEY_B ? "B" : key == KEY_ZL ? "ZL" :
+		     key == KEY_X ? "X" : key == KEY_L ? "L" : key == KEY_R ? "R" : "the pad");
+		return down | key;
+	}
+	const int b = g_fes.button;
+	if (b < 0)
+		return down;
+	if (touch_in(b, px, py, 3.0f)) {
+		ulog("touch: %d,%d -- the current button: A", px, py);
+		return down | KEY_A;
+	}
+	if (!onSomething)
+		return down;
+	s_tw = (typeof(s_tw)){ true, px, py, KEY_DOWN, 0, b, b, 0, g_screenGen };
+	fesound_mute_nav(true);
+	ulog("touch: %d,%d -- walking to the tapped item", px, py);
+	return down;
+}
+
 static bool qr_loop(C3D_RenderTarget* top, C3D_RenderTarget* bot, void (*message)(u32, int), void (*keys)(u32)) {
 	layout_screen();
 	g_optionCount = 0;
@@ -22410,6 +22598,7 @@ static bool run_online(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 // magazine Giveth screens, the profile save dialog (Save autosaves).
 
 #define UG_MAIN_BUTTON 0xD7BA6011u  // MU_Main's Underground
+#define MAIN_STATS_BUTTON 0xF20E404Au  // MU_Main's STATISTICS (0x800c165c)
 #define UG_PKG_RACE "UG:RACE"        // PORT: the state machine's race step (StartUndergroundModeRace)
 
 static struct {
@@ -23620,7 +23809,8 @@ static bool ms_enter(void) {
 // MagazineChick textured, the headline (the car's name and the second line appended when +0x434 /
 // +0x438), its scale, top left and colour; DummyMagazineBack's MagazineBack likewise.
 static void ms_tick(void) {
-	if (s_ms.shown || !s_ms.mag || !s_ms.mag[0] || carloader_loading())
+	// PORT: the magazine's car switched in, not just its load started (carloader_busy).
+	if (s_ms.shown || !s_ms.mag || !s_ms.mag[0] || (s_ms.carOk && carloader_busy()))
 		return;
 	s_ms.shown = true;
 	miniworld_set_car_visible(s_ms.carOk);
@@ -23671,17 +23861,26 @@ static void ms_tick(void) {
 	     (double)ug_rdf(m + 0x448));
 }
 
-// The packages on the top screen's 640 x 480 canvas, as post_draw: the back, then the cover.
-static void ms_draw_top(void) {
+// The packages on the top screen's 640 x 480 canvas, as post_draw. `back`: DummyMagazineBack's
+// picture, drawn before the car (PORT: with no depth written, so the car draws over it -- the user
+// saw a PC profile's covers with the picture over the car); else the cover over the car.
+static void ms_draw_top(bool back) {
 	const float scale = g_canvasScale, left = g_canvasLeft, top = g_canvasTop;
 	g_canvasScale = TOP_H / CANVAS_H;
 	g_canvasLeft = (TOP_W - CANVAS_W * g_canvasScale) * 0.5f;
 	g_canvasTop = 0.0f;
-	g_layer = MAG_BACK_LAYER;
-	if (g_screen)
+	if (back) {
+		g_layer = MAG_BACK_LAYER;
+		if (g_screen) {
+			C2D_Prepare();
+			C2D_SceneBegin(s_topTarget);
+			C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+			draw_screen();
+			C2D_Flush();
+		}
+		g_layer = 0;
+	} else
 		draw_screen();
-	g_layer = 0;
-	draw_screen();
 	g_canvasScale = scale;
 	g_canvasLeft = left;
 	g_canvasTop = top;
@@ -23728,8 +23927,10 @@ static const char* run_magazine_screen(C3D_RenderTarget* top, C3D_RenderTarget* 
 			next = ms_leave();
 		}
 		frame_begin(top, bot);
+		if (s_ms.shown)
+			ms_draw_top(true);
 		draw_backdrop();
-		ms_draw_top();
+		ms_draw_top(false);
 		C2D_SceneBegin(bot);
 		draw_logo_bottom();
 		frame_end();
@@ -24077,8 +24278,9 @@ static bool rk_enter(void) {
 // HighScoresDatabase (hs_* in userprofile.c; CommitHighScoresPreRace / PostRace / PauseQuit are
 // called by the race, qr_run_race). Global: starts, wins, losses, the win percentage x 100,
 // the mileage (UserProfile +0x50, the units: 0 km x 0.6213, 1 km, else metres) and the profile's
-// total style points (+0x28c, UP_S_28C). Left / right as the rank screen; back to the menu.
-// Not yet: the main menu's way in (FEDatabase mode 0x80: the help 0xC1703E7A, back to MU_Main.fng).
+// total style points (+0x28c, UP_S_28C). Left / right as the rank screen. The main menu's
+// STATISTICS opens it too (GameMainMenuScreen 0x800c17dc: FEDatabase mode 0x80): then the ctor's
+// help is 0xC1703E7A (0x800f7910) and back goes to MU_Main.fng (NotificationMessage 0x800f81f8).
 
 static int s_stPage;  // +0x3c
 
@@ -24172,7 +24374,7 @@ static void st_message(u32 msg, int from) {
 		}
 	} else if (msg == QR_MSG_BACK) {
 		fesound_event(FE_SOUND_MENU_BACK);
-		s_qr.next = "MU_UG_UndergroundMenu.fng";
+		s_qr.next = g_majorMode == 0x80 ? "MU_Main.fng" : "MU_UG_UndergroundMenu.fng";
 	}
 }
 
@@ -24183,8 +24385,15 @@ static void st_keys(u32 down) {
 		st_message(QR_MSG_RIGHT, -1);
 	if (down & KEY_B)
 		st_message(QR_MSG_BACK, -1);
-	if (down & KEY_ZL)
-		screen_help("MU_UG_StatsScreen.fng");
+	if (down & KEY_ZL) {
+		if (g_majorMode == 0x80) {  // the ctor's mode-0x80 help (0x800f7910)
+			static const u32 help = 0xC1703E7Au;
+			ulog("MU_UG_StatsScreen.fng: help 0x%08lX (mode 0x80)", (unsigned long)help);
+			help_dialog_open(&help, 1, 0, 0);
+		} else {
+			screen_help("MU_UG_StatsScreen.fng");
+		}
+	}
 }
 
 static bool st_enter(void) {
@@ -25234,6 +25443,16 @@ static const char* run_map_screen(C3D_RenderTarget* top, C3D_RenderTarget* bot, 
 	return s_ump.next;
 }
 
+// MU_Main's STATISTICS (GameMainMenuScreen::NotificationMessage 0x800c17dc): FEDatabase mode 0x80,
+// MU_UG_StatsScreen.fng, whose back switches to MU_Main.fng. False when the app is closing.
+static bool run_main_stats(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
+	g_majorMode = 0x80;
+	ulog("MU_Main: STATISTICS -- MU_UG_StatsScreen.fng (mode 0x80)");
+	const bool alive = st_enter() ? qr_loop(top, bot, st_message, st_keys) : true;
+	g_majorMode = 0;
+	return alive;
+}
+
 // MU_Main's Underground: the screens by package until one goes back to the main menu. False when
 // the app is closing.
 static bool run_underground(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
@@ -25615,6 +25834,13 @@ int main(int argc, char** argv) {
 					if (!run_online(top, bot))
 						goto quit;
 					menu = open_main_menu(fe_hash_upper("Online"));
+					menuFrames = 90;
+					continue;
+				}
+				if (ow->hasObjHash && ow->objHash == MAIN_STATS_BUTTON) {
+					if (!run_main_stats(top, bot))
+						goto quit;
+					menu = open_main_menu(MAIN_STATS_BUTTON);
 					menuFrames = 90;
 					continue;
 				}
