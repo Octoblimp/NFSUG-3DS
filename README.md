@@ -1,7 +1,10 @@
-# NFSUG-3DS
+# Need for Speed: Underground for the New 3DS
 
-A port of the PC version of *Need for Speed: Underground* (2003) to the New Nintendo 3DS,
-rebuilt from the GameCube version's debug symbols. A sibling of NFSHP2-3DS and NFSU2-3DS.
+An unofficial homebrew port of the PC version of **Need for Speed: Underground** (2003) to the
+New Nintendo 3DS. It is the PC game itself, not a remake: its code was reverse-engineered from
+the PC's `Speed.exe` and reimplemented in C, with the GameCube release's debug symbols as a guide
+to its names and structure. It plays from your own PC copy's files, which a PC app converts and
+copies to the SD card. No game data comes with it. A sibling of NFSHP2-3DS and NFSU2-3DS.
 
 **Version 1.0.0.** The whole game is in. It has the boot movies and the front end, profiles
 and saves (compatible with the PC's), the Go Underground career, and Quick Race in every mode
@@ -13,7 +16,11 @@ races for up to four consoles, remappable controls and mod support.
 
 - A New Nintendo 3DS, New 3DS XL or New 2DS XL with custom firmware. The original 3DS and 2DS
   are not supported: the game says so and exits.
-- Your own copy of the PC game. No game data ships with this port.
+- The 3DS's **DSP firmware** dumped to `sdmc:/3ds/dspfirm.cdc` (for both the CIA and the
+  `.3dsx`), for the sound. From the Rosalina menu (L + D-Pad Down + SELECT): Miscellaneous
+  options > Dump DSP firmware. Without it the game runs silent.
+- **Your own PC copy** of Need for Speed: Underground, installed (the folder `Speed.exe` is in).
+  No game data ships with this port.
 - About 2.2 GB free on the SD card.
 
 ## Installing
@@ -175,13 +182,18 @@ PyInstaller).
 
 ## About
 
-Not affiliated with or endorsed by Electronic Arts. *Need for Speed* is a trademark of
-Electronic Arts Inc.
+A fan project, not made, endorsed or supported by Electronic Arts. Need for Speed and Need for
+Speed Underground are Electronic Arts' trademarks. The repository holds no game data: the port
+runs only with files from a copy you own. The one exception is the CIA's HOME Menu banner, its
+sound and the icon: `tools/make_banner.py` makes them from the PC game's files, and they are kept
+in `3DS Files/meta/nfsug` so the CIA builds without the game.
 
 ## License
 
-GPLv3 (see `LICENSE`). Covers the port's own code and tools only, not the game's data.
+The port's own code is under the GNU General Public License, version 3 (`LICENSE`). It covers
+the code alone: the game, its data and its art stay Electronic Arts'. The vendored `makerom` and
+`bannertool`, and the programs in `PC Apps/NFSUG-3DS Tools/bin`, keep their own licenses.
 
 ## AI Disclosure
 
-This port is written with the help of an AI coding assistant.
+Claude Opus 5.5 and Claude Fable 5.2 were used to help make this project possible. Specifically, they decompiled the game in full and ported it to the 3DS, and helped me debug in Azahar, then I tested it by myself on real hardware (on a New Nintendo 3DS XL).
