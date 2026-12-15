@@ -1938,7 +1938,8 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	// InitForRace 0x80020740: PreRace (2) when the intro NIS plays, else RaceInProgress (4) at
 	// stage 3. RCStateLoading's LoadIntroNis 0x80086890 picks the scene; the coordinator's ctor
 	// 0x8008b1a0 sets the countdown's step from its frames: ((GO - cars done) / 30) / 3.
-	// PORT: not on a restart (main.c), nor in a drag race (its two lanes).
+	// PORT: not on a restart (main.c), nor in a drag race (its two lanes), nor in a drift race (the
+	// user, 2026-12-15: a drift race starts on the drift chase camera, with no walking crowd).
 	if (s_nisTail)
 		nis_end();
 	s_nisOn = s_nisSkip = s_nisCamOn = s_introCrowd = s_nisTail = false;
@@ -1951,7 +1952,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	jumpcam_reset();
 	s_nisMarker = ev->dragLength;
 	s_endOn = false;
-	if (s_introWanted && !s_netOn && s_simOn && !s_drag && nis_load(gameDir)) {
+	if (s_introWanted && !s_netOn && s_simOn && !s_drag && ev->raceType != QR_DRIFT && nis_load(gameDir)) {
 		topo_coord_init(&s_big->nisCoord);
 		const int sec = s_dbgNis > 0 ? s_dbgNis : nis_pick_intro(s_numCars, ev->playerStart, rand());
 		if (sec && nis_begin(sec, ev->direction != 0, ev->dragLength)) {
