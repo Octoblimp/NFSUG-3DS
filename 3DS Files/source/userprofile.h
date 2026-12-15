@@ -174,6 +174,7 @@ bool career_is_track_unlocked(const u8* career, int track, int dir);
 
 // ---- The career's event flow (FECareerManager, GC Speed.elf; TASKS.md #66) ----
 #define CAREER_MAP_SLOTS 12  // FEEventMap 0x801b6060: 12 event numbers
+#define CAREER_EVENTS 256    // GetMaxNumberOfEvents
 // FindEventDescription 0x801b450c: event i's record (PC layout, 0x14c bytes), NULL for none.
 const u8* career_event_desc(int i);
 // GetEventState 0x801b6f94: career +0x34c + i (0 hidden, 1 on the map, 2 won, 3 entered, 4
@@ -189,6 +190,9 @@ void career_commit_decline(u8* career, int i);
 // on the map, in number order, into out[]; returns their count.
 void career_recalculate_map_state(u8* career);
 int career_get_event_map(u8* career, int out[CAREER_MAP_SLOTS]);
+// The safety event's step of GetEventMap (main.c: CalculateIfSafetyEventRequired, AddSafetyEvent,
+// TouchupSafetyEvent), run between RecalculateMapState and the map's collection.
+void career_set_safety_hook(void (*fn)(u8* career));
 // GetNumberOfEventsCompleted 0x801b7404 (out of 0x6f on the map screen).
 int career_events_completed(const u8* career);
 // GetRank 0x801b6bc8: -1 when no ranking event of category `cat` is won.

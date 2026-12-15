@@ -502,7 +502,7 @@ bool up_read_options(const char* name, u8 img[UP_OPT_SIZE]) {
 
 // ---- FECareerManager's event table -------------------------------------------------------------
 
-#define CAREER_EVENTS 256      // GetMaxNumberOfEvents
+
 #define EVENT_DESC_SIZE 0x14c  // PC Speed.exe 0x5a0060 (GC 0x140)
 static const u8* s_eventDesc[CAREER_EVENTS];
 
@@ -708,11 +708,19 @@ void career_recalculate_map_state(u8* c) {
 			c[0x34c + (int)rd32(s_eventDesc[i])] = 1;
 }
 
+static void (*s_safetyHook)(u8*);
+
+void career_set_safety_hook(void (*fn)(u8* career)) {
+	s_safetyHook = fn;
+}
+
 int career_get_event_map(u8* c, int out[CAREER_MAP_SLOTS]) {
-	// GetEventMap 0x801b7840: RecalculateMapState, then the events on the map (state 1) in number
-	// order into FEEventMap's 12 slots. The safety event (CalculateIfSafetyEventRequired 0x801b75e8,
-	// AddSafetyEvent 0x801b70b8, TouchupSafetyEvent 0x801b71dc) is main.c's (career_add_safety_event).
+	// GetEventMap 0x801b7840: RecalculateMapState, the safety event (CalculateIfSafetyEventRequired
+	// 0x801b75e8, AddSafetyEvent 0x801b70b8, TouchupSafetyEvent 0x801b71dc: main.c's hook), then the
+	// events on the map (state 1) in number order into FEEventMap's 12 slots.
 	career_recalculate_map_state(c);
+	if (s_safetyHook)
+		s_safetyHook(c);
 	int n = 0;
 	for (int i = 0; i < CAREER_EVENTS && n < CAREER_MAP_SLOTS; i++)
 		if (s_eventDesc[i] && c[0x34c + i] == 1)

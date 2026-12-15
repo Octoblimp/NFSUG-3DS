@@ -25238,6 +25238,90 @@ static void ump_redraw(void) {
 	tms_new_track((s16)(d[0x78] | d[0x79] << 8));  // TellTrackScrollerAboutNewTrack
 }
 
+// ---- The safety event (GC FECareerManager, PC 0x5a1c..) ----------------------------------------
+// CalculateIfSafetyEventRequired 0x801b75e8: every event on the map is kind 1, there is one, and the
+// unlocked, unbought performance upgrades (paths 0..8, levels 0..3) cost more than the money.
+static bool career_safety_required(const u8* c) {
+	bool kind1 = false;
+	for (int i = 0; i < CAREER_EVENTS; i++) {
+		const u8* d = career_event_desc(i);
+		if (!d || career_event_state(c, i) != 1)
+			continue;
+		if (rd32le(d + 4) != 1)
+			return false;
+		kind1 = true;
+	}
+	if (!kind1)
+		return false;
+	s32 cost = 0;
+	for (int path = 0; path <= 8; path++) {
+		const int up = map_physics_to_career_upgrade(path);
+		for (int lv = 0; lv <= 3; lv++)
+			if (career_is_upgrade_unlocked(c, up, lv) && !unl_has_bought_upgrade(c, up, (u32)lv))
+				cost += ri_upgrade_cost(up, lv);
+	}
+	return cost != 0 && career_money() < cost;
+}
+
+// AddSafetyEvent 0x801b70b8 (the first kind-8 event not yet run goes on the map; all run: all
+// reset first) and TouchupSafetyEvent 0x801b71dc (its purses and its three opponents' skills by
+// the first other event on the map: 1..0x31, 0x32..0x4d, 0x4e..0x71; the PC's offsets, 0x5a1c50:
+// OpponentDesc +0x10..+0x14 of the 0x1c-byte descs at +0xd4).
+static void career_safety_hook(u8* c) {
+	static bool once;
+	if (!once) { // the data's kinds, once
+		int k1 = 0, k8 = 0, open = 0;
+		for (int i = 0; i < CAREER_EVENTS; i++) {
+			const u8* d = career_event_desc(i);
+			k1 += d && rd32le(d + 4) == 1;
+			k8 += d && rd32le(d + 4) == 8;
+			open += d && c[0x34c + i] == 1;
+		}
+		once = true;
+		ulog("FECareerManager: %d kind-1 events, %d safety events (kind 8), %d on the map; safety %s", k1, k8, open,
+		     career_safety_required(c) ? "required" : "not required");
+	}
+	if (!career_safety_required(c))
+		return;
+	int safety = -1, first = -1;
+	for (int i = 0; i < CAREER_EVENTS && safety < 0; i++)
+		if (career_event_desc(i) && rd32le(career_event_desc(i) + 4) == 8 && c[0x34c + i] == 0)
+			safety = i;
+	if (safety < 0) {
+		for (int i = 0; i < CAREER_EVENTS; i++)
+			if (career_event_desc(i) && rd32le(career_event_desc(i) + 4) == 8) {
+				c[0x34c + i] = 0;
+				if (safety < 0)
+					safety = i;
+			}
+	}
+	if (safety < 0)
+		return;
+	c[0x34c + safety] = 1;
+	for (int i = 0; i < CAREER_EVENTS && first < 0; i++)
+		if (career_event_desc(i) && rd32le(career_event_desc(i) + 4) != 8 && c[0x34c + i] == 1)
+			first = i;
+	u8* d = (u8*)career_event_desc(safety);
+	static const float k_purse[3][3] = { { 225, 300, 375 }, { 525, 700, 825 }, { 2250, 3000, 3750 } };
+	static const u16 k_skill[3][9] = { { 1, 2, 3, 1, 3, 4, 2, 3, 4 }, { 3, 4, 5, 2, 3, 4, 2, 3, 4 },
+	                                   { 3, 4, 5, 3, 4, 5, 4, 5, 6 } };
+	const int tier = first >= 1 && first <= 0x31 ? 0 : first >= 0x32 && first <= 0x4d ? 1 : first >= 0x4e && first <= 0x71 ? 2 : -1;
+	if (tier >= 0) {
+		for (int k = 0; k < 3; k++) {
+			u32 b;
+			memcpy(&b, &k_purse[tier][k], 4);
+			wr32le(d + 0x28 + 4 * k, b);
+		}
+		for (int o = 0; o < 3; o++)
+			for (int k = 0; k < 3; k++) {
+				d[0xd4 + 0x1c * o + 0x10 + 2 * k] = (u8)k_skill[tier][o * 3 + k];
+				d[0xd4 + 0x1c * o + 0x11 + 2 * k] = (u8)(k_skill[tier][o * 3 + k] >> 8);
+			}
+	}
+	ulog("FECareerManager: safety event %d on the map (money %d; tier %d by event %d)", safety, (int)career_money(),
+	     tier, first);
+}
+
 // RebuildMap 0x800d32cc: the event map's events, each a node with its mode icon; the current one the
 // map's kind-8 event (the safety event), else the first.
 static void ump_rebuild(void) {
@@ -25749,6 +25833,7 @@ int main(int argc, char** argv) {
 	osSetSpeedupEnable(true);
 	aptHook(&s_aptCookie, apt_hook, NULL);
 	dbglog_init();  // lines wait in RAM until load_config says whether DebugLogging is on
+	career_set_safety_hook(career_safety_hook);
 	ulog("NFSUG-3DS build %s", g_buildStamp);
 	ulog("heaps: grant %lu KB (%lu used at launch), linear %lu KB (asked %lu, %lu tries), malloc %lu KB (asked %lu, "
 	     "%lu tries)", (unsigned long)(g_heapInfo.commitMax >> 10), (unsigned long)(g_heapInfo.commitUsed >> 10),
