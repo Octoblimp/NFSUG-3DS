@@ -758,7 +758,7 @@ static void load_retail_order(void) {
 			ulog("carparts: FRONTB has no FE_SKYLINE preset");
 	}
 	// Part1 (0x800492d0) .. Part3 (0x80049230).
-	ulog("FRONTEND\\ROAD_SEGMENT.BIN -- not yet (#55)");
+	ulog("FRONTEND\\ROAD_SEGMENT.BIN: baked into FRONTEND/FE_ROAD.NFSC (scene_pack.py), drawn by miniworld.c");
 	ulog("LoadLocalizedSpeech, LoadAemsFrontEnd -- not yet (#75)");
 	// EndGameFlowLoadingFrontEnd (0x80049418) -> StartFEngFrontend (0x801039b0): the boot-flow
 	// screens come first in retail.
@@ -3739,10 +3739,10 @@ static bool run_profile_screen(const char* package, C3D_RenderTarget* top, C3D_R
 	ulog("MU_UG_NewOrLoad_PC2: objects NewProfile %d, TEXT_ENTRY1 %d, Description %d, slots %d/%d .. %d/%d, arrows %d %d",
 		ps.newProfile, ps.textEntry, ps.description, ps.rowText[0], ps.rowBar[0], ps.rowText[4],
 		ps.rowBar[4], ps.arrowUp, ps.arrowDown);
-	// The ctor also puts the front-end car (DUMMY_SKIN1 / DUMMY_WHEEL1) on the backdrop: miniworld.c
-	// draws the FE_SKYLINE preset (#93 stage 2) from boot, so it is there already. Swapping it for
-	// the profile's own car is #60.
-	ulog("MU_UG_NewOrLoad_PC2: front-end car -- FE_SKYLINE on the backdrop; the profile's own car not yet (#60)");
+	// The ctor also puts the front-end car (DUMMY_SKIN1 / DUMMY_WHEEL1) on the backdrop: the
+	// FE_SKYLINE preset (Speed.exe 0x417822), as miniworld.c draws from boot -- no profile is loaded
+	// yet, so no profile car here in retail either.
+	ulog("MU_UG_NewOrLoad_PC2: front-end car -- FE_SKYLINE on the backdrop (Speed.exe 0x417822)");
 	if (ps.newProfile < 0 || ps.rowText[0] < 0 || ps.rowBar[0] < 0) {
 		ulog("MU_UG_NewOrLoad_PC2: the package lacks NewProfile or the slots -- next screen without a profile");
 		return true;
