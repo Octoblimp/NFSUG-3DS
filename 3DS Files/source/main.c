@@ -25512,7 +25512,22 @@ static void ub_redraw(void) {
 		const int img = fe_find_object(0x02E8AF64u);
 		if (img >= 0)
 			g_texSet[img] = head;
-		ulog("UndergroundBriefScreen: MapHeadShotToCharacter (0x%08lx) not yet", (unsigned long)head);
+		// MapHeadShotToCharacter 0x800d3d58: the headshot's character, printed on 0xC8D910ED.
+		static const struct {
+			u32 head;
+			const char* name;
+		} k_heads[] = {
+			{ 0x9DB8DFC0u, "Chad" }, { 0x9DB972A3u, "Dirt" }, { 0x54F6E4EBu, "Eddie" },
+			{ 0x9DBCD681u, "Jose" }, { 0x1784E6A4u, "TJ" }, { 0x9DBD7C56u, "Kurt" },
+			{ 0xD8FBE4DEu, "Melissa" }, { 0x9DC2505Bu, "Todd" }, { 0x026CBB5Bu, "Klutch" },
+			{ 0x4FDC36FDu, "Samantha" },
+		};
+		const char* who = "";
+		for (size_t k = 0; k < sizeof k_heads / sizeof k_heads[0]; k++)
+			if (k_heads[k].head == head)
+				who = k_heads[k].name;
+		fe_printf(0xC8D910EDu, "%s", who);
+		ulog("UndergroundBriefScreen: headshot 0x%08lx, %s", (unsigned long)head, who);
 	}
 	// DAT_80323a04 is the career's +0x348 (FECareerManager 0x803236bc): saved with the profile.
 	s_ug.diff = (int)rd32le(ug_career() + 0x348);
@@ -25620,8 +25635,29 @@ static void ub_accept(void) {
 		ulog("UndergroundBriefScreen: %.2f stars, %d needed -- GenericOKDialogMedium.fng", (double)stars, need);
 		return;
 	}
-	if (rd32le(d + 4) == 1)
-		ulog("UndergroundBriefScreen: a tournament -- AreAllUnlockedPhysicsUpgradesPurchased not yet checked");
+	// IsCurrentRaceATournament: AreAllUnlockedPhysicsUpgradesPurchased 0x801b7494 -- for paths 0..10
+	// but 9 and 10, GetHighestPerformanceLevelUnlocked 0x801b7048 (levels 0..3) against the career
+	// car's installed level; one above it: GenericOKDialogMedium.fng 0xC00999E5, no launch.
+	if (rd32le(d + 4) == 1) {
+		const u8* c = ug_career();
+		for (int path = 0; path <= 10; path++) {
+			if (path == 9 || path == 10)
+				continue;
+			const int up = map_physics_to_career_upgrade(path);
+			int high = -1;
+			for (int lv = 0; lv <= 3; lv++)
+				if (career_is_upgrade_unlocked(c, up, lv))
+					high = lv;
+			if (high > (int)rd32le(c + 0x2e0 + 4 * path)) {
+				dialog_open("GenericOKDialogMedium.fng",
+				            &(const DialogConfig){ 0xC00999E5u, 0x639u, 0, 0, 0, 0, DLG_BUTTON1 }, NULL);
+				g_dlg.ok = true;
+				ulog("UndergroundBriefScreen: a tournament -- path %d unlocked to level %d, installed %d: "
+				     "GenericOKDialogMedium.fng 0xC00999E5", path, high, (int)rd32le(c + 0x2e0 + 4 * path));
+				return;
+			}
+		}
+	}
 	ub_launch(s_ump.briefCur);
 }
 
