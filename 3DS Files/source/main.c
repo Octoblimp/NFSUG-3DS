@@ -15385,10 +15385,10 @@ static void qr_draw_loading(const FfnFont* f);
 // its 0x7E9CCC8F quits. A choice first starts the Screen group's (0x798C7EFF) "FadeOut" (0x4ce5f0)
 // and acts on the tick (0xC98356BA) once it has run (0x4f6c80: the object's script is FadeOut and
 // its time is within its length).
-// Options opens MU_PauseOptionsSelector.fng (below). Not yet: the greyed rows (0x4cdb60 greys Restart online,
-// 0x4cda80 greys Options on a player flag); the two-player restart text (0xB6583410) and the
-// tournament's / career's quit texts (0x0A1048AB, 0x5FCA71B2, 0x7E9CCC8F); retail's back check
-// 0x438840. PORT: the D-pad moves between the rows, A clicks, B / START is back, a tap clicks.
+// Options opens MU_PauseOptionsSelector.fng (below). Restart is greyed over the link (0x4cdb60) and
+// the quit text is the mode's (0x4cddb0, pause_quit_text). Not here: 0x4cda80's Options grey (the
+// player table's +0x58 flag, not traced) and the two-player restart text (0xB6583410);
+// retail's back check 0x438840. PORT: the D-pad moves between the rows, A clicks, B / START is back, a tap clicks.
 enum { PAUSE_NONE, PAUSE_RESUME, PAUSE_RESTART, PAUSE_QUIT };
 static struct {
 	bool open, fading;
@@ -15945,6 +15945,9 @@ static void pause_options_frame(u32 down) {
 	}
 }
 
+static bool pause_link_race(void);
+static u32 pause_quit_text(void);
+
 static bool pause_open(void) {
 	trackworld_trim("the pause menu");
 	if (!g_inGameB)
@@ -15967,6 +15970,9 @@ static bool pause_open(void) {
 			g_langSet[s_pause.row[k]] = lang_text(k_row[k][1])[0] ? k_row[k][1] : 0xC01A6F63u;
 	}
 	fe_set_visible(0x1AEC7D0Du, false);
+	// 0x4cdb60: Restart greyed (0xFF606060) online -- PORT: a link race, which has no restart.
+	if (pause_link_race() && s_pause.row[1] >= 0)
+		gm_set_color(s_pause.row[1], 0xFF606060u);
 	s_pause.screenObj = fe_find_object(0x798C7EFFu);
 	s_pause.cur = 0;
 	s_pause.choice = PAUSE_NONE;
@@ -16011,7 +16017,7 @@ static void pause_click(int k) {
 		if (!po_open_selector())
 			pause_open();
 	} else {
-		const DialogConfig c = { 0x7D11E4D1u, 0x639u, 0x7E9CCC8Fu, 0x541389E5u, 0, 1, DLG_BUTTON2 };
+		const DialogConfig c = { pause_quit_text(), 0x639u, 0x7E9CCC8Fu, 0x541389E5u, 0, 1, DLG_BUTTON2 };
 		dialog_open("MU_PauseConfirm.fng", &c, NULL);
 	}
 }
@@ -20401,6 +20407,21 @@ static struct {
 	u16 ownSeq;
 	bool mapped;                // slot[] made car slots (racescene_net_slot)
 } s_lrr;
+
+static bool pause_link_race(void) {
+	return s_lrr.on;
+}
+
+// The pause menu's quit text (Speed.exe 0x4cddb0): 0x7D11E4D1; a career tournament not
+// (unofficially) won 0x0A1048AB; a Quick Race tournament 0x5FCA71B2; online (major mode 8, or a
+// lobby race) 0x7E9CCC8F -- PORT: a link race.
+static u32 pause_quit_text(void) {
+	if (g_majorMode == 1)
+		return s_tourn.active && !post_career_won() ? 0x0A1048ABu : 0x7D11E4D1u;
+	if (g_qrRaceType == QR_TOURNAMENT)
+		return 0x5FCA71B2u;
+	return s_lrr.on ? 0x7E9CCC8Fu : 0x7D11E4D1u;
+}
 
 // ol_pump's, every frame: lanrace's frame (a server keeps relaying after its own race) and its
 // events into s_lrr.
