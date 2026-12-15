@@ -515,6 +515,7 @@ static void player_car_init(const QrRaceEvent* ev, const CarBuild* car) {
 	s_carClass = cls;
 	s_topSpeed = ri_theoretical_top_speed(ev->carTypeInfo, ev->carConfig + 0x2e0);
 	carsim_set_top_speed(&s_sim, s_topSpeed);
+	carsim_set_racer(&s_sim, true);  // Car +0x24 1, a human
 	topo_coord_init(&s_probeCoord);
 	topo_coord_init(&s_groundCoord);
 	const u16 ang = batan(s_carRot[0][0][0], s_carRot[0][0][1]);
@@ -586,6 +587,7 @@ static void opponent_car_init(int i, const QrOpponent* o, const CarBuild* car) {
 	s_oppClass[i] = cls;
 	s_oppTheoTop[i] = ri_theoretical_top_speed(o->cti, o->spec);
 	carsim_set_top_speed(&s_oppSim[i], s_oppTheoTop[i]);
+	carsim_set_racer(&s_oppSim[i], true);  // Car +0x24 3, an AI racer
 	s_oppSkill[i] = o->skill;  // DriverInfo +0x72d (GetSkillLevel)
 	topo_coord_init(&s_big->oppProbe[i]);
 	topo_coord_init(&s_big->oppGround[i]);
@@ -4444,6 +4446,13 @@ void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second) {
 	// that follows it (Car +0x518), before the cars.
 	carshadow_begin(&vp, eye);
 	skids_draw(eye, f, H);  // RenderSkids, on the road under the shadows
+	if (!second) {  // CalcBurnout's launch, as it starts and ends
+		static int lastBurn;
+		const int burn = carsim_burnout(&s_sim);
+		if ((burn != 0) != (lastBurn != 0))
+			rlog("burnout: %s (%d grip swaps)", burn ? "started" : "over", burn);
+		lastBurn = burn;
+	}
 	if (s_frames % 300 == 299 && !second) {
 		int ns, nseg, nd;
 		skids_stats(&ns, &nseg, &nd);  // (both eyes' passes counted in stereo)

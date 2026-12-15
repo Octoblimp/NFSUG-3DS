@@ -1664,6 +1664,103 @@ static void nitrous_joy(CarSim* c, const CarSimInput* in) {
 	c->nosHeld = in->nitrous;
 }
 
+// The tGraph at r13 - 0x58c8 (0x802b7044, built 0x80084ff0): the burnout's grip by the most
+// spinning wheel's measure.
+static float burnout_graph(float x) {
+	static const float k[6][2] = { { 0.0f, 1.0f }, { 5.0f, 0.8f }, { 9.0f, 0.9f }, { 12.6f, 0.833f },
+		{ 17.1f, 0.72f }, { 25.0f, 0.65f } };
+	if (x <= k[0][0])
+		return k[0][1];
+	for (int i = 1; i < 6; i++)
+		if (x < k[i][0])
+			return k[i - 1][1] + (k[i][1] - k[i - 1][1]) * (x - k[i - 1][0]) / (k[i][0] - k[i - 1][0]);
+	return k[5][1];
+}
+
+void carsim_set_racer(CarSim* c, bool racer) {
+	c->racer = racer;
+}
+
+int carsim_burnout(const CarSim* c) {
+	return c->burnCount;
+}
+
+// PhysicsMover::CalcBurnout 0x8008316c, after the wheels' grip (Wheel +0x178, grip0) is set.
+// MiscCarTunings +0x4c by the torque split and the car class (f31 below).
+static void calc_burnout(CarSim* c, float mph, float dt) {
+	static const float k_burnClass[3][4] = { { 0.55f, 0.7f, 0.85f, 1.0f }, { 5.0f, 4.6f, 4.3f, 4.0f },
+		{ 1.3f, 1.35f, 1.4f, 1.4f } };
+	const int cls = c->carClass >= 0 && c->carClass < 4 ? c->carClass : 0;
+	const float k = k_burnClass[c->misc][cls];
+	// A racer (Car +0x24 1..3), not blinking, rolling forward (Car +0x3cc > 0).
+	const bool on = c->racer && !c->blinking && carsim_forward_speed(c) > 0.0f;
+	// The shift bonus (DriveTrain +0x68) over 0, for every car: each wheel's grip x
+	// (1 + min(1, bonus / k)).
+	if (c->shiftBonus > 0.0f) {
+		float f = c->shiftBonus / k;
+		if (f > 1.0f)
+			f = 1.0f;
+		for (int i = 0; i < 4; i++)
+			c->wheel[i].grip0 *= f + 1.0f;
+	}
+	if (!on)
+		return;
+	if (c->burnCount != 0) {
+		// Burning: a yaw over 0.3 (r13 - 0x767c) ends it; no wheel at 2.5 (- 0x7680) for 1 s
+		// (- 0x7678) ends it; while one is, every 0.5 s (- 0x766c) takes a swap off.
+		if (fabsf(get_yaw(c)) > 0.3f) {
+			c->burnCount = 0;
+		} else {
+			bool spin = false;
+			for (int i = 0; i < 4; i++)
+				spin |= c->wheel[i].s >= 2.5f;
+			if (!spin) {
+				c->burnCalm += dt;
+				if (c->burnCalm > 1.0f)
+					c->burnCount = 0;
+			} else {
+				c->burnCalm = 0.0f;
+				c->burnTimer -= dt;
+				if (c->burnTimer < 0.0f) {
+					c->burnCount--;
+					c->burnTimer = 0.5f;
+				}
+			}
+		}
+	} else if (c->raceState == 4 && mph < 15.0f) {
+		// The launch (race state 4, under 15 mph, r13 - 0x7670): the most spinning wheel by
+		// min(s, s x Fz / 3) (- 0x7674); over 0.5 (0x80270378) it starts: the grip Graph(m) / k,
+		// 6 x (1.5 - Graph(m)) + (that wheel's index & 1) swaps (- 0x7668), the timer 0.5.
+		float m = 0.0f;
+		int at = 0;
+		for (int i = 0; i < 4; i++) {
+			const CarSimWheel* w = &c->wheel[i];
+			const float a = w->s * (w->Fz / 3.0f);
+			const float v = w->s - a >= 0.0f ? a : w->s;
+			if (v > m) {
+				m = v;
+				at = i;
+			}
+		}
+		if (m > 0.5f) {
+			const float g = burnout_graph(m);
+			c->burnScale = g * (1.0f / k);
+			c->burnCount = (int)(6.0f * (1.5f - g) + (float)(at & 1));
+			c->burnTimer = 0.5f;
+			c->burnCalm = 0.0f;
+		}
+	}
+	if (c->burnCount == 0)
+		return;
+	// BurnoutFrictionMul (r13 - 0x7684) is 1. Wheels 0 and 3 burn on an odd count, 1 and 2 on
+	// an even one.
+	for (int i = 0; i < 4; i++) {
+		const bool odd = (c->burnCount & 1) != 0;
+		if ((i == 0 || i == 3) ? odd : !odd)
+			c->wheel[i].grip0 *= c->burnScale;
+	}
+}
+
 // PhysicsMover::Move 0x80080ec8.
 static void move(CarSim* c, float dt) {
 	// SetBoost 0x80082a08 (Car +0x400: the AI's catch-up, 1 for the player), then the calibration:
@@ -1739,8 +1836,7 @@ static void move(CarSim* c, float dt) {
 		w->grip0 = grip;
 		w->damage = 0.0f;
 	}
-	// CalcBurnout 0x8008316c: its burnout arm runs only for Car +0x24 in 1..3, which nothing
-	// sets for a race car here; not yet.
+	calc_burnout(c, mph, dt);
 	c->aeroThr = c->drvThr;
 	c->aeroWd = (float)c->wheelsDown * 0.25f;
 	if (c->style == 0) {

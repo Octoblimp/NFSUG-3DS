@@ -206,6 +206,11 @@ typedef struct {
 	float yawHitAt;        // CollisionBody +0x134, the last yaw-control-inducing contact (this
 	                       // clock; -1 never), set by collworld.c
 	float theoTop;         // RideInfo::GetTheoreticalTopSpeed (m/s; 0 unknown), carsim_set_top_speed
+	bool  racer;           // Car +0x24 in 1..3 (a human or an AI racer, not traffic): carsim_set_racer
+	int   burnCount;       // CarState +0x3c4: the burnout's grip swaps left (0 none)
+	float burnTimer;       // +0x3c8: to the next swap while the wheels spin
+	float burnCalm;        // +0x3d0: how long no wheel has spun
+	float burnScale;       // +0x3cc: the burning wheels' grip
 	u32   rng;             // PORT: bRandom
 	CarSimProbe probe;     // this update's ground probe and its argument
 	void* probeUser;
@@ -277,6 +282,8 @@ int   carsim_wheels_on_ground(const CarSim* c);          // Car +0x3c8, 0..4
 float carsim_odometer(const CarSim* c);                  // Car +0x3b8, m
 float carsim_distance(const CarSim* c);                  // Car +0x3b4, m (forward speed x dt)
 void carsim_set_top_speed(CarSim* c, float theoTop);   // RideInfo::GetTheoreticalTopSpeed
+void carsim_set_racer(CarSim* c, bool racer);           // Car +0x24 in 1..3 (CalcBurnout)
+int  carsim_burnout(const CarSim* c);                   // CarState +0x3c4
 float carsim_speed(const CarSim* c);                     // |velocity| (Car +0x3d0), m/s
 float carsim_forward_speed(const CarSim* c);             // velocity . forward (Car +0x3cc)
 float carsim_rpm(const CarSim* c);
