@@ -14921,10 +14921,16 @@ static void qrt_build_list(void) {
 }
 
 // NewTrackWasSelected 0x800c89a0: the race type's options take the track and its direction.
+static void tms_push(void);
+static void tms_pop(void);
+static void tms_new_track(int track);
+static void tms_draw(void);
+
 static void qrt_new_track_selected(void) {
 	const QrTrack* t = &s_qrt.t[s_qrt.cur];
 	g_qrOpts[g_qrRaceType][2] = qrt_number(t);
 	g_qrOpts[g_qrRaceType][3] = t->dir;
+	tms_new_track(qrt_number(t)); // TellTrackScrollerAboutNewTrack
 }
 
 // IntToString2 (Timer::PrintToString's): n digits right to left, a leading zero as a space
@@ -21355,7 +21361,7 @@ static bool qrt_enter(void) {
 	fe_set_visible(0x13DCCC51u, false);
 	if (g_majorMode != 4)
 		fe_set_visible(fe_hash_upper("SplitScreen"), false);
-	ulog("QRTrackSelectScreen: MU_TrackMapScroller.fng (the track map) -- not yet");
+	tms_push(); // MU_TrackMapScroller.fng, the track map
 	gm_pop(); // GarageMain.fng (and GarageMain_2P.fng, not pushed here)
 	qrt_build_list();
 	if (!s_qrt.count) {
@@ -21391,7 +21397,8 @@ static bool qrt_enter(void) {
 		mts_redraw();
 		ulog("MultiTrackSelector: %d races, %d laps each", s_mts.desired, (int)g_qrOpts[QR_TOURNAMENT][4]);
 	}
-	ulog("QRTrackSelectScreen: HideAllCars -- not yet (the car stays on the top screen)");
+	// HideAllCars: PORT, the car stays on the top screen as on the career map (the user, 2026-11-23);
+	// the track map is on the bottom one.
 	return true;
 }
 
@@ -21639,6 +21646,7 @@ static bool qr_loop(C3D_RenderTarget* top, C3D_RenderTarget* bot, void (*message
 		C2D_SceneBegin(bot);
 		draw_menu_bg();
 		hbb_draw();
+		tms_draw(); // the track select's track map (pushed by its ctor)
 		draw_screen();
 		if (s_qro.open) {
 			g_layer = 1;
@@ -21690,6 +21698,7 @@ static bool run_quick_race(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 		} else if (strcmp(pkg, "MU_QuickRaceTrackSelect.fng") == 0) {
 			ok = qrt_enter();
 			alive = ok ? qr_loop(top, bot, qrt_message, qrt_keys) : true;
+			tms_pop();
 			if (!ok)
 				s_qr.next = "MU_QuickRaceCarSelect.fng";
 		} else if (strcmp(pkg, "MU_Garage.fng") == 0) {
@@ -22725,6 +22734,7 @@ static bool run_online(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 			} else {
 				ok = qrt_enter();
 				alive = ok ? qr_loop(top, bot, qrt_message, qrt_keys) : true;
+				tms_pop();
 			}
 			next = ok ? s_qr.next : NULL;
 			if (s_ol.selectCarOnly) {
