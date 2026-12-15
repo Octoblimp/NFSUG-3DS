@@ -133,6 +133,9 @@ static char g_dbgSaveLabel[UP_NAME_BYTES];  // DebugSaveLabel=: PC_LoadSave's la
 // does (racescene_debug_finish_after), so the post-race screens can be reached
 // (tools/run_azahar_test_quickrace.ps1 -FinishRaceSecs). Logged when used.
 static int g_dbgFinishRace;
+// PORT, a test hook: "DebugTouchRects=1" logs each front-end screen's visible texts and their
+// touch boxes once (tools/run_azahar_test_touch.ps1 taps them).
+static bool g_dbgTouchRects;
 // Test hook DebugTradeIn=<money>: Customize's A opens the career's garage (browser mode 1) on the
 // career car (the chosen car copied in when the career has none) with that much money and every
 // event marked won.
@@ -451,6 +454,8 @@ static void load_config(int argc, char** argv) {
 			g_dbgTrack = atoi(line + 11);
 		} else if (!strncasecmp(line, "DebugTrackDir=", 14)) {
 			g_dbgTrackDir = atoi(line + 14) ? 1 : 0;
+		} else if (!strncasecmp(line, "DebugTouchRects=", 16)) {
+			g_dbgTouchRects = atoi(line + 16) != 0;
 		} else if (!strncasecmp(line, "DebugUnlockAll=", 15)) {
 			unl_set_unlock_everything(atoi(line + 15) != 0);
 			if (unl_unlock_everything())
@@ -21348,7 +21353,34 @@ static void touch_walk_end(const char* why) {
 	fesound_mute_nav(false);
 }
 
+// The DebugTouchRects test hook: one line per visible text, "touch rect: <screen> | <text> | x0,y0,x1,y1",
+// and the current button's, once a screen.
+static void touch_dump_rects(void) {
+	static u32 gen = 0xFFFFFFFFu;
+	static int frames;
+	if (gen != g_screenGen) {
+		gen = g_screenGen;
+		frames = 0;
+	}
+	if (++frames != 30)  // once the screen has laid out and its scripts settled
+		return;
+	for (int i = 0; i < g_screen->widgetCount; i++) {
+		float r[4];
+		if (g_screen->widgets[i].type != FNG_TYPE_STRING || !touch_obj_rect(i, r, 0))
+			continue;
+		const FfnFont* f;
+		const char* t = drawn_string(i, &f);
+		if (t && *t)
+			ulog("touch rect: %s | %.40s | %d,%d,%d,%d", g_screenNameL[0], t, (int)r[0], (int)r[1], (int)r[2], (int)r[3]);
+	}
+	float r[4];
+	if (g_fes.button >= 0 && touch_obj_rect(g_fes.button, r, 0))
+		ulog("touch rect: %s | (current button) | %d,%d,%d,%d", g_screenNameL[0], (int)r[0], (int)r[1], (int)r[2], (int)r[3]);
+}
+
 static u32 touch_keys(u32 down) {
+	if (g_dbgTouchRects && g_screen && g_layer == 0)
+		touch_dump_rects();
 	if (!g_screen || g_layer != 0) {
 		touch_walk_end("no screen");
 		return down;
