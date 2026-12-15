@@ -759,7 +759,7 @@ static void load_retail_order(void) {
 	}
 	// Part1 (0x800492d0) .. Part3 (0x80049230).
 	ulog("FRONTEND\\ROAD_SEGMENT.BIN: baked into FRONTEND/FE_ROAD.NFSC (scene_pack.py), drawn by miniworld.c");
-	ulog("LoadLocalizedSpeech, LoadAemsFrontEnd -- not yet (#75)");
+	// LoadLocalizedSpeech: fespeech_init (main); LoadAemsFrontEnd: FE_MB on first use (ugengine.c).
 	// EndGameFlowLoadingFrontEnd (0x80049418) -> StartFEngFrontend (0x801039b0): the boot-flow
 	// screens come first in retail.
 }
@@ -13346,7 +13346,7 @@ static bool run_loadsave(C3D_RenderTarget* top, C3D_RenderTarget* bot, bool save
 		}
 		if (down & KEY_B) {
 			fesound_event(FE_SOUND_MENU_BACK);
-			ulog("PCLoadSaveScreen: back -- MU_Options_PC.fng (Saving)");
+			ulog("PCLoadSaveScreen: back -- %s", g_majorMode == 1 ? "MU_UG_UndergroundMenu.fng" : "MU_Options_PC.fng (Saving)");
 			done = true;
 		}
 		frame_begin(top, bot);
@@ -22925,9 +22925,8 @@ static bool run_online(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 //     (pushed over the map).
 // FERaceEvent's event is s_ug.event here (DAT_8033c50c / DAT_8032bf6c's +0x589c), the difficulty
 // s_ug.diff (DAT_80323a04).
-// Not yet: speech (pre-race, history flags), game tips, the safety event, tournaments (only their
-// first race runs), the time trial's timer, the rank / stats / magazine screens, the Samantha and
-// magazine Giveth screens, the profile save dialog (Save autosaves).
+// Speech (pre-race, post-race, history flags, briefings, Giveth screens), game tips, the safety
+// event, tournaments, the rank / stats / magazine screens and the Giveth screens are in (each below).
 
 #define UG_MAIN_BUTTON 0xD7BA6011u  // MU_Main's Underground
 #define MAIN_STATS_BUTTON 0xF20E404Au  // MU_Main's STATISTICS (0x800c165c)
@@ -23637,7 +23636,7 @@ static bool ucc_enter(void) {
 // / InstallUnique 0x800ba19c (the car config's JunkmanPart[path], +0x30c). A Junkman event won: the
 // intro (Junkman's head and blurb) until accept, then a strip of the unique physics parts unlocked
 // and not yet fitted; accept asks (GenericDialog 0x9DA49222), OK fits the part, autosaves and leaves.
-// PORT: GetJunkmanRewardSpeech's speech not yet; the bars rate the preview ride (DAT_80341308's
+// GetJunkmanRewardSpeech's line plays with the intro; the bars rate the preview ride (DAT_80341308's
 // two-ride compare is not in the port's GarageMain).
 
 #define JG_UPGRADE_NAME 0x0B7F2D7Cu  // JunkmanUpgradeName
@@ -24754,7 +24753,7 @@ static bool st_enter(void) {
 // vinyls for a vinyl, the biggest rims of each style that fit for rims -- each previewed on the
 // car; accept asks (GenericDialog 0x9DA49222), OK buys the part (and a no-hatchback spoiler's
 // "<car>_STYLE03_SPOILER"), fits it (FillWithRide), autosaves and leaves (LeaveUniqueRewardScreen).
-// PORT: GetSamanthaRewardSpeech's speech not yet.
+// GetSamanthaRewardSpeech's line plays with the intro.
 
 #define SG_HEADING 0xD5598378u
 #define SG_MAX 64
@@ -25077,8 +25076,9 @@ static void ugm_make_choice(u32 b) {
 			s_qr.next = "MU_Garage.fng";
 		}
 	} else if (b == 0x001C8ACEu && open) {
-		// StartProfileSave(0x12340220): PORT, the autosave without its dialog.
-		ug_autosave("the menu's Save");
+		// Speed.exe 0x4eb0d1: 0x777b50 = 1 (save), then PC_LoadSave.fng; its back (major mode 1,
+		// 0x4173e4) switches to MU_UG_UndergroundMenu.fng.
+		s_qr.next = "PC_LoadSave.fng:ug";
 	} else if (b == 0xD6D4315Du && open) {
 		s_qr.next = "MU_UG_MapScreen.fng";
 	} else if (b == 0x74FD9DE5u) {
@@ -25975,6 +25975,9 @@ static bool run_underground(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 			if (ok)  // qr_loop zeroes g_optionCount; the menu keeps its own (s_ugm)
 				alive = qr_loop(top, bot, ugm_message, ugm_keys);
 			next = ok ? s_qr.next : "MU_Main.fng";
+		} else if (strcmp(pkg, "PC_LoadSave.fng:ug") == 0) {
+			alive = run_loadsave(top, bot, true);
+			next = "MU_UG_UndergroundMenu.fng";
 		} else if (strcmp(pkg, "MU_UG_MapScreen.fng") == 0 || strcmp(pkg, "MU_UG_MapScreen.fng:brief") == 0) {
 			next = run_map_screen(top, bot, strcmp(pkg, "MU_UG_MapScreen.fng:brief") == 0, &alive);
 		} else if (strcmp(pkg, "MU_Garage.fng") == 0) {
