@@ -1644,16 +1644,20 @@ static void witness_test(CollWorld* w, int wi) {
 	if (!col)
 		return;
 	// A Contact unless both bodies are dynamic and either one is blinking (IsBlinking, vtable
-	// +0xdc). With a contact every car in the pair gets its +0x12c stamp (the +0x134 yaw-control
-	// stamp, IsYawControlInducingCollisionBody: not yet); a blinking pair's cars get +0x130.
+	// +0xdc). With a contact every car in the pair gets its +0x12c stamp, and its +0x134 too when
+	// the other body IsYawControlInducingCollisionBody 0x8006e9c0 (a car, a smokeable, or a track
+	// polygon with flag 2; carsim.c steer_max reads it); a blinking pair's cars get +0x130.
 	const bool contact = (!body_blinking(w, x->a) && !body_blinking(w, x->b)) || !body_dynamic(x->a) ||
 	                     !body_dynamic(x->b);
 	for (int k = 0; k < 2; k++) {
 		if (hs[k] >= 0)
 			continue;
-		if (contact)
+		if (contact) {
 			hcar(w, hs[k])->lastPenetration = w->clock;
-		else
+			const int o = hs[1 - k];
+			if (body_type(o) != 3 || (tbody(w, o)->poly.flags & 2))
+				hcar(w, hs[k])->sim->yawHitAt = hcar(w, hs[k])->sim->clock;
+		} else
 			hcar(w, hs[k])->lastBlinkPass = w->clock;
 	}
 	if (!contact)

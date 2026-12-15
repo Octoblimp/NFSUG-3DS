@@ -514,6 +514,7 @@ static void player_car_init(const QrRaceEvent* ev, const CarBuild* car) {
 	carsim_set_car_class(&s_sim, cls);
 	s_carClass = cls;
 	s_topSpeed = ri_theoretical_top_speed(ev->carTypeInfo, ev->carConfig + 0x2e0);
+	carsim_set_top_speed(&s_sim, s_topSpeed);
 	topo_coord_init(&s_probeCoord);
 	topo_coord_init(&s_groundCoord);
 	const u16 ang = batan(s_carRot[0][0][0], s_carRot[0][0][1]);
@@ -584,6 +585,7 @@ static void opponent_car_init(int i, const QrOpponent* o, const CarBuild* car) {
 	carsim_set_car_class(&s_oppSim[i], cls);
 	s_oppClass[i] = cls;
 	s_oppTheoTop[i] = ri_theoretical_top_speed(o->cti, o->spec);
+	carsim_set_top_speed(&s_oppSim[i], s_oppTheoTop[i]);
 	s_oppSkill[i] = o->skill;  // DriverInfo +0x72d (GetSkillLevel)
 	topo_coord_init(&s_big->oppProbe[i]);
 	topo_coord_init(&s_big->oppGround[i]);
@@ -4454,6 +4456,8 @@ void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second) {
 		rlog("world objects: %d, %d drawn last frame", wl, wd);
 		Model3DPointLight tl[MODEL3D_MAX_POINT_LIGHTS];
 		rlog("track lights at the player's car: %d", tracklights_query(s_carOrigin[0], tl));
+		rlog("steering: last yaw-control contact %.1f s ago (top speed %.1f m/s)",
+			s_sim.yawHitAt >= 0.0f ? (double)(s_sim.clock - s_sim.yawHitAt) : -1.0, (double)s_sim.theoTop);
 		int sn, sl, sk, sd;
 		smokeable_stats(&sn, &sl, &sk, &sd);
 		rlog("smokeables: %d spawners, %d live, %d knocked loose, %d drawn", sn, sl, sk, sd);

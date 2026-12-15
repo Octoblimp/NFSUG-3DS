@@ -203,6 +203,9 @@ typedef struct {
 	bool  blinking;        // Car::IsBlinking (the reset flash), set by the caller
 	int   raceState;
 	float clock;           // PORT: WorldTimer / RealTimer, seconds
+	float yawHitAt;        // CollisionBody +0x134, the last yaw-control-inducing contact (this
+	                       // clock; -1 never), set by collworld.c
+	float theoTop;         // RideInfo::GetTheoreticalTopSpeed (m/s; 0 unknown), carsim_set_top_speed
 	u32   rng;             // PORT: bRandom
 	CarSimProbe probe;     // this update's ground probe and its argument
 	void* probeUser;
@@ -273,6 +276,7 @@ u16   carsim_heading(const CarSim* c);                   // Car +0x3b0
 int   carsim_wheels_on_ground(const CarSim* c);          // Car +0x3c8, 0..4
 float carsim_odometer(const CarSim* c);                  // Car +0x3b8, m
 float carsim_distance(const CarSim* c);                  // Car +0x3b4, m (forward speed x dt)
+void carsim_set_top_speed(CarSim* c, float theoTop);   // RideInfo::GetTheoreticalTopSpeed
 float carsim_speed(const CarSim* c);                     // |velocity| (Car +0x3d0), m/s
 float carsim_forward_speed(const CarSim* c);             // velocity . forward (Car +0x3cc)
 float carsim_rpm(const CarSim* c);

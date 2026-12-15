@@ -1819,12 +1819,40 @@ static void window_record(CarSimWindow* w, float v, float t) {
 	w->avg = w->count > 0 ? w->sum / (float)w->count : 0.0f;
 }
 
-// PlayerSteering::CalculateMaxSteering 0x80065adc. The post-collision reduction is not yet.
+// The Graph at r13 - 0x5974 (built 0x800696c0): the steering kept, by seconds since the hit.
+static float post_hit_graph(float t) {
+	static const float k[4][2] = { { 0.0f, 0.2f }, { 0.2f, 0.5f }, { 0.5f, 0.7f }, { 0.7f, 1.0f } };
+	if (t <= k[0][0])
+		return k[0][1];
+	for (int i = 1; i < 4; i++)
+		if (t < k[i][0])
+			return k[i - 1][1] + (k[i][1] - k[i - 1][1]) * (t - k[i - 1][0]) / (k[i][0] - k[i - 1][0]);
+	return k[3][1];
+}
+
+void carsim_set_top_speed(CarSim* c, float theoTop) {
+	c->theoTop = theoTop;
+}
+
+// PlayerSteering::CalculateMaxSteering 0x80065adc.
 static float steer_max(CarSim* c, float input) {
 	const float fwd = c->fwd;
 	const float pedal = ((c->drvThr + 1.0f) - (c->drvEBrake + c->drvBrake) * 0.5f) * 0.5f;
 	float max = table_get(&k_stRange, fwd) * ((1.0f - pedal) * 0.8f * table_get(&k_stSpeed, fwd) + 1.0f) *
 	            table_get(&k_stRangeCoeff, fabsf(c->win1.avg));
+	// 0x80065bec: within 1 s (0x8026e92c; ticks x 0.00025) of a yaw-control-inducing contact
+	// (CollisionBody +0x134), the range x (g + (1 - g)(1 - min(1, forward speed (Car +0x3cc) /
+	// (top speed x 0.7)))), g the Graph of the seconds: a fast car steers less right after a hit.
+	if (c->yawHitAt >= 0.0f && c->theoTop > 0.0f) {
+		const float t = c->clock - c->yawHitAt;
+		if (t < 1.0f) {
+			float s = carsim_forward_speed(c) / (c->theoTop * 0.7f);
+			if (s > 1.0f)
+				s = 1.0f;
+			const float g = post_hit_graph(t);
+			max *= (1.0f - g) * (1.0f - s) + g;
+		}
+	}
 	const float yaw = get_yaw(c);
 	const float yawDeg = fabsf(yaw * 57.2958f);
 	const bool same = yaw * 57.2958f * input >= 0.0f;
@@ -2097,6 +2125,7 @@ void carsim_init(CarSim* c, const u8 cpi[0x2b0], const u8* cti) {
 	c->damping = 0;
 	c->raceState = 4;
 	c->clock = 1.0f;  // PORT: AverageWindow ignores slots stamped 0, so the clock starts past it
+	c->yawHitAt = -1.0f;
 
 	const float o[3] = {0, 0, 0};
 	carsim_place(c, o, 0);
