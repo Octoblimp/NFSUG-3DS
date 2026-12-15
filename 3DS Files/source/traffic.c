@@ -529,7 +529,8 @@ static int choose_lane(TrafficWorld* t, const TrackRoutePoint* pt, bool forwards
 
 // TooCloseToAnotherCar(float, float, Car*, bool) 0x801adfc4 over the World's cars (players, racers,
 // traffic): a traffic car within minDist either way along the track; another car with the spot
-// ahead of it by less than minDist (0 < CompareDistances < minDist). IsPoofed: false (not ported).
+// ahead of it by less than minDist (0 < CompareDistances < minDist). A poofed car (IsPoofed,
+// 0x801ae024) is passed over.
 static bool too_close_to_another_car(const TrafficWorld* t, float d, float minDist, const TrafficCar* except,
 	bool includeInactive) {
 	for (int i = 0; i < t->numPlayers; i++) {
@@ -538,7 +539,8 @@ static bool too_close_to_another_car(const TrafficWorld* t, float d, float minDi
 			return true;
 	}
 	for (int i = 0; i < t->numOthers; i++) {
-		if (!t->other[i].dist || !(includeInactive || t->other[i].active))
+		if (!t->other[i].dist || (t->other[i].poofed && *t->other[i].poofed) ||
+			!(includeInactive || t->other[i].active))
 			continue;
 		const float c = tp_compare_distances(d, *t->other[i].dist);
 		if (c < minDist && 0.0f < c)
@@ -596,7 +598,7 @@ static float dist_2d(const float a[2], float x, float y) {
 }
 
 // TooCloseToAnotherCar(bVector2*, float, Car*, bool) 0x801adea0: any of the World's cars (players,
-// racers, traffic) within minDist of `pos` in x, y. IsPoofed: false (not ported).
+// racers, traffic) within minDist of `pos` in x, y, passing over a poofed one (IsPoofed).
 static bool too_close_to_position(const TrafficWorld* t, const float pos[2], float minDist,
 	const TrafficCar* except, bool includeInactive) {
 	for (int i = 0; i < t->numPlayers; i++)
@@ -604,7 +606,7 @@ static bool too_close_to_position(const TrafficWorld* t, const float pos[2], flo
 			return true;
 	for (int i = 0; i < t->numOthers; i++) {
 		const TrafficOther* o = &t->other[i];
-		if (!o->pos || !(includeInactive || o->active))
+		if (!o->pos || (o->poofed && *o->poofed) || !(includeInactive || o->active))
 			continue;
 		if (dist_2d(pos, o->pos[0], o->pos[1]) < minDist)
 			return true;

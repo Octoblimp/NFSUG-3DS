@@ -298,6 +298,7 @@ static float s_lastOdo;
 static bool s_resetLater;    // Car +0x864: PleaseResetMeLater
 static bool s_wrongWay;      // Player +0x48c: DetectWrongWay's answer
 static bool s_inWrongWayZone;  // Player +0x100: in a WRONG_WAY zone
+static bool s_poofed[RACE_MAX_CARS];       // Car +0x890: BlinkBlinkPoof 0x800268b4 (never cleared)
 static int s_blinkStart[RACE_MAX_CARS];   // Car +0x86c: StartBlinking's WorldTimer (0 or 0x7fffffff: none)
 static float s_blinkLen[RACE_MAX_CARS];   // Car +0x870 (index: driver, as s_car)
 static u32 s_frames;
@@ -574,6 +575,7 @@ static void opponent_car_init(int i, const QrOpponent* o, const CarBuild* car) {
 	s_aiOn[i] = s_aiDone[i] = false;
 	s_dmgOn[i] = false;
 	s_blinkStart[i] = 0;
+	s_poofed[i] = false;
 	if (!o->cti)
 		return;
 	static u8 cpi[0x2b0];
@@ -879,6 +881,7 @@ static void traffic_fill_players(void) {
 		t->other[t->numOthers].dist = &s_tpc[i].dist;  // Car +0x7ec
 		t->other[t->numOthers].pos = s_oppSim[i].pos;  // Car +0x5c
 		t->other[t->numOthers].active = true;          // Car +0x4b0
+		t->other[t->numOthers].poofed = &s_poofed[i];  // +0x890
 		t->numOthers++;
 	}
 }
@@ -2274,6 +2277,17 @@ static void race_step(float dt) {
 		s_in[0].driftScore = drift_player_score();  // UpdateDriftScore reads the DRIFT total
 	const int stageWas = s_race.stage;
 	race_update(&s_race);
+	// FinishCar's BlinkBlinkPoof 0x800268b4 for a knocked-out AI car: StartBlinking(2 s,
+	// 0x8026a204), then +0x890 (IsPoofed) for good: hidden once the blink is over, and its body
+	// no longer touches the other cars (CarCollisionBody::IsBlinking 0x80075a50).
+	for (int i = 1; i < s_numCars && i < RACE_MAX_CARS; i++)
+		if (s_race.vanish[i] && !s_poofed[i]) {
+			s_poofed[i] = true;
+			s_oppSim[i].poofed = true;
+			s_blinkStart[i] = s_clock.timer;
+			s_blinkLen[i] = 2.0f;
+			rlog("AI car %d: BlinkBlinkPoof (knocked out)", i);
+		}
 	if (stageWas < RACE_STAGE_RACING && s_race.stage >= RACE_STAGE_RACING)
 		ambstream_go();  // ProcessRace state 4: the zone beds
 	if (s_dbgFinishSecs > 0.0f && s_rcState == RC_RACE_IN_PROGRESS && s_race.stage == RACE_STAGE_RACING &&
@@ -4017,8 +4031,9 @@ static void norm3(float v[3]) {
 // clock moved this frame (WorldTimeElapsed > 0.001, 0x80283218) the car is hidden on odd frames
 // (eFrameCounter & 1; PORT: the race scene's frame count).
 static bool car_blinked_out(int i) {
+	const bool poofed = i >= 0 && i < RACE_MAX_CARS && s_poofed[i];
 	if (!car_is_blinking(i) || !(fabsf(s_clock.elapsed) > 0.001f))
-		return false;
+		return poofed;
 	return (s_frames & 1) != 0;
 }
 

@@ -698,7 +698,7 @@ void race_finish_car(Race* r, int idx, int rank, bool blink, int reason) {  // F
 	}
 	// An AI car (Car +0x24 == 3) gets AI goal 0x11 (its controller +0x3f4): not yet (AI).
 	if (blink)
-		r->vanish[rc->car] = true;  // BlinkBlinkPoof: not yet drawn
+		r->vanish[rc->car] = true;  // BlinkBlinkPoof (racescene.c poofs the car)
 }
 
 void race_update(Race* r) {  // Race::Update 0x80036c58

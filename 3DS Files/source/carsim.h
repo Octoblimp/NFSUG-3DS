@@ -201,6 +201,7 @@ typedef struct {
 	float dampStartT;      // Car +0x4a8: when mode 1 began (s; retail stamps it for a human only)
 	bool  resetRequest, needAux;
 	bool  blinking;        // Car::IsBlinking (the reset flash), set by the caller
+	bool  poofed;          // Car::IsPoofed 0x80026a08 (+0x890, BlinkBlinkPoof), set by the caller
 	int   raceState;
 	float clock;           // PORT: WorldTimer / RealTimer, seconds
 	float yawHitAt;        // CollisionBody +0x134, the last yaw-control-inducing contact (this

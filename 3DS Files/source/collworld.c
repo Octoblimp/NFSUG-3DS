@@ -6,12 +6,12 @@
 // CarCollisionBody: GJK between the two hulls, the impulse on both). Constants carry their
 // Speed.elf addresses.
 //
-// Not yet (each also marked where it would go):
-//   * world objects (WorldObjectCollisionBody): no such bodies. Smokeables (#107) collide with
-//     the cars only (smokeable.c keeps them on the ground) and do not Break.
-//   * Car::IsPoofed in CarCollisionBody::IsBlinking; FinishMovement's replay events
-//     (Collision::IsTwoCarCollision 0x8006dad8).
-//   * The yaw-control-inducing stamp (Car +0x134; IsYawControlInducingCollisionBody).
+// Not ported (each also marked where it would go):
+//   * world objects (WorldObjectCollisionBody): the PC data's world objects have triggers and no
+//     collision (docs/retail_world_objects.md). Smokeables (#107) collide with the cars only
+//     (smokeable.c keeps them on the ground) and do not Break (no child art in the PC data).
+//   * FinishMovement's replay events (Collision::IsTwoCarCollision 0x8006dad8): the PC game has
+//     no replays.
 //   * SCEA_GJKsimplexPair::DistanceSqr 0x800789c8 is not transcribed: distance_sqr below is an
 //     equivalent (the distance between the two simplices' hulls and the points that give it).
 #include "collworld.h"
@@ -818,9 +818,9 @@ static bool body_enabled(CollWorld* w, int h) {
 }
 
 // IsBlinking: CarCollisionBody 0x80075a40 (Car::IsBlinking 0x80026914, the reset flash, carsim's
-// flag; or Car::IsPoofed -- not yet: nothing poofs here); CollisionBody 0x8007573c false.
+// flag; or Car::IsPoofed, a knocked-out AI car's poof); CollisionBody 0x8007573c false.
 static bool body_blinking(CollWorld* w, int h) {
-	return h < 0 && hcar(w, h)->sim->blinking;
+	return h < 0 && (hcar(w, h)->sim->blinking || hcar(w, h)->sim->poofed);
 }
 
 // TrackPolygonCollisionBody::IsWallish 0x80072e48: |n.z| < 0.1 (0x8026f5f4).

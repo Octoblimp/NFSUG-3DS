@@ -177,7 +177,7 @@ typedef struct {
 	int finishFrame[RACE_MAX_CARS];   // Player +0x58: WorldTimeFrames at the finish (0 racing)
 	int finishDelay[RACE_MAX_CARS];   // Player +0x5c: frames before the post-race (180, 360)
 	bool aiDriving[RACE_MAX_CARS];    // SetInputMode(0) + Car::SetControlMode(3): AI drives it home
-	bool vanish[RACE_MAX_CARS];       // Car::BlinkBlinkPoof (not yet: the blink itself)
+	bool vanish[RACE_MAX_CARS];       // Car::BlinkBlinkPoof (racescene.c blinks and poofs the car)
 	bool released;                    // SetRaceStage(4) let the drivers go (CarDriver vt +0x4c)
 	int trafficGo;                    // PORT: SetRaceStage(3 / 4)'s traffic pass, counted for the caller
 	RaceParams params;        // TheRaceParameters (PORT: a copy)

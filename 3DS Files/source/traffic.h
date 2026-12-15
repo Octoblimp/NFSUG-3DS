@@ -91,6 +91,7 @@ typedef struct {
 	const float* dist;  // Car +0x7ec
 	const float* pos;   // Car +0x5c: x, y (TooCloseToAnotherCar(bVector2*) 0x801adea0)
 	bool active;        // Car +0x4b0
+	const bool* poofed; // Car::IsPoofed (+0x890); NULL never
 } TrafficOther;
 
 typedef void (*TrafficLogFn)(const char* line);
