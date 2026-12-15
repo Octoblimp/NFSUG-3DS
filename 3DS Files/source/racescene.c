@@ -36,9 +36,10 @@
 // slots and race as RacingCars, driven by the AI (aidriver.c). The traffic cars (picked by
 // opponents.c) are traffic.c's: the TrafficTeleporter places and re-places them, their
 // TrafficController drives them, the TrafficMover moves them until a collision hands them to the
-// car physics (the "traffic" section below). Not yet: the intro NIS camera RaceInProgress runs during the
-// countdown (IntroNisCameraCoordinator::JumpToCountDown), the replay manager, the post-race
-// screens (cPostRaceScreenMgrInterface), the pause menu.
+// car physics (the "traffic" section below). The intro NIS (nis.c) plays before the countdown; the
+// pause menu and the post-race screens are main.c's. Not ported: the ReplayManager and its
+// RCStateInstantReplay / AutoReplay states, which the PC game never reaches (no replay row in
+// any of its menus, no replay text in its language files).
 // The resets: the reset zones (DetectWrongWay), the roof / stuck reset (PleaseResetMeLater) and
 // the reset button all end in Player::HandleReset: ResetToRoutePoint on the player's track route
 // (trackroute.c, the RealController's DrivingLocation), else the nearest track path point; the
@@ -47,10 +48,12 @@
 // (the player's or an AI's) blinks for 2 s.
 // The wheels steer and ride their suspension in the model (CalculateWheelMatrices).
 // The cars are lit by elSetupLights' ShaperLightsIG rig and the track's light packs (tracklights.c).
-// Not yet: the head start
-// CalculateRacerPositions gives when TheRaceParameters +0x58 (or r13 - 0x7a54) is set (+0xd8
-// metres along the track path). The player's slot is its start position's (InitCars); the grid z
-// is the road's (topology.c GetElevation).
+// Not ported: CalculateRacerPositions' drag head start (a drag race, TheRaceParameters +0x60: each
+// human moved along the track path by +0xe0 / +0x118 less the smallest). SetupDragRace 0x800c3e88
+// copies +0xe0 from cDragOptions word 0xc, which no options row sets (QROptionsScreen draws laps,
+// races, catch-up, traffic, AI skill) and no career event writes, so the shift is always 0.
+// The player's slot is its start position's (InitCars); the grid z is the road's (topology.c
+// GetElevation).
 #include "racescene.h"
 
 #include <math.h>
@@ -2222,9 +2225,10 @@ static void race_step(float dt) {
 		s_dbgFinishSecs = 0.0f;
 	}
 	if (s_rcState == RC_RACE_IN_PROGRESS && race_post_race_due(&s_race)) {
-		// TheRaceHasFinished 0x800228fc: MarkTheEndOfTime (not yet), SimulateRaceFinish
-		// (race_finish), FEDatabase NotifyTheRaceIsOver 0x800b87ec's cFinishedRaceStats::Construct
-		// (its high scores / odometer commits: not yet), then the post-race state through loading.
+		// TheRaceHasFinished 0x800228fc: MarkTheEndOfTime (the ReplayManager's, not ported: the
+		// PC game has no replays), SimulateRaceFinish (race_finish), FEDatabase NotifyTheRaceIsOver
+		// 0x800b87ec's cFinishedRaceStats::Construct (its high scores: main.c
+		// race_commit_high_scores), then the post-race state through loading.
 		race_finish(&s_race);
 		RaceStatsDrift dr;  // Player +0xa3c and the accumulator's DRIFT bests
 		for (int l = 1; l <= 10; l++)
@@ -3510,7 +3514,8 @@ static void player_resets(int direction) {
 }
 
 // Player::IsAllowedToReset 0x8003216c for a quick race. The player's zone (Player +0x60) is the
-// race's, whose GameStatePlayerZoneTable 0x803c0c34 byte is 0, and no NIS plays (NISes not yet);
+// race's, whose GameStatePlayerZoneTable 0x803c0c34 byte is 0, and no NIS plays (the button is
+// read only from the race stage on, after the intro NIS);
 // then |velocity| (Car +0x3d0) x 2.237 (0x8026ac5c) must be at most 60 mph (0x8026ac60) and the
 // car not blinking. The last gate (TheRaceParameters +0x90 set and less than 5 s of race time)
 // never applies: SetupCircuit 0x800c2d84 clears +0x90.
@@ -3947,8 +3952,9 @@ static void norm3(float v[3]) {
 			v[k] /= l;
 }
 
-// ShouldCarBeRendered's IsCarBlinkingOrPoofed 0x8017540c for car i: no NIS camera
-// (not yet: never), not poofed (IsPoofed: not yet), and when IsBlinkingInView and the world
+// ShouldCarBeRendered's IsCarBlinkingOrPoofed 0x8017540c for car i: no NIS camera (cars blink
+// only after a reset, once the intro NIS is over), not poofed (nothing poofs in a race; see
+// collworld.c IsBlinking), and when IsBlinkingInView and the world
 // clock moved this frame (WorldTimeElapsed > 0.001, 0x80283218) the car is hidden on odd frames
 // (eFrameCounter & 1; PORT: the race scene's frame count).
 static bool car_blinked_out(int i) {

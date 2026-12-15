@@ -20471,7 +20471,9 @@ static void drift_setup_board(const QrRaceEvent* ev, const u8* info, const u8* c
 
 // NotifyTheRaceIsOver 0x800b87ec's CommitHighScoresPostRace for the player (GetDriverNumber(0)):
 // its FinishedRaceStatsEntry -- +0xbc GetRaceStylePoints(false), +0xc0 max(DriverInfo +0x730, 1)
-// (the ride's reputation). AddToOdometer (FEPlayerCarDB): not yet.
+// (the ride's reputation). Not ported: AddToOdometer 0x800b8fb0, which adds the race's distance to
+// the customizable car's +0x340; nothing in retail reads that field back (no lfs of it outside
+// AddToOdometer), so it changes nothing a player sees.
 static void race_commit_high_scores(const QrRaceEvent* ev, int type) {
 	const RaceStats* st = racescene_stats();
 	const RaceStatsEntry* e = st ? racestats_for_driver(st, 0) : NULL;
