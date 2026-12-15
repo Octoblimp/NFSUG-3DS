@@ -46,8 +46,8 @@
 // Every car collides with the track and the other cars (collworld.c, one CollWorld). A reset car
 // (the player's or an AI's) blinks for 2 s.
 // The wheels steer and ride their suspension in the model (CalculateWheelMatrices).
-// Not yet: nitrous, the sky, the track's lights (elSetupLights' light packs: the car is lit by the
-// front end's rig), the car's flares and reflection in the race, the head start
+// The cars are lit by elSetupLights' ShaperLightsIG rig and the track's light packs (tracklights.c).
+// Not yet: the head start
 // CalculateRacerPositions gives when TheRaceParameters +0x58 (or r13 - 0x7a54) is set (+0xd8
 // metres along the track path). The player's slot is its start position's (InitCars); the grid z
 // is the road's (topology.c GetElevation).
@@ -82,6 +82,7 @@
 #include "trackroute.h"
 #include "envmap.h"
 #include "skyrender.h"
+#include "tracklights.h"
 #include "trackworld.h"
 #include "worldflares.h"
 #include "ugengine.h"
@@ -1096,15 +1097,31 @@ static void traffic_log(void) {
 	}
 }
 
-static void traffic_draw(const C3D_Mtx* vp, float H, const float eye[3], const float fwd[3],
-	const Model3DLight* light) {
+// elSetupLights for a model at `pos` in this pass's view (s_lightBasis: the camera's right, down,
+// forward for the ShaperLightsIG rig) with the track's lights that reach it (tracklights.c).
+static float s_lightBasis[3][3];
+static const Model3DLight* light_at(const float pos[3], Model3DLight* buf) {
+	Model3DPointLight pts[MODEL3D_MAX_POINT_LIGHTS];
+	const int n = tracklights_query(pos, pts);
+	model3d_light_ig(buf, s_lightBasis[0], s_lightBasis[1], s_lightBasis[2], pts, n);
+	return buf;
+}
+
+static void light_basis(const float r[3], const float dn[3], const float f[3]) {
+	memcpy(s_lightBasis[0], r, sizeof(float) * 3);
+	memcpy(s_lightBasis[1], dn, sizeof(float) * 3);
+	memcpy(s_lightBasis[2], f, sizeof(float) * 3);
+}
+
+static void traffic_draw(const C3D_Mtx* vp, float H, const float eye[3], const float fwd[3]) {
 	for (int i = 0; i < s_numTraffic; i++) {
 		const TrafficCar* tc = &s_big->tcar[i];
 		if (!s_tCar[i] || !tc->placed || traffic_movement(tc) == TRAFFIC_MOVE_NONE)
 			continue;
 		carrender_pick_lod(s_tCar[i], H, eye, fwd, s_tOrigin[i]);
-		carrender_draw(s_tCar[i], vp, (const float (*)[3])s_tRot[i], s_tOrigin[i], s_tGround[i], eye, light, NULL,
-			s_seconds);
+		Model3DLight cl;
+		carrender_draw(s_tCar[i], vp, (const float (*)[3])s_tRot[i], s_tOrigin[i], s_tGround[i], eye,
+			light_at(s_tOrigin[i], &cl), NULL, s_seconds);
 	}
 }
 
@@ -1756,6 +1773,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		u32 tbLen = 0;
 		const u8* tb = trackworld_trackb(&tbLen);
 		worldflares_load(tb, tbLen);  // LoaderLightList's light flare packs (TRACKB 0x80135100)
+		tracklights_load(tb, tbLen);  // and its light packs (0x80135000), elSetupLights' lights
 		if (GFX(PARTICLESYSTEMS) > 0)
 			particles_load(gameDir, tb, tbLen);  // #100: TRACKB's auto emitters, the textures
 		worldobj_load(gameDir, stream, tb, tbLen, ev->direction != 0);  // #106: the cohort-0 world objects
@@ -2557,6 +2575,7 @@ void racescene_free(void) {
 	ambstream_stop();
 	flares_free();  // before carshadow_free: it borrows carshadow's pack
 	worldflares_free();
+	tracklights_free();
 	skids_free();
 	trails_free();
 	smear_free();
@@ -4187,8 +4206,7 @@ static void rvm_draw(void) {
 	float r[3] = { f[1] * up[2] - f[2] * up[1], f[2] * up[0] - f[0] * up[2], f[0] * up[1] - f[1] * up[0] };
 	norm3(r);
 	const float dn[3] = { f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0] };
-	Model3DLight light;
-	model3d_light_fe(&light, r, dn, f);
+	light_basis(r, dn, f);
 	const float H = carrender_calc_h(fovx);
 	trackworld_set_lod_view(eye, H);
 	C3D_FrameDrawOn(s_rvmTarget);
@@ -4204,10 +4222,11 @@ static void rvm_draw(void) {
 	for (int i = 1; i < s_numCars; i++)
 		if (s_car[i] && !car_blinked_out(i)) {
 			carrender_pick_lod(s_car[i], H, eye, f, s_carOrigin[i]);
+			Model3DLight cl;
 			carrender_draw(s_car[i], &vp, (const float (*)[3])s_carRot[i], s_carOrigin[i], s_ground[i], eye,
-				&light, NULL, s_seconds);
+				light_at(s_carOrigin[i], &cl), NULL, s_seconds);
 		}
-	traffic_draw(&vp, H, eye, f, &light);
+	traffic_draw(&vp, H, eye, f);
 	if (GFX(LIGHTGLOW) != 0) {
 		FlareView fv = { .vp = &vp, .h = H, .type = FLARE_VIEW_MAIN };
 		memcpy(fv.eye, eye, sizeof(fv.eye));
@@ -4324,10 +4343,12 @@ void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second) {
 	float r[3] = { f[1] * up[2] - f[2] * up[1], f[2] * up[0] - f[0] * up[2], f[0] * up[1] - f[1] * up[0] };
 	norm3(r);
 	const float dn[3] = { f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0] };
-	Model3DLight light;
-	model3d_light_fe(&light, r, dn, f);
 	if (!second)
-		rvm_draw();  // view 3 (eDisplayFrame draws the RVM views before the player's)
+		rvm_draw();  // (sets its own light basis)
+	// elSetupLights in a race: the ShaperLightsIG rig and the track's lights, per model (light_at).
+	light_basis(r, dn, f);
+	Model3DLight light;  // the rig alone, for the NIS crowd
+	model3d_light_ig(&light, r, dn, f, NULL, 0);  // view 3 (eDisplayFrame draws the RVM views before the player's)
 	u64 t0 = svcGetSystemTick();
 	trackworld_set_lod_view(eye, carrender_calc_h((float)fov * BANGLE_TO_RAD));
 	// #56, eDisplayFrame's reflection pass (view 4, before the main views): the same camera into
@@ -4354,8 +4375,11 @@ void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second) {
 		if (refl > 1) {
 			trackworld_draw_reflection(&vp);
 			if (s_car[0] && !car_blinked_out(0))
+			{
+				Model3DLight cl;
 				carrender_draw_reflection(s_car[0], &vp, (const float (*)[3])s_carRot[0], s_carOrigin[0], eye,
-					&light);
+					light_at(s_carOrigin[0], &cl));
+			}
 		}
 		FlareView rfv = { .vp = &vp, .h = carrender_calc_h((float)fov * BANGLE_TO_RAD), .type = FLARE_VIEW_REFLECT };
 		memcpy(rfv.eye, eye, sizeof(rfv.eye));
@@ -4422,6 +4446,8 @@ void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second) {
 		int wl, wd;
 		worldobj_stats(&wl, &wd);
 		rlog("world objects: %d, %d drawn last frame", wl, wd);
+		Model3DPointLight tl[MODEL3D_MAX_POINT_LIGHTS];
+		rlog("track lights at the player's car: %d", tracklights_query(s_carOrigin[0], tl));
 		int sn, sl, sk, sd;
 		smokeable_stats(&sn, &sl, &sk, &sd);
 		rlog("smokeables: %d spawners, %d live, %d knocked loose, %d drawn", sn, sl, sk, sd);
@@ -4448,11 +4474,13 @@ void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second) {
 	carshadow_end();
 	pass_mark(PP_SHADOW);
 	for (int i = 0; i < s_numCars; i++)
-		if (s_car[i] && !car_blinked_out(i) && !(i == 0 && hidePlayer))
+		if (s_car[i] && !car_blinked_out(i) && !(i == 0 && hidePlayer)) {
+			Model3DLight cl;
 			carrender_draw(s_car[i], &vp, (const float (*)[3])s_carRot[i], s_carOrigin[i], s_ground[i], eye,
-				&light, NULL, s_seconds);
+				light_at(s_carOrigin[i], &cl), NULL, s_seconds);
+		}
 	pass_mark(PP_CARS);
-	traffic_draw(&vp, H, eye, f, &light);  // the traffic cars (the "traffic" section)
+	traffic_draw(&vp, H, eye, f);  // the traffic cars (the "traffic" section)
 	pass_mark(PP_TRAFFIC);
 	// #104: the NIS scene's people (WorldObjects, drawn with the world's other models).
 	// CROWD 0 (#100): Speed.exe's WorldModel render 0x591e40 returns for a model whose SpaceNode

@@ -115,6 +115,18 @@ typedef struct {
 // has no light packs, so the rig is the whole light.
 void model3d_light_fe(Model3DLight* out, const float right[3], const float down[3], const float fwd[3]);
 
+// One of QueryLightDatabase's lights for elSetupLights: `dir` from the model to the light (any
+// length), `col` its colour bytes x 1.5 x its falloff (x a spot's cone), 0..255 scale.
+typedef struct {
+	float dir[3];
+	float col[3];
+} Model3DPointLight;
+#define MODEL3D_MAX_POINT_LIGHTS 11
+// elSetupLights in a race: the ShaperLightsIG rig (camera-relative, as model3d_light_fe) and the
+// track's lights near the model (tracklights.c).
+void model3d_light_ig(Model3DLight* out, const float right[3], const float down[3], const float fwd[3],
+	const Model3DPointLight* pts, int npts);
+
 // Draws one pass of a lit model placed by `rot` (its axes in the world, as rows) and `origin`,
 // in `light`, seen from `eye` (the camera, in the world). `vp` is projection x view. Needs
 // lightmat_load() first. model3d_draw rebinds the scene program by itself afterwards.

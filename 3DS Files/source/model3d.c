@@ -1477,15 +1477,55 @@ static const float k_shaperFE[7][3] = {
 	{ 0.0f, 0.0f, 0.0f },
 };
 
+// ShaperLightsIG (0x802c2c24): the rig in a race (every state but the front end's 3).
+static const float k_shaperIG[7][3] = {
+	{ 40.0f, 30.0f, 172.0f },
+	{ 295.0f, 15.0f, 123.0f },
+	{ 180.0f, 50.0f, 141.0f },
+	{ 0.0f, 0.0f, 0.0f },
+	{ 0.0f, 0.0f, 0.0f },
+	{ 0.0f, 0.0f, 0.0f },
+	{ 0.0f, 0.0f, 0.0f },
+};
+
+static void light_rig(Model3DLight* out, const float rig[7][3], const float right[3], const float down[3],
+	const float fwd[3], const Model3DPointLight* pts, int npts);
+
 void model3d_light_fe(Model3DLight* out, const float right[3], const float down[3], const float fwd[3]) {
-	float dir[7][3], col[7][4];
+	light_rig(out, k_shaperFE, right, down, fwd, NULL, 0);
+}
+
+void model3d_light_ig(Model3DLight* out, const float right[3], const float down[3], const float fwd[3],
+	const Model3DPointLight* pts, int npts) {
+	light_rig(out, k_shaperIG, right, down, fwd, pts, npts);
+}
+
+// elSetupLights 0x80160c40: the rig's seven, then QueryLightDatabase's lights (at most 11, entry
+// 7 on): each from the model towards the light (bNormalize 0x801610f8), its colour bytes x 1.5
+// (0x80281608) x the query's falloff (x the spot's cone, spots only); all of them x 1/255.
+static void light_rig(Model3DLight* out, const float rig[7][3], const float right[3], const float down[3],
+	const float fwd[3], const Model3DPointLight* pts, int npts) {
+	if (npts > MODEL3D_MAX_POINT_LIGHTS)
+		npts = MODEL3D_MAX_POINT_LIGHTS;
+	float dir[7 + MODEL3D_MAX_POINT_LIGHTS][3], col[7 + MODEL3D_MAX_POINT_LIGHTS][4];
 	float lum = 0.0f;
+	const int n = 7 + npts;
+	for (int k = 7; k < n; k++) {
+		const Model3DPointLight* p = &pts[k - 7];
+		const float l = sqrtf(p->dir[0] * p->dir[0] + p->dir[1] * p->dir[1] + p->dir[2] * p->dir[2]);
+		for (int i = 0; i < 3; i++) {
+			dir[k][i] = l > 1e-6f ? p->dir[i] / l : 0.0f;
+			col[k][i] = p->col[i] * (1.0f / 255.0f);
+		}
+		col[k][3] = 0.29f * col[k][0] + 0.54f * col[k][1] + 0.17f * col[k][2];
+		lum += col[k][3];
+	}
 	for (int k = 0; k < 7; k++) {
 		// SphericalToCartesian(az + 180, 90 - el) (0x80160748), then (-y, -z, x): the rig's
 		// direction in the camera's (right, down, forward), turned into the world by the
 		// inverse camera rotation.
-		const float th = (k_shaperFE[k][0] + 180.0f) * ((float)M_PI / 180.0f);
-		const float ph = (90.0f - k_shaperFE[k][1]) * ((float)M_PI / 180.0f);
+		const float th = (rig[k][0] + 180.0f) * ((float)M_PI / 180.0f);
+		const float ph = (90.0f - rig[k][1]) * ((float)M_PI / 180.0f);
 		const float d[3] = { cosf(th) * sinf(ph), sinf(th) * sinf(ph), cosf(ph) };
 		const float v[3] = { -d[1], -d[2], d[0] };
 		float w[3], wl = 0.0f;
@@ -1499,7 +1539,7 @@ void model3d_light_fe(Model3DLight* out, const float right[3], const float down[
 		// The intensity in all three channels, over 255 (0x8028161c); alpha the luminance,
 		// 0.29 R + 0.54 G + 0.17 B (0x80281610..), summed over the lights.
 		for (int i = 0; i < 3; i++)
-			col[k][i] = k_shaperFE[k][2] * (1.0f / 255.0f);
+			col[k][i] = rig[k][2] * (1.0f / 255.0f);
 		col[k][3] = 0.29f * col[k][0] + 0.54f * col[k][1] + 0.17f * col[k][2];
 		lum += col[k][3];
 	}
@@ -1517,7 +1557,7 @@ void model3d_light_fe(Model3DLight* out, const float right[3], const float down[
 	if (lum > 2.0f)
 		scale = 2.0f / lum;
 	memset(out, 0, sizeof(*out));
-	for (int k = 0; k < 7; k++) {
+	for (int k = 0; k < n; k++) {
 		for (int ch = 0; ch < 4; ch++)
 			col[k][ch] *= scale;
 		shLight(out->c, dir[k], col[k]);
