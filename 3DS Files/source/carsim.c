@@ -606,9 +606,39 @@ static void wheel_car_force(const CarSimWheel* w, float* fx, float* fy) {
 
 // ---- Suspension --------------------------------------------------------------------------------
 
+// GetRoadNoise__FP8bVector211TerrainType 0x8003dc44: TerrainTypeInfoTable (0x802c5964, 0x94
+// each) +0x18 frequency and +0x1c amplitude, the bilinear blend of GetRoadNoiseGridValue
+// 0x8003dc14 (RoadNoiseTable[(i j 11 + (i + 1)(j + 1) 13) & 15]) around p x frequency. Only
+// terrains 8..21 (dirt, gravel, grass and the like) have an amplitude. (drivecam.c has the DIRT
+// one for the camera's shake.)
+static float road_noise(const float p[2], int terrain) {
+	static const float k_amp[29] = { 0, 0, 0, 0, 0, 0, 0, 0, 0.05f, 0.02f, 0.02f, 0.048f, 0.048f, 0.01f,
+		0.03f, 0.05f, 0.03f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0, 0, 0, 0, 0, 0, 0 };
+	if ((unsigned)terrain >= 29u || k_amp[terrain] == 0.0f)
+		return 0.0f;
+	static const float k_grid[16] = { -0.5f, -0.2f, 0.5f, 0.2f, -0.4f, -0.1f, 0.2f, 0.5f,
+		-0.2f, -0.5f, 0.4f, -0.3f, 0.3f, 0.0f, -0.2f, 0.1f };
+	const float freq = terrain == 11 || terrain == 12 ? 3.0f : terrain == 16 ? 1.1f : 1.0f;
+	float x = p[0] * freq, y = p[1] * freq;
+	float fx = (float)(int)x;
+	if (x < fx)
+		fx -= 1.0f;
+	float fy = (float)(int)y;
+	if (y < fy)
+		fy -= 1.0f;
+	const int i = (int)fx, j = (int)fy;
+	x -= fx;
+	y -= fy;
+#define RN_GRID(a, b) k_grid[((uint32_t)(a) * (uint32_t)(b) * 11u + (uint32_t)((a) + 1) * (uint32_t)((b) + 1) * 13u) & 15]
+	const float g00 = RN_GRID(i, j), g10 = RN_GRID(i + 1, j), g01 = RN_GRID(i, j + 1), g11 = RN_GRID(i + 1, j + 1);
+#undef RN_GRID
+	const float ox = 1.0f - x, oy = 1.0f - y;
+	return (x * y * g11 + (ox * y * g01 + (x * oy * g10 + ox * oy * g00))) * k_amp[terrain];
+}
+
 // Wheel::CheckTerrain 0x80193f70: the distance along the body's up from the mount to the
-// surface. GetRoadNoise (0x8003dc44) adds nothing on road (terrains 0 and 1 have no amplitude);
-// rough-terrain noise is not yet.
+// surface, the ground raised by GetRoadNoise at the mount's x, y for the ground's terrain
+// (0x80194004; kept in Wheel +0x15c).
 static float check_terrain(CarSim* c, CarSimWheel* w, const float P[3]) {
 	CarSimGround g;
 	memset(&g, 0, sizeof g);
@@ -618,7 +648,8 @@ static float check_terrain(CarSim* c, CarSimWheel* w, const float P[3]) {
 		return -10000.0f;  // PORT: the normal and terrain keep their last values
 	memcpy(w->n, g.n, sizeof w->n);
 	w->terrain = (unsigned)g.terrain < 29u ? g.terrain : 1;
-	const float G[3] = {P[0], P[1], g.z};
+	w->noise = road_noise(P, w->terrain);
+	const float G[3] = {P[0], P[1], g.z + w->noise};
 	const float d = dot3(w->n, c->R[2]);
 	if (d < 0.001f) {
 		w->terrain = 0;

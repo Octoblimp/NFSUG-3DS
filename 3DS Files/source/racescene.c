@@ -4522,6 +4522,9 @@ void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second) {
 		rlog("track lights at the player's car: %d", tracklights_query(s_carOrigin[0], tl));
 		rlog("steering: last yaw-control contact %.1f s ago (top speed %.1f m/s)",
 			s_sim.yawHitAt >= 0.0f ? (double)(s_sim.clock - s_sim.yawHitAt) : -1.0, (double)s_sim.theoTop);
+		rlog("wheels' terrain / road noise: %d %.3f, %d %.3f, %d %.3f, %d %.3f", s_sim.wheel[0].terrain,
+			(double)s_sim.wheel[0].noise, s_sim.wheel[1].terrain, (double)s_sim.wheel[1].noise, s_sim.wheel[2].terrain,
+			(double)s_sim.wheel[2].noise, s_sim.wheel[3].terrain, (double)s_sim.wheel[3].noise);
 		int sn, sl, sk, sd;
 		smokeable_stats(&sn, &sl, &sk, &sd);
 		rlog("smokeables: %d spawners, %d live, %d knocked loose, %d drawn", sn, sl, sk, sd);
