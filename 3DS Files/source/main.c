@@ -4678,6 +4678,46 @@ static u32 teller_flags(void) {
 	return rd32le(g_userProfile.state + UP_S_CAREER + 0x1388 + 4);
 }
 
+// UnlockTeller::IsCareerPartNewlyUnlocked 0x801b9dc8: the slot's teller flag (+4).
+static bool career_part_newly(int slot) {
+	u32 bit = 0;
+	switch (slot) {
+	case 1: bit = 0x4000; break;
+	case 2: bit = 0x10000; break;
+	case 0xa: bit = 0x400; break;
+	case 0xb: bit = 0x2000; break;
+	case 8: bit = 0x20000; break;
+	case 0xd: bit = 0x800; break;
+	case 0xe: bit = 0x8000; break;
+	case 0x11: bit = 0x100; break;
+	case 7: bit = 0x40000; break;
+	case 0x73: bit = 0x200; break;
+	case 0xf: bit = 0x80; break;
+	case 0x74: bit = 0x80000; break;
+	case 6: bit = 0x100000; break;
+	case 0x3a: bit = 0x40; break;
+	case 0x1f: bit = 0x1000; break;
+	}
+	return (rd32le(g_userProfile.state + UP_S_CAREER + 0x1388 + 4) & bit) != 0;
+}
+
+// GetNewlyUnlockedPartLevel 0x801ba0d0 / GetNewlyUnlockedPerformanceLevel 0x801ba170's search:
+// the teller's event (+0) rewards (+0x38, 0xc each, +0x74 of them) of type 0 for `up`: its level.
+static int teller_reward_level(int up) {
+	const u8* d = career_event_desc((int)rd32le(g_userProfile.state + UP_S_CAREER + 0x1388));
+	if (!d)
+		return -1;
+	const int n = (int)rd32le(d + 0x74);
+	for (int i = 0; i < n && i < 5; i++)
+		if (rd32le(d + 0x38 + i * 0xc) == 0 && (int)rd32le(d + 0x38 + i * 0xc + 4) == up)
+			return (int)rd32le(d + 0x38 + i * 0xc + 8);
+	return -1;
+}
+
+static int career_newly_part_level(int slot) {
+	return career_part_newly(slot) ? teller_reward_level(unl_career_upgrade_of_slot(slot)) : -1;
+}
+
 static bool teller_any_new(void) {
 	const u8* teller = g_userProfile.state + UP_S_CAREER + 0x1388;
 	bool any = (teller_flags() & 0x1000) != 0;
@@ -6215,6 +6255,8 @@ static bool run_parts_picker(C3D_RenderTarget* top, C3D_RenderTarget* bot, const
 		                    (lv == 1 && lv1) || (lv == 2 && lv2);
 	const u8* career = g_userProfile.state + UP_S_CAREER;
 	const int carType = config_car_type(s_gmgr.editing);
+	// GetNewlyUnlockedPartLevel(the slot) 0x80118764 / 0x80118898: in the career, that level's parts new.
+	const int newLevel = g_browserMode == 1 ? career_newly_part_level(l->slot) : -1;
 	// The car's own parts: not for tint and neon, whose parts are all the second car type's.
 	for (const CarPart* p = list == 9 || list == 10 ? NULL : first; p; p = cp_get_part(car, l->slot, 0, p, CP_ANY_LEVEL)) {
 		bool show = true;
@@ -6228,15 +6270,15 @@ static bool run_parts_picker(C3D_RenderTarget* top, C3D_RenderTarget* bot, const
 			show = false;
 		if (show && p->slot == 0xb && p->level == 4)
 			show = !is_magic_spoiler_to_hide(p);
-		if (show) // the unlock teller's newly-unlocked level counts in the career only
-			gpb_add(p, l->icon, p->level < 5 && s_gpb.levelOk[p->level], false);
+		if (show)
+			gpb_add(p, l->icon, p->level < 5 && s_gpb.levelOk[p->level], p->level == newLevel);
 	}
 	if (l->extraCar)
 		for (const CarPart* p = cp_get_part(l->extraCar, l->slot, 0, NULL, CP_ANY_LEVEL); p;
 		     p = cp_get_part(l->extraCar, l->slot, 0, p, CP_ANY_LEVEL)) {
 			const bool egg = g_browserMode == 2 && gpb_egg(p->level);
 			if (egg || g_browserMode == 1 || p->level < 2 || (!gpb_part_locked(p) && gpb_owned(p)))
-				gpb_add(p, l->icon, p->level < 5 && s_gpb.levelOk[p->level], false);
+				gpb_add(p, l->icon, p->level < 5 && s_gpb.levelOk[p->level], p->level == newLevel);
 		}
 	if (!s_gpb.count) {
 		*to = gmgr_pop_screen();
@@ -6725,8 +6767,7 @@ static bool run_rims_style(C3D_RenderTarget* top, C3D_RenderTarget* bot, const c
 	const s8 fit = info ? (s8)info[0xdc] : 0; // CarTypeInfo +0xdc
 	const s8 instSize = rim_attr_i(gmgr_installed_part(0x11), RIM_SIZE_ATTR);
 	const bool brandNfsu = rb_in_nfsu_group(brand->hash, true);
-	if (g_browserMode == 1)
-		ulog("GarageRimsStyleBrowser: UnlockTeller::GetNewlyUnlockedPartLevel(0x11) (the career) -- not yet");
+	const int newLevel = career_newly_part_level(0x11);  // GetNewlyUnlockedPartLevel(0x11)
 	const u32 wheels = cp_hash("WHEELS");
 	for (const CarPart* p = cp_get_part(wheels, CP_ANY_SLOT, 0, NULL, CP_ANY_LEVEL); p;
 	     p = cp_get_part(wheels, CP_ANY_SLOT, 0, p, CP_ANY_LEVEL)) {
@@ -6757,8 +6798,9 @@ static bool run_rims_style(C3D_RenderTarget* top, C3D_RenderTarget* bot, const c
 			have = have || s_rs.pick[k].style == style;
 		if (have || !fits || !include)
 			continue;
+		const bool newly = g_browserMode == 1 && newLevel == p->level;
 		if (group) {
-			rs_add(p, style, NULL, false);
+			rs_add(p, style, NULL, newly);
 			continue;
 		}
 		// The name up to its last space.
@@ -6770,7 +6812,7 @@ static bool run_rims_style(C3D_RenderTarget* top, C3D_RenderTarget* bot, const c
 				sp = i;
 		for (int i = 0; i < sp && i < (int)sizeof name - 1; i++)
 			name[i] = n[i];
-		rs_add(p, style, name, false);
+		rs_add(p, style, name, newly);
 	}
 	if (!s_rs.count) {
 		ulog("GarageRimsStyleBrowser: no styles for %s (size %d, fit %d)", cp_name(brand), instSize, fit);
@@ -7066,8 +7108,8 @@ static bool run_rims_sizes(C3D_RenderTarget* top, C3D_RenderTarget* bot, const c
 // GarageManager::GetInstalledPhysicsUpgradeLevel 0x8011562c, IsPerformanceUpgradeLocked 0x8011ade0,
 // MapPhysicsUpgradeToCareerUpgrade 0x801b5858, FindPartWithLevel 0x801153a8. Each category opens
 // the colour picker (ColorPicker, below) on its part: the body, the rims, the spoiler, the engine
-// accent, the brake calipers, the muffler tip. Not yet: the career's newly-unlocked bit (mode 1,
-// UnlockTeller::IsCareerPartNewlyUnlocked).
+// accent, the brake calipers, the muffler tip. The heading's newly-unlocked icon asks
+// IsCareerPartNewlyUnlocked(0), always false.
 
 #define GPM_HEADING 0x79798547u // the category's name string
 #define GPM_MAX     6
@@ -7142,8 +7184,8 @@ static void gpm_add(int id, u32 lang, u32 tex, const char* pkg) {
 		g_texSet[o] = tex;
 }
 
-// RedrawHeading 0x8011d854: the level icon off, newly unlocked (the career's teller: not yet, so
-// off), the category's name.
+// RedrawHeading 0x8011d854: the level icon off, newly unlocked (the career's
+// IsCareerPartNewlyUnlocked(0), which no teller flag answers: off), the category's name.
 static void gpm_redraw_heading(void) {
 	hbb_send(0x50FE8C15u);
 	gmgr_set_newly_unlocked(false);
@@ -7262,8 +7304,6 @@ static bool run_paint_mod(C3D_RenderTarget* top, C3D_RenderTarget* bot, const ch
 	s_gpm.carHash = info ? cp_hash((const char*)info) : 0;
 	const bool ef64 = profile_ef64();
 	const u8* career = g_userProfile.state + UP_S_CAREER;
-	if (g_browserMode == 1)
-		ulog("GaragePaintModScreen: the career's newly-unlocked bit (IsCareerPartNewlyUnlocked) -- not yet");
 	gpm_add(0, 0xA3B76154u, cp_hash("PAINT_MOD_BASE"), k_colorPickerPkg);
 	gpm_add(4, 0xD223F84Au, cp_hash("PAINT_MOD_PART_RIMS"), k_colorPickerPkg);
 	gpm_add(2, 0xA8D7E6EDu, cp_hash("PAINT_MOD_PART_SPOILER"), k_colorPickerPkg);
@@ -8007,9 +8047,10 @@ static bool run_perf_tuner(C3D_RenderTarget* top, C3D_RenderTarget* bot, const c
 	gm_send(0x00B7FC3Eu);
 	const u32 tex = s_perfPath >= 0 && s_perfPath < PERF_MAX_PATHS ? cp_hash(k_tex[s_perfPath]) : 0;
 	if (g_browserMode == 1) {
-		ulog("GaragePerfTuner: the career's newly-unlocked level (GetNewlyUnlockedPerformanceLevel) -- not yet");
+		// GetNewlyUnlockedPerformanceLevel 0x801ba170: that level's entry marked new.
+		const int newLevel = perf_newly_unlocked(s_perfPath) ? teller_reward_level(map_physics_to_career_upgrade(s_perfPath)) : -1;
 		for (int l = 0; l < PERF_MAX_LEVELS; l++)
-			perf_add(l, k_lang[l], tex, NULL, false);
+			perf_add(l, k_lang[l], tex, NULL, l == newLevel);
 	} else {
 		perf_add(0, k_lang[0], tex, NULL, false);
 		for (int l = 1; l < PERF_MAX_LEVELS; l++)
@@ -10002,9 +10043,7 @@ static bool run_decals_zone(C3D_RenderTarget* top, C3D_RenderTarget* bot, const 
 	// In Customize (mode 2) the locked zones are left out; in the career they show, locked.
 	const bool dropDoors = g_browserMode != 1 && !decal_doors_unlocked();
 	const bool dropHood = g_browserMode != 1 && !decal_hood_unlocked();
-	const int newLevel = 0; // UnlockTeller::GetNewlyUnlockedPartLevel(0x3a)
-	if (g_browserMode == 1)
-		ulog("GarageDecalsZone: UnlockTeller::GetNewlyUnlockedPartLevel(0x3a) (the career) -- not yet");
+	const int newLevel = g_browserMode == 1 ? career_newly_part_level(0x3a) : -1; // GetNewlyUnlockedPartLevel(0x3a)
 	const bool newly = g_browserMode == 1 && newLevel == 2;
 	gd_add(&s_gdz, (GdPickable){ .id = 0, .lang = 0x46A798ACu }, cp_hash("DECAL_ZONE_WINDSHIELD"));
 	gd_add(&s_gdz, (GdPickable){ .id = 1, .lang = 0x4B5A083Au }, cp_hash("DECAL_ZONE_REARWINDOW"));
