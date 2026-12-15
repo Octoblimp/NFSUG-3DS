@@ -20818,8 +20818,9 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 				break;
 			}
 		}
-		// PORT: after the finish the player's pad no longer drives (FinishCar's SetInputMode(0));
-		// the AI driving the car home is not yet, so it coasts.
+		// After the finish the player's pad no longer drives (FinishCar's SetInputMode(0)). PORT (the
+		// user, 2026-11-14): the car holds the e-brake as in UG2 instead of retail's AI drive-home
+		// (racescene.c drive_input).
 		const u64 tB = svcGetSystemTick();
 		gpuwatch_stage("race update");
 		if (lr_race_pre())
