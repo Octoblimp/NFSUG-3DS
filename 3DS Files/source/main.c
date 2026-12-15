@@ -2200,6 +2200,7 @@ static void gm_display_reputation(void) {
 // panel's bottom row, on PlayerName_P1's line at the row's left edge (under ACCELERATION), in the
 // name's type size -- the row reads Bank, name, style. Once per push, from the laid-out positions.
 static s32 career_money(void);
+static void career_buy_part(u8* career, const CarPart* p);
 static const char* lang_text(u32 hash);
 #define GM_CASH_LEFT 282.0f  // canvas units left of PlayerName_P1 (the ACCELERATION label's left)
 
@@ -5125,9 +5126,9 @@ static bool run_visual_screen(C3D_RenderTarget* top, C3D_RenderTarget* bot, cons
 // 0x80117c84, NotifySoundMessage 0x8012eba4 (FilterSoundForBrowser); FindPartListForCategory
 // 0x8011627c on MapTable (0x80341318, 13 rows of 0x1c filled by the TU's static init 0x80129e90
 // from 0x8027d7a4..; row 11 is built in code at 0x8012a368); IsWideBodyInstalled 0x80116e40;
-// SetupPartsBrowser 0x8011a2a4. A pickable opens GaragePartsBrowser (below). Not yet: the
-// career's list (mode 1: FECareerManager::IsUpgradeUnlocked and the unlock-teller bits), the
-// wide-body clash's HELP_Generic.fng InfoDialog.
+// SetupPartsBrowser 0x8011a2a4. A pickable opens GaragePartsBrowser (below). The career (mode 1)
+// lists every category, locked by FECareerManager::IsUpgradeUnlocked, newly by the teller. Not
+// yet: the wide-body clash's HELP_Generic.fng InfoDialog.
 
 typedef struct {        // a MapTable row (ePickablePartCategory's part list)
 	int category;       // +0x00 ePickablePartCategory
@@ -5341,12 +5342,6 @@ static void gcv_message(u32 msg) {
 // *to is the package switched to.
 static bool run_category_visual(C3D_RenderTarget* top, C3D_RenderTarget* bot, const char** to) {
 	*to = NULL;
-	if (g_browserMode == 1) {
-		// The career's list asks FECareerManager::IsUpgradeUnlocked and the unlock teller per part.
-		ulog("GarageCategoryVisual: the career's list (mode 1) -- not yet");
-		*to = gmgr_pop_screen();
-		return true;
-	}
 	if (!load_screen("MU_GaragePartsCategoryVisual.fng"))
 		return true;
 	memset(&s_gcv, 0, sizeof s_gcv);
@@ -5359,6 +5354,33 @@ static bool run_category_visual(C3D_RenderTarget* top, C3D_RenderTarget* bot, co
 	const bool customize = g_browserMode == 2;
 	const u8* career = g_userProfile.state + UP_S_CAREER;
 	static const char k_pkg[] = "MU_GaragePartsBrowser.fng";
+	if (g_browserMode == 1) {
+		// The career (0x80116f98): every list but the wide body's, locked until one of its levels
+		// is unlocked (EasterEggs::IsPartUnlocked or FECareerManager::IsUpgradeUnlocked; the
+		// skirts' level 1 asks upgrade 5, as retail does), newly as the teller's flags (+4) say.
+		const u32 tf = teller_flags();
+		const bool all = unl_unlock_everything() || ef64;
+		bool ok[5] = { all, all, all, all, all }; // front, rear, skirts, spoiler, roof scoop
+		for (int lv = 1; lv <= 4 && !all; lv++) {
+			const bool egg = unl_easter_egg_unlocked(1, lv);
+			if (lv <= 3) {
+				ok[0] |= egg || career_is_upgrade_unlocked(career, 9, lv);
+				ok[1] |= egg || career_is_upgrade_unlocked(career, 0xb, lv);
+			}
+			ok[2] |= egg || career_is_upgrade_unlocked(career, lv == 1 ? 5 : 8, lv);
+			ok[3] |= egg || career_is_upgrade_unlocked(career, 8, lv);
+			if (lv >= 2)
+				ok[4] |= egg || (lv <= 3 && career_is_upgrade_unlocked(career, 0xd, lv));
+		}
+		gcv_add(0x0, 0x739C4A1Bu, 0x3EA45DD2u, k_pkg, !ok[0], (tf & 0x4000) != 0);
+		gcv_add(0x1, 0x015C767Cu, 0x0F456F53u, k_pkg, !ok[1], (tf & 0x10000) != 0);
+		gcv_add(0x2, 0x4E6C2AF9u, 0x661DE4F0u, k_pkg, !ok[2], (tf & 0x400) != 0);
+		gcv_add(0x3, 0xBB034EA6u, 0xC93B73FDu, k_pkg, !ok[3], (tf & 0x2000) != 0);
+		gcv_add(0x4, 0x028F7092u, 0x0016BD49u, k_pkg, false, (tf & 0x20000) != 0);
+		gcv_add(0x8, 0x79165861u, 0x90C81258u, k_pkg, !ok[4], (tf & 0x40000) != 0);
+		if (unl_any_owned_from_category(career, 0x06, false))
+			gcv_add(0xc, 0x945E9BC5u, 0x0B4E4315u, k_pkg, false, (tf & 0x100000) != 0);
+	} else {
 	if (ef64 || customize || unl_any_owned_from_category(career, 0x01, customize))
 		gcv_add(0x0, 0x739C4A1Bu, 0x3EA45DD2u, k_pkg, false, false);
 	if (ef64 || customize || unl_any_owned_from_category(career, 0x02, customize))
@@ -5373,6 +5395,7 @@ static bool run_category_visual(C3D_RenderTarget* top, C3D_RenderTarget* bot, co
 		gcv_add(0x8, 0x79165861u, 0x90C81258u, k_pkg, false, false);
 	if (unl_any_owned_from_category(career, 0x06, customize))
 		gcv_add(0xc, 0x945E9BC5u, 0x0B4E4315u, k_pkg, false, false);
+	}
 	if (!s_gcv.count) {
 		*to = gmgr_pop_screen();
 		return true;
@@ -5402,8 +5425,8 @@ static bool run_category_visual(C3D_RenderTarget* top, C3D_RenderTarget* bot, co
 // 0x801245a0, MoveForwardPackage 0x8012465c, MoveBackPackage 0x8012476c, NotificationMessage
 // 0x801247c0, AnyPartsToChooseFrom 0x8012487c, GetNumPartsAvailable 0x801248ac, NotifySoundMessage
 // 0x8012f36c (FilterSoundForBrowser). Each of the five opens GaragePartsBrowser on its list: neon
-// (10), headlights (5), brake lights (6), the muffler tip (0xb), window tint (9). Not yet: the
-// career's newly-unlocked bits (mode 1, DAT_80324a48).
+// (10), headlights (5), brake lights (6), the muffler tip (0xb), window tint (9); the career's
+// newly-unlocked marks are the teller's flags.
 
 #define GAC_HEADING 0x65FE7279u // AccessoryCategoryHeading
 #define GAC_LOCKED  0xA8A3681Au // LockedIcon
@@ -5560,12 +5583,14 @@ static bool run_accessory_category(C3D_RenderTarget* top, C3D_RenderTarget* bot,
 	static const char k_pkg[] = "MU_GaragePartsBrowser.fng";
 	const u32 tipTex = cp_hash("VISUAL_PART_MUFFLERTIP");
 	if (g_browserMode == 1) {
-		ulog("GarageChooseAccessoryCategoryScreen: the career's newly-unlocked bits (DAT_80324a48) -- not yet");
-		gac_add(0, 0x0019DD0Fu, 0x02929058u, k_pkg, false);
-		gac_add(1, 0x0483BC5Bu, 0xF69AC384u, k_pkg, false);
-		gac_add(2, 0x3AA425F3u, 0x2CBB2D1Cu, k_pkg, false);
-		gac_add(3, 0xA6343AECu, tipTex, k_pkg, false);
-		gac_add(4, 0x1B088F15u, 0x3F23165Cu, k_pkg, false);
+		// The teller's flags (+4, DAT_80324a48): neon 0x80000, headlights 0x800, brake lights
+		// 0x8000, the muffler tip 0x80, window tint 0x200 (the ctor 0x80124158).
+		const u32 tf = teller_flags();
+		gac_add(0, 0x0019DD0Fu, 0x02929058u, k_pkg, (tf & 0x80000) != 0);
+		gac_add(1, 0x0483BC5Bu, 0xF69AC384u, k_pkg, (tf & 0x800) != 0);
+		gac_add(2, 0x3AA425F3u, 0x2CBB2D1Cu, k_pkg, (tf & 0x8000) != 0);
+		gac_add(3, 0xA6343AECu, tipTex, k_pkg, (tf & 0x80) != 0);
+		gac_add(4, 0x1B088F15u, 0x3F23165Cu, k_pkg, (tf & 0x200) != 0);
 	} else {
 		gac_add(0, 0x0019DD0Fu, 0x02929058u, k_pkg, false);
 		if (ef64 || unl_any_owned_from_category(career, 0x0d, customize)) // AreAnyOwnedFromCategory
@@ -5606,8 +5631,9 @@ static bool run_accessory_category(C3D_RenderTarget* top, C3D_RenderTarget* bot,
 // 0x80115160, InstallPart 0x801151a8, BuyPart 0x801152b4, GetPreviewingPart 0x801156b8,
 // IsPartInstalled 0x801156dc. GetCarPartCost 0x801b5fd8; FECareerManager::IsUpgradeUnlocked
 // 0x801b6cd0 (career_is_upgrade_unlocked). The window tint and neon lists (9, 10) take car type
-// 0x23's parts and GetLanguageForWindowTint 0x80118b0c / GetLanguageForNeon 0x80118b40. Not yet
-// (logged): the career (mode 1: buying, the unlock teller's newly-unlocked parts) and the preview
+// 0x23's parts and GetLanguageForWindowTint 0x80118b0c / GetLanguageForNeon 0x80118b40. The career
+// (mode 1) buys (CanPlayerPurchasePart, FECareerManager::BuyPart). Not yet: the unlock teller's
+// newly-unlocked parts and the preview
 // part's own effect on the built car (RideInfo +0x71c, which UpdatePartsEnabled reads for engine,
 // caliper and hose parts; carbuild builds with none).
 
@@ -5945,31 +5971,41 @@ static void gpb_move_back(void) {
 	s_gpb.done = true;
 }
 
-// IsInstallingPart 0x801191f4 (Customize): a body or wide body always; another part when it is
-// not the installed one, else GenericOKDialog {0x368294c0, 0x639}.
+// IsInstallingPart 0x801191f4: a body or wide body always; another part when it is not the
+// installed one (the career: and only once bought), else {0x368294c0} (the career's
+// OnlineDialogBox::ShowMessageBox, Customize's GenericOKDialog with 0x639; the same box here).
 static bool gpb_is_installing(const CarPart* p) {
-	if (gpb_part_locked(p))
-		return false;
-	if (g_browserMode == 1) {
-		ulog("GaragePartsBrowser: the career's install check (HasBoughtPart, OnlineDialogBox) -- not yet");
-		return false;
-	}
-	if (g_browserMode != 2)
+	if (gpb_part_locked(p) || (g_browserMode != 1 && g_browserMode != 2))
 		return false;
 	if ((u8)(p->slot - 5) < 2)
 		return true;
+	if (g_browserMode == 1 && !unl_has_bought_part(g_userProfile.state + UP_S_CAREER, p))
+		return false;
 	if (!gmgr_is_part_installed(p->slot, p))
 		return true;
 	ok_dialog_open(0x368294C0u, 0x639u, 0, 0, NULL);
 	return false;
 }
 
-// IsBuyingPart 0x80119380: never in Customize.
-static bool gpb_is_buying(const CarPart* p) {
+// CanPlayerPurchasePart 0x80119168: the career needs it unlocked and the money (r13-0x6638, a
+// debug flag nothing sets, buys anything: here UnlockEverything, as the performance tuner).
+static bool gpb_can_purchase(const CarPart* p) {
+	if (g_browserMode != 1)
+		return true;
 	if (gpb_part_locked(p))
 		return false;
-	if (g_browserMode == 1)
-		ulog("GaragePartsBrowser: buying (CanPlayerPurchasePart, FECareerManager) -- not yet");
+	return unl_unlock_everything() || career_money() >= car_part_cost(p);
+}
+
+// IsBuyingPart 0x80119380: the career's only, not a wide body nor a part bought already; without
+// the money GenericOKDialog {0x2C0344A3 "not enough money", 0x639}.
+static bool gpb_is_buying(const CarPart* p) {
+	if (gpb_part_locked(p) || g_browserMode != 1 || p->slot == 6 ||
+	    unl_has_bought_part(g_userProfile.state + UP_S_CAREER, p))
+		return false;
+	if (gpb_can_purchase(p))
+		return true;
+	ok_dialog_open(0x2C0344A3u, 0x639u, 0, 0, NULL);
 	return false;
 }
 
@@ -6093,8 +6129,11 @@ static void gpb_message(u32 msg) {
 		break;
 	case GPB_MSG_BUY: { // BuyPart (the career's only), InstallPart, RedrawHeading
 		const CarPart* p = s_gpb.pick[s_gpb.cur].part;
-		if (g_browserMode == 1)
-			ulog("GaragePartsBrowser: FECareerManager::BuyPart -- not yet");
+		if (g_browserMode == 1) { // GarageManager::BuyPart 0x801152b4: FECareerManager::BuyPart
+			career_buy_part(g_userProfile.state + UP_S_CAREER, p);
+			ulog("GaragePartsBrowser: bought %s for %d; money %d", cp_name(p), (int)car_part_cost(p),
+			     (int)career_money());
+		}
 		gmgr_install_part(p->slot, p);
 		gpb_redraw_heading();
 		s_gpb.installed = true;
@@ -6138,11 +6177,6 @@ static void hbb_show_all(void) {
 static bool run_parts_picker(C3D_RenderTarget* top, C3D_RenderTarget* bot, const char** to) {
 	*to = NULL;
 	const int list = s_partsBrowserList;
-	if (g_browserMode == 1) {
-		ulog("GaragePartsBrowser: the career's list (mode 1) -- not yet");
-		*to = gmgr_pop_screen();
-		return true;
-	}
 	if (!load_screen("MU_GaragePartsBrowser.fng"))
 		return true;
 	memset(&s_gpb, 0, sizeof s_gpb);
@@ -6686,8 +6720,8 @@ static bool run_rims_style(C3D_RenderTarget* top, C3D_RenderTarget* bot, const c
 // ScrollPickables 0x80120148, AddPickable 0x801202c4, MoveBackPackage 0x80120364, RedrawHeading
 // 0x801203b0, NotificationMessage 0x80120598; GetRimSizeIconHash 0x8011f0d4, IsOwnedPart
 // 0x800f1264. The ctor sets +0x84 = 1, so the car type's fit (attr 0xCE7D8DB5) is never checked:
-// every size of the style is listed. Not yet (logged): the career (mode 1: HasBoughtPart, the
-// money check, BuyPart and SetRimsBrandOwned 0x80129afc).
+// every size of the style is listed; the career buys (HasBoughtPart, the money check, BuyPart and
+// SetRimsBrandOwned 0x80129afc).
 
 #define RM_HEADING 0x5962D557u  // RimHeading
 #define RM_PRICE_G 0x7C5A7469u  // PartsPriceGroup
@@ -6782,23 +6816,43 @@ static void rm_scroll(u32 msg) {
 	ulog("GarageRimsBrowser: %s (size %d, level %d)", cp_name(p), rim_attr_i(p, RIM_SIZE_ATTR), p->level);
 }
 
-// IsInstallingPart 0x8011ff68: always in Customize (mode 2); the career's checks are not yet.
-static bool rm_is_installing(const CarPart* p) {
-	(void)p;
-	if (g_browserMode == 1) {
-		ulog("GarageRimsBrowser: the career's install check (HasBoughtPart, IsPartInstalled) -- not yet");
-		return false;
-	}
-	return g_browserMode == 2;
+// CanPlayerPurchasePart 0x8011fec8: the career needs the money (IsPartLocked 0x80120104 is always
+// false; r13-0x6638, a debug flag nothing sets, as UnlockEverything here).
+static bool rm_can_purchase(const CarPart* p) {
+	if (g_browserMode != 1 || unl_unlock_everything())
+		return true;
+	return career_money() >= car_part_cost(p);
 }
 
-// IsBuyingPart 0x80120040: never in Customize.
-static bool rm_is_buying(const CarPart* p) {
-	(void)p;
-	if (g_browserMode == 1)
-		ulog("GarageRimsBrowser: buying (HasBoughtPart, CanPlayerPurchasePart) -- not yet");
+// IsInstallingPart 0x8011ff68: always in Customize (mode 2); the career's once bought and not the
+// installed one (else GenericOKDialog {0x368294c0, 0x639}).
+static bool rm_is_installing(const CarPart* p) {
+	if (g_browserMode == 2)
+		return true;
+	if (g_browserMode != 1)
+		return false;
+	if (p->slot == 6)
+		return true;
+	if (!unl_has_bought_part(g_userProfile.state + UP_S_CAREER, p))
+		return false;
+	if (!gmgr_is_part_installed(p->slot, p))
+		return true;
+	ok_dialog_open(0x368294C0u, 0x639u, 0, 0, NULL);
 	return false;
 }
+
+// IsBuyingPart 0x80120040: the career's, not bought yet; without the money GenericOKDialog
+// {0x2C0344A3 "not enough money", 0x639}.
+static bool rm_is_buying(const CarPart* p) {
+	if (g_browserMode != 1 || unl_has_bought_part(g_userProfile.state + UP_S_CAREER, p))
+		return false;
+	if (rm_can_purchase(p))
+		return true;
+	ok_dialog_open(0x2C0344A3u, 0x639u, 0, 0, NULL);
+	return false;
+}
+
+static void rims_brand_owned(u32 brand);
 
 // NotificationMessage 0x80120598.
 static void rm_message(u32 msg) {
@@ -6834,7 +6888,10 @@ static void rm_message(u32 msg) {
 	case GPB_MSG_BUY: { // 0x2f6484d0 (the career's): InstallPart, BuyPart, SetRimsBrandOwned
 		const CarPart* p = s_rm.pick[s_rm.cur];
 		gmgr_install_part(p->slot, p);
-		ulog("GarageRimsBrowser: BuyPart / SetRimsBrandOwned (the career) -- not yet");
+		if (g_browserMode == 1) // GarageManager::BuyPart 0x801152b4
+			career_buy_part(g_userProfile.state + UP_S_CAREER, p);
+		rims_brand_owned(p->x0c); // SetRimsBrandOwned 0x80129afc(the part's +0x0c)
+		ulog("GarageRimsBrowser: bought %s for %d; money %d", cp_name(p), (int)car_part_cost(p), (int)career_money());
 		rm_redraw_heading();
 		s_rm.installed = true;
 		break;
@@ -10238,6 +10295,13 @@ static const BrandEntry* brand_entry(u32 brand) {
 			if (cp_hash(k_brands[k].alias[a]) == brand)
 				return &k_brands[k];
 	return NULL;
+}
+
+// SetRimsBrandOwned 0x80129afc: GetBrandEnumFromHash, then FECareerPurchasedParts::SetBrandOwned.
+static void rims_brand_owned(u32 brand) {
+	const BrandEntry* e = brand_entry(brand);
+	if (e)
+		unl_set_brand_owned(g_userProfile.state + UP_S_CAREER, e->brand);
 }
 
 // GetTextureHashForBrand 0x80129a5c (0 for a brand not in the database).
