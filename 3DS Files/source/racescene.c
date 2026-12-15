@@ -666,6 +666,62 @@ static void opponent_reset(int i) {
 	rlog("AI car %d: ResetToRoutePoint route %d point %d", i, pt->route, route ? tr_point_index(route, pt) : -1);
 }
 
+// AnimationMover::GetDATAtFrame 0x80181e30 on the train engine: the track distance (a fresh
+// TrackPathCoordinate's ResetPosition, +0x14) of where it is at `frame`.
+static float train_dat_at_frame(float frame) {
+	float p[3];
+	if (!tp_ready() || !worldobj_train_engine_pos_at(frame, p))
+		return 0.0f;
+	TrackPathCoord c;
+	tp_coord_init(&c);
+	tp_coord_reset(&c, p);
+	return c.dist;
+}
+
+// Car::TriggerEvents 0x80026c04's 0x10006 (the drag tracks' train), each frame the player's car is
+// in the trigger (r13 - 0x7504 is 1: a human driver's car). The crossing is TrainCar +0x8c, the
+// engine's track distance at frame 52 (TrainCar ctor 0x80183ce8, 0x802859e8). The car gets there
+// in HowLongForThisCarToCoverThisDistance; the train gets a head start by the car's lane: on a
+// forwards traffic lane (11..16; else the nearest one, GetNearestTrafficLane) (lane - 11) x 0.15 +
+// 1.2 s (0x8026a274 / 0x8026a278), else -1. The engine's AnimationMover +0x58 becomes the wait,
+// and SetTrainInMotion starts it once the wait is up or the car is within 50 m (0x8026a27c).
+static void train_trigger_events(void) {
+	static float s_crossDist;
+	static bool s_crossSet;
+	if (!worldobj_train_triggered() || !s_simOn) {
+		if (!worldobj_train_triggered())
+			s_crossSet = false;  // PORT: computed again for the next race (the TrainCar ctor's)
+		return;
+	}
+	if (!s_crossSet) {
+		s_crossDist = train_dat_at_frame(52.0f);
+		s_crossSet = true;
+	}
+	const float d = tp_compare_distances(s_crossDist, s_tpc[0].dist);
+	const float eta = ai_how_long_to_cover(&s_sim, d);
+	int lane = s_drag ? s_dragLane : -1;  // the controller's lane (vtable +0x40)
+	if (!tr_is_forwards_traffic_lane(lane)) {
+		const TrackRoutePoint* pt = s_routeOn ? tr_location_point(&s_route) : NULL;  // vtable +0x38
+		if (pt) {
+			float p[3];
+			carsim_position(&s_sim, p);
+			lane = tr_get_nearest_traffic_lane(p, pt, s_direction, 0xff, 0xff);
+		}
+	}
+	const float lead = tr_is_forwards_traffic_lane(lane) ? (float)(lane - 11) * 0.15f + 1.2f : -1.0f;
+	if (!(0.0f <= eta))
+		return;
+	worldobj_train_set_delay(eta - lead);
+	static int s_lastLog = -1;
+	if (s_frames / 30 != s_lastLog) {
+		s_lastLog = (int)(s_frames / 30);
+		rlog("train trigger: crossing %.1f m ahead, the car there in %.2f s, the train's lead %.2f s (lane %d)",
+		     (double)d, (double)eta, (double)lead, lane);
+	}
+	if (eta <= lead || d < 50.0f)
+		worldobj_train_start();
+}
+
 // AICarController::Think's TrackPathManager::FindResetZone 0x80041394 on the car's coordinate and
 // Car::MaybeResetToTrackPathZone 0x8002664c (as maybe_reset_to_zone does the player's): a
 // RESET_TO_POINT zone puts the car on its point at 8 m/s (r13 - 0x7b08), blinking (ResetToPosition
@@ -706,6 +762,12 @@ static void opponents_ai_init(void) {
 		traffic_choose_primary_spots(&s_aiWorld);  // the World ctor's TrafficTeleporter (0x8001e504)
 	s_aiWorld.racing = true;
 	s_aiWorld.drag = s_drag;
+	s_aiWorld.trainEntity = 0x24cebc53u;  // bStringHash("XO_Train_EngineA_1b_3001")
+	s_aiWorld.trainDatAtFrame = train_dat_at_frame;
+	{
+		const u16 sc = s_trackInfo ? (u16)(s_trackInfo[0xb8] | s_trackInfo[0xb9] << 8) : 0xffffu;
+		s_aiWorld.shortcutSecs = sc == 0xffffu ? -1 : (int)sc;  // TrackInfo +0xb8
+	}
 	s_aiWorld.laps = s_race.params.laps;  // TheRaceParameters +0x30
 	s_aiWorld.catchUp = s_catchUpOpt;
 	s_aiWorld.pointToPoint = s_race.params.pointToPoint != 0;
@@ -3728,7 +3790,28 @@ void racescene_update(float dt, u32 held) {
 	race_step(dt);
 	if (GFX(PARTICLESYSTEMS) > 0)
 		particles_update(dt);  // World::DoTimestep -> WorldEffects' DoTimeStep (#100)
-	worldobj_update(dt, s_simOn ? s_in[0].pos : NULL);  // World::DoTimestep: the movers (#106)
+	{
+		// World::DoTimestep: the movers (#106). Car::TriggerEvents 0x80026c04 asks emTriggerEvents at
+		// the car's position + velocity x 0.15 (DAT_8026a24c).
+		float tp[3];
+		if (s_simOn) {
+			float v[3];
+			carsim_velocity(&s_sim, v);
+			for (int c = 0; c < 3; c++)
+				tp[c] = s_in[0].pos[c] + v[c] * 0.15f;
+		}
+		worldobj_update(dt, s_simOn ? tp : NULL);
+	}
+	train_trigger_events();
+	{
+		WoAnimState e, t;
+		s_aiWorld.trainOn = worldobj_train(&e, &t);
+		if (s_aiWorld.trainOn) {
+			s_aiWorld.trainEngine = (AiAnimState){ e.playing, e.frame, e.end, e.speed };
+			s_aiWorld.trainTail = (AiAnimState){ t.playing, t.frame, t.end, t.speed };
+			s_aiWorld.trainDelay = worldobj_train_delay();
+		}
+	}
 	if (s_routeOn && s_rcState == RC_RACE_IN_PROGRESS) {  // RealController::Think's route part
 		TrackRouteCar rc;
 		fill_route_car(&rc);

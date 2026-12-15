@@ -81,6 +81,8 @@ static struct {
 	int nTrig;
 	int dir;
 	int drawn;
+	float trainDelay;  // the engine's AnimationMover +0x58
+	bool trainIn;      // the player is in the 0x10006 trigger this frame
 } s_w;
 
 static u32 rd32(const u8* p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
@@ -244,6 +246,11 @@ bool worldobj_load(const char* gameDir, const char* stream, const u8* trackb, u3
 		return false;
 	}
 	walk(trackb, 0, len, 0);
+	s_w.trainDelay = 99999.0f;  // AnimationMover ctor 0x80181294 (0x80285610)
+	for (int i = 0; i < s_w.nTrig; i++)
+		wlog("trigger 0x%lx at (%.1f, %.1f, %.1f) r %.1f, directions 0x%lx (race direction %d)",
+		     (unsigned long)s_w.trig[i].type, (double)s_w.trig[i].pos[0], (double)s_w.trig[i].pos[1],
+		     (double)s_w.trig[i].pos[2], (double)s_w.trig[i].r, (unsigned long)s_w.trig[i].flags, s_w.dir);
 	// TrainCar ctor 0x80183ce8: car n (in spawn order) starts at frame 6n; TrainEngine ctor
 	// 0x80183e70 and each car's AddTrainCar leave the engine at 6 x the number of cars.
 	const u32 hCar = bstring_hash("TrainCar"), hEngine = bstring_hash("TrainEngine");
@@ -292,10 +299,10 @@ static void object_rows(const WoObj* o, float w[4][3]);
 void worldobj_update(float dt, const float player[3]) {
 	if (!s_w.nObj)
 		return;
-	// Car::TriggerEvents 0x80026c04, the player's car.
-	// PORT: a trigger fires once, as the car enters it; 0x10006's timing (the engine's speed set so
-	// the train meets the car at the crossing, HowLongForThisCarToCoverThisDistance) is not
-	// ported: the train starts at its own speed.
+	// Car::TriggerEvents 0x80026c04, the player's car. PORT: the plane's trigger fires once, as the
+	// car enters it. The train's (0x10006) is asked every frame the car is in it: racescene.c times
+	// the start (worldobj_train_triggered) so the train meets the car at the crossing.
+	s_w.trainIn = false;
 	for (int i = 0; player && i < s_w.nTrig; i++) {
 		WoTrig* g = &s_w.trig[i];
 		if (g->done || !((g->flags >> (s_w.dir & 0x1f)) & 1u))
@@ -303,14 +310,14 @@ void worldobj_update(float dt, const float player[3]) {
 		const float dx = player[0] - g->pos[0], dy = player[1] - g->pos[1], dz = player[2] - g->pos[2];
 		if (dx * dx + dy * dy + dz * dz >= g->r * g->r)
 			continue;
+		if (g->type == EV_TRAIN) {
+			s_w.trainIn = true;
+			continue;
+		}
 		g->done = true;
 		if (g->type == EV_PLANE) {
 			play_type(bstring_hash("WorldObject"), bstring_hash("XO_PlaneA_1b_01"));
 			wlog("the plane takes off");
-		} else {
-			play_type(bstring_hash("TrainCar"), 0);  // SetTrainInMotion 0x80183f94
-			play_type(bstring_hash("TrainEngine"), 0);
-			wlog("the train sets off");
 		}
 	}
 	// CAnimCtrl::AdvanceAnimTime 0x800856ac.
@@ -417,6 +424,60 @@ static void object_rows(const WoObj* o, float w[4][3]) {
 			w[r][c] = s[r] * (L[r][0] * o->place[0][c] + L[r][1] * o->place[1][c] + L[r][2] * o->place[2][c]);
 	for (int c = 0; c < 3; c++)
 		w[3][c] = t[0] * o->place[0][c] + t[1] * o->place[1][c] + t[2] * o->place[2][c] + o->place[3][c];
+}
+
+static WoObj* train_engine(void) {
+	const u32 h = bstring_hash("TrainEngine");
+	for (int i = 0; i < s_w.nObj; i++)
+		if (s_w.obj[i].type == h)
+			return &s_w.obj[i];
+	return NULL;
+}
+
+static void anim_state(const WoObj* o, WoAnimState* st) {
+	st->playing = !(o->flags & AC_FROZEN);
+	st->frame = o->frame;
+	st->end = o->end;
+	st->speed = o->speed;
+}
+
+bool worldobj_train(WoAnimState* engine, WoAnimState* tail) {
+	const WoObj* e = train_engine();
+	if (!e)
+		return false;
+	anim_state(e, engine);
+	*tail = *engine;  // CanThisCarBeatThisAnimation: the engine's own with no cars
+	const u32 h = bstring_hash("TrainCar");
+	for (int i = 0; i < s_w.nObj; i++)
+		if (s_w.obj[i].type == h) {
+			anim_state(&s_w.obj[i], tail);
+			break;
+		}
+	return true;
+}
+
+bool worldobj_train_engine_pos_at(float frame, float out[3]) {
+	const WoObj* e = train_engine();
+	if (!e)
+		return false;
+	WoObj o = *e;
+	o.frame = frame;  // CAnimCtrl::PredictPositionAtTime 0x80085a40
+	float w[4][3];
+	object_rows(&o, w);
+	memcpy(out, w[3], 12);
+	return true;
+}
+
+float worldobj_train_delay(void) { return s_w.trainDelay; }
+void worldobj_train_set_delay(float s) { s_w.trainDelay = s; }
+bool worldobj_train_triggered(void) { return s_w.trainIn; }
+
+void worldobj_train_start(void) {
+	const WoObj* e = train_engine();
+	if (e && (e->flags & AC_FROZEN))
+		wlog("the train sets off");
+	play_type(bstring_hash("TrainCar"), 0);  // SetTrainInMotion 0x80183f94
+	play_type(bstring_hash("TrainEngine"), 0);
 }
 
 bool worldobj_plane_pos(float out[3]) {

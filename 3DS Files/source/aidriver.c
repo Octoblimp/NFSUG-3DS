@@ -11,10 +11,10 @@
 // actions run on the same DrivingInformation (an AiCar with `traffic` set; the section "traffic"
 // below, docs/retail_traffic.md).
 //
-// Not yet (each marked where it is called):
-// PullOver (unreachable for a racer), MaybeHonkAndOrBlinkHeadlights,
-// PickRouteToAvoidAnimation (type-9 signposts), chasing a target car, reset zones, the
-// BeltMover, collision classifications, GetNewTrafficLane and traffic intersections.
+// Not ported, with no effect here (each marked where it is called): PullOver (unreachable for a
+// racer), chasing a target car (MadeDecisionToChaseTargetCar 0x8004c08c reads Car +0x18's Player,
+// which an AI car has none of), the BeltMover (a movement no PC car uses) and the actions'
+// GetNewDrivingLine / GetNewTrafficLane (not called on these paths).
 // AvoidCrossTraffic is the racers' action against the ambient cross traffic; a drag race's
 // racers run AIGoalWinDragRace (drag_choose_new_action).
 #include "aidriver.h"
@@ -120,10 +120,13 @@ static float controller_oob(const AiCar* a) {
 	return point_oob(a->loc.point, point_l(a->loc.point, a->car->pos));
 }
 
-// Race::GracePeriodIsActive 0x80037754 (road race): 12 s after the start, less for cars
-// numbered 101..149.
+// Race::GracePeriodIsActive 0x80037754: never in a drag race (DAT_802f5730 or r13 - 0x7a54; or
+// TheRaceParameters +0 == 0x44b, no PC event); else 12 s after the start, less for cars numbered
+// 101..149.
 static bool grace_period_active(const AiCar* a) {
 	const AiWorld* w = a->world;
+	if (w->drag)
+		return false;
 	float grace = 12.0f;  // r13 - 0x7a4c
 	if ((unsigned)(a->carNumber - 0x65) <= 0x30)
 		grace = (float)(100 - a->carNumber) * 0.5f + grace;  // r13 - 0x7a48
@@ -182,6 +185,53 @@ static bool traffic_want_to_take_signpost(AiCar* a, const Signpost* sp) {
 	return b_random_float_seeded(1.0f, &a->world->seed) < 0.5f;  // World::Random(DAT_80286f30), 0x80286f34
 }
 
+// AnimationToAvoidInfo::SetAnimation 0x800690e8: the signpost's WorldEntity (+0x14) when it is an
+// AnimationMover (WorldEntity +0x1c +8 == 4; here the train engine alone), with the track
+// distance of its position at the signpost's first frame (+0x18) and both frames.
+static void set_animation(AiCar* a, const Signpost* sp) {
+	const AiWorld* w = a->world;
+	if (!w->trainOn || (uint32_t)sp->unk14 != w->trainEntity || !w->trainDatAtFrame)
+		return;
+	a->animSet = true;
+	a->animFrame1 = (float)(int32_t)sp->unk18;
+	a->animFrame2 = (float)(int32_t)sp->unk1c;
+	a->animDist = w->trainDatAtFrame(a->animFrame1);
+}
+
+// AnimationMover::GetNumSecondsBetweenFrames 0x80181d54: (b - a) / speed / 30 (r13 - 0x764c);
+// 9999999 (0x8028563c) when either is past the last frame.
+static float anim_secs_between(const AiAnimState* m, float from, float to) {
+	if (from > m->end || to > m->end || m->speed == 0.0f)
+		return 9999999.0f;
+	return (to - from) / m->speed / 30.0f;
+}
+
+// The seconds until the mover reaches `frame`: GetNumSecondsUntilThisFrame 0x80181ce8 while it
+// plays, else the engine's delay (+0x58) and the frames from where it stands.
+static float anim_secs_until(const AiAnimState* m, float delay, float frame) {
+	return m->playing ? anim_secs_between(m, m->frame, frame) : delay + anim_secs_between(m, m->frame, frame);
+}
+
+// AIActionPickRouteToAvoidAnimation::CanThisCarBeatThisAnimation 0x800578f8: true with no
+// animation, or its spot behind us; else whether we get there (less 0.3 s, DAT_8026dc64) before
+// the engine reaches its first frame or after the tail has passed its second -- but never while
+// the train is in the crossing and we wait stopped (|speed| <= 0.001) within 30 m of it.
+static bool can_beat_animation(const AiCar* a) {
+	const AiWorld* w = a->world;
+	if (!a->animSet || !w->trainOn)
+		return true;
+	const float c = tp_compare_distances(a->animDist, a->coord.dist);  // Car +0x7ec
+	if (c <= 0.0f)  // DAT_8026dc60
+		return true;
+	const float t = ai_how_long_to_cover(a->car, c) - 0.3f;
+	const float t1 = anim_secs_until(&w->trainEngine, w->trainDelay, a->animFrame1);
+	const float t2 = anim_secs_until(&w->trainTail, w->trainDelay, a->animFrame2);
+	bool r = t < t1 || t > t2;
+	if (t1 < 0.0f && 0.0f < t2 && fabsf(a->car->speed - 0.0f) <= 0.001f && c < 30.0f)  // DAT_8026dc68 / dc6c
+		r = false;
+	return r;
+}
+
 // AIDriver::WantToTakeSignpost 0x800686c0.
 static bool want_to_take_signpost(AiCar* a, const Signpost* sp) {
 	AiWorld* w = a->world;
@@ -192,17 +242,24 @@ static bool want_to_take_signpost(AiCar* a, const Signpost* sp) {
 		return true;
 	if (sp->type == 5 || sp->type == 7)
 		return false;
-	if (sp->type == 9) {
-		// AIActionPickRouteToAvoidAnimation::CanThisCarBeatThisAnimation ^ 1: not yet (animations);
-		// taken as beatable, so not taken.
-		return false;
+	if (sp->type == 9) {  // the way round the train when it would block us (0x80068724)
+		if (!a->animSet)
+			set_animation(a, sp);
+		return !can_beat_animation(a);
 	}
 	if (sp->unke[1] != 0)  // +0xf
 		return false;
-	// RaceParameters +0xb8 == 0xffff: the grace period gates it (the timed branch: not yet).
-	if (grace_period_active(a))
+	// The race's TrackInfo +0xb8 (0x80068784): 0xffff, the grace period gates it; else only once
+	// the race has run more than that many seconds (Race +0x14 x 0.00025, 0x8026eae0). Nine PC
+	// tracks have 0, the rest 0xffff.
+	if (w->shortcutSecs < 0) {
+		if (grace_period_active(a))
+			return false;
+	} else if (!((float)(int32_t)w->raceTime * 0.00025f > (float)w->shortcutSecs)) {
 		return false;
-	// AICarController::MadeDecisionToChaseTargetCar: not yet (no target cars).
+	}
+	// AICarController::MadeDecisionToChaseTargetCar 0x8004c08c: false (Car +0x18, the Player whose
+	// GetTargetCar it asks, is NULL for an AI car).
 	if (sp->type != 4) {
 		int s = a->skill > 0 ? a->skill : 0;
 		if (s > 9)
@@ -373,6 +430,18 @@ static int av_action_type(const AiAvoidable* av) {
 // Car::GetForwardAcceleration 0x80028f40: the acceleration along the forward row.
 static float car_forward_accel(const CarSim* c) {
 	return c->accel[1] * c->R[0][1] + c->accel[0] * c->R[0][0] + c->accel[2] * c->R[0][2];
+}
+
+float ai_how_long_to_cover(const CarSim* car, float d) {
+	const float v = car->speed, acc = car_forward_accel(car);
+	if (0.001f < fabsf(acc - 0.0f)) {  // DAT_8026de90 / de94
+		const float disc = v * v + (acc + acc) * d;
+		const float s = 0.0f < disc ? sqrtf(disc) : 0.0f;
+		return (s - v) / acc;
+	}
+	if (0.001f < fabsf(v - 0.0f))
+		return d / v;
+	return 99999.0f;  // DAT_8026de8c
 }
 
 // Avoidable::GetForwardAcceleration 0x80182704 over CalculateForwardAcceleration 0x80028e5c: the
@@ -3140,6 +3209,61 @@ static int hit_wall_drag_score(const AiCar* a) {
 	return a->wallContact ? 300 : -1;
 }
 
+// AIActionPickRouteToAvoidAnimation (0x800577bc..0x80057ea8): type 0x13. CalculateScore 0x80057ab0:
+// 600 (AIActionPickRouteToAvoidAnimationScore 0x803c39bc) while the FuturePoints hold a type-9
+// signpost (+0xd0) and the driver has its animation (+0x4d4). HasBeenAccomplished 0x80057af0: the
+// animation's spot is behind the car. HasFailed 0x80057ba8: never. CleanUp 0x80057e64: the
+// AnimationToAvoidInfo cleared. (GetNewDrivingLine 0x8005789c: not called on the ported paths.)
+static int pick_route_to_avoid_animation_score(const AiCar* a) {
+	return a->fp.firstType9 != -1 && a->animSet ? 600 : -1;
+}
+
+static bool pick_route_to_avoid_animation_accomplished(const AiCar* a) {
+	return tp_compare_distances(a->animDist, a->coord.dist) < 0.0f;  // DAT_8026dc70
+}
+
+// CalculatePointsToDrive 0x80057bb0: the line (a drag race's traffic lane) at full speed; stopped
+// short when the type-9 signpost was not taken and the train cannot be beaten, or the way is
+// blocked: on a driving line no new choice, on a traffic lane a race car ahead of us and across it
+// that no lane change gets round.
+static void pick_route_to_avoid_animation_points(AiCar* a, AiAction* x) {
+	const AiWorld* w = a->world;
+	x->speed = a->traffic ? 24.5865f : 1000.0f;  // vtable +0xc4: GetMaxSpeed
+	x->p3 = 2.0f;                                // DAT_8026dcd0
+	x->time = 0.0f;
+	x->useLineSpeed = !w->drag;
+	x->pointsValid = x->speedBool = x->catchUp = true;
+	bool stop = false;
+	if (a->fp.firstType9 != -1) {
+		const Signpost* sp = fp_which_signpost_was_taken(&a->fp, a->fp.firstType9);
+		x->prOnRoute = sp && sp->type == 9;
+	} else if (!x->prOnRoute && !can_beat_animation(a)) {
+		stop = true;
+	}
+	const int line = a->loc.line;  // DrivingInformation +0x38c +8
+	if (tr_is_forwards_driving_line(line)) {
+		bool side = false;
+		if (!make_new_choice(a, 2.0f, &a->choice, &x->dt, &side, true))  // r13 - 0x78f0
+			stop = true;
+	} else {
+		float sc, ht;
+		const AiAvoidable* hit = NULL;
+		if (!is_driveable(a, 2.0f, &a->choice, &x->dt, false, &sc, &hit, &ht, 0) && hit && av_is_race_car(hit) &&
+		    a->myIndex >= 0) {
+			const AiNearby* e = near_find(a, hit);
+			if (e && 0.0f < near_rel_d(a, e) && near_rel_l(a, e, line) < near_me(a)->halfL + e->halfL &&
+			    !change_traffic_lane(a, 2.0f, &a->choice, &x->dt, 0.0f < e->latVel)) {
+				stop = true;
+				build_drive_target(a, &a->choice, &x->dt, 0);
+			}
+		}
+	}
+	if (stop) {
+		x->useLineSpeed = false;
+		x->time = x->speed = 0.0f;
+	}
+}
+
 // CalculatePointsToDrive 0x80055c10: back onto the nearest traffic lane.
 static void hit_wall_drag_points(AiCar* a, AiAction* x) {
 	const AiNearby* me = a->myIndex >= 0 ? near_me(a) : NULL;
@@ -3154,7 +3278,7 @@ static void hit_wall_drag_points(AiCar* a, AiAction* x) {
 }
 
 // AIGoalWinDragRace::ChooseNewAction 0x8004ece4: GetUnstuck (as the road race's), then
-// PickRouteToAvoidAnimation (not yet: animations), HitWallDragRace, IJustGotHitDragRace (these
+// PickRouteToAvoidAnimation (lifetime -1: DAT_8026d098), HitWallDragRace, IJustGotHitDragRace (these
 // two with no type / score test, lifetime -1: DAT_8026d098), AvoidCrossTraffic, else the default
 // (CreateDefaultAction 0x8004ef0c: DriveTrafficLane, lifetime -1 (DAT_8026d09c), score 0
 // (r13 - 0x4d3c)). GetSpeedLimit 0x80062f80 is 1e9 and ThrowOutDriveTargetEveryThink 1, as the
@@ -3167,6 +3291,10 @@ static bool drag_choose_new_action(AiCar* a, AiAction* out, int curType, int min
 		const float minLife = get_min_lifetime_for_get_unstuck(a);
 		a->lastUnstuck = w->tick;
 		make_get_unstuck(out, w, 5.0f, minLife, s);
+		return true;
+	}
+	if ((s = pick_route_to_avoid_animation_score(a)) > -1) {  // 0x8004edb0
+		action_init(out, w, AI_ACTION_PICK_ROUTE_TO_AVOID_ANIMATION, -1.0f, s);
 		return true;
 	}
 	if ((s = hit_wall_drag_score(a)) > -1) {
@@ -3259,6 +3387,8 @@ static bool action_accomplished(AiCar* a, AiAction* x) {
 		return i_just_got_hit_drag_accomplished(a, x);
 	case AI_ACTION_HIT_WALL_DRAG:  // 0x80055b1c
 		return !a->wallContact;
+	case AI_ACTION_PICK_ROUTE_TO_AVOID_ANIMATION:
+		return pick_route_to_avoid_animation_accomplished(a);
 	default:  // JustDrive 0x8005153c, Draft 0x8005184c, EndOfRace 0x80055ec0
 		return false;
 	}
@@ -3283,6 +3413,8 @@ static void action_clean_up(AiCar* a, AiAction* x) {
 	} else if (x->type == AI_ACTION_GET_UNSTUCK) {  // 0x80053d8c
 		find_where_i_am(a, true);
 		pd_clear_steering_memory(&a->pd);  // PsychoDriver vtable +0xc4
+	} else if (x->type == AI_ACTION_PICK_ROUTE_TO_AVOID_ANIMATION) {  // 0x80057e64
+		a->animSet = false;  // AnimationToAvoidInfo::Clear 0x800691ac
 	} else if (x->type == AI_ACTION_END_OF_RACE) {  // 0x80055fb4
 		a->pd.ebrakeTimer = -1.0f;  // DAT_8026da70
 		a->pd.collTimer = -1.0f;
@@ -3363,6 +3495,9 @@ static void action_points(AiCar* a, AiAction* x) {
 	case AI_ACTION_HIT_WALL_DRAG:
 		hit_wall_drag_points(a, x);
 		break;
+	case AI_ACTION_PICK_ROUTE_TO_AVOID_ANIMATION:
+		pick_route_to_avoid_animation_points(a, x);
+		break;
 	case AI_ACTION_END_OF_RACE: {  // 0x80055f3c
 		bool side = false;
 		make_new_choice(a, 2.0f, &a->choice, &x->dt, &side, true);  // DAT_8026da68
@@ -3394,7 +3529,7 @@ static void goal_choose_new_action(AiCar* a, AiAction* out, int curType, int min
 		make_get_unstuck(out, w, 5.0f, minLife, s);
 		return;
 	}
-	// PickRouteToAvoidAnimation (600): not yet (animations).
+	// (PickRouteToAvoidAnimation: the drag goal's alone, above.)
 	if (curType != AI_ACTION_I_JUST_GOT_HIT && minScore <= 400) {  // AIActionIJustGotHitScore 0x803c39a0
 		const AiAvoidable* hit = NULL;
 		if ((s = i_just_got_hit_score(a, &hit)) > -1) {
@@ -4796,6 +4931,7 @@ const char* ai_action_name(int type) {
 	case AI_ACTION_I_JUST_GOT_HIT: return "gothit";
 	case AI_ACTION_I_JUST_GOT_HIT_DRAG: return "gothitdrag";
 	case AI_ACTION_HIT_WALL_DRAG: return "hitwalldrag";
+	case AI_ACTION_PICK_ROUTE_TO_AVOID_ANIMATION: return "avoidtrain";
 	case AI_ACTION_DRIVE_TRAFFIC_LANE: return "lane";
 	case AI_ACTION_GET_UNSTUCK: return "getunstuck";
 	case AI_ACTION_ACCIDENT_RECOVERY: return "accident";

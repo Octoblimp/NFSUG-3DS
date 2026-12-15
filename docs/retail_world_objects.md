@@ -108,9 +108,14 @@ are TRACKB chunk 0x36003 (0x20 each: +4 type, +8 data, +0xC direction bits, +0x1
 
 `tools/worldobj_pack.py` -> `TRACKS/<stream>/PROPS.BIN` (models baked like scene_pack.py's, the
 anims sampled per frame); `worldobj.c` reads the records and the 0x10009 / 0x10006 triggers from
-the race's TRACKB and runs sections 2..4. PORT: the train starts at its own speed when the player
-enters the trigger (no arrival timing); triggers fire once as the car enters; no collision; drawn
-to 600 m. The plane's flyover (section 5) is ambstream.c's ID 4: `IsInsideMinDistance 0x80145b8c`
+the race's TRACKB and runs sections 2..4. The train's trigger is asked every frame the player's car
+(its position + velocity x 0.15) is in it: racescene.c's train_trigger_events times the start from
+the car's ETA to the crossing (the engine's track distance at frame 52) less the lane's lead
+((lane - 11) x 0.15 + 1.2 s), as section 4. On track 1201 the trigger is reached only in reverse,
+just past the start. The AI's AIActionPickRouteToAvoidAnimation (aidriver.c) is ported too; the PC
+data's one type-9 signpost (route 9 point 14 -> route 11, frames 45 / 56) is a forwards one, which
+the drag never brings near the train. PORT: the plane's trigger fires once as the car enters; no
+collision; drawn to 600 m. The plane's flyover (section 5) is ambstream.c's ID 4: `IsInsideMinDistance 0x80145b8c`
 compares the listener's distance to the plane (SoundObject::Update 0x8014be5c follows the
 WorldObject) with st3DMCTL_PlaneSndObj_0 0x802c2610 +0x58, 150 m. The trolley's sound object is
 ugengine_trolleys (worldobj_sounding gives its position and velocity), with these differences:

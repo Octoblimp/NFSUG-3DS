@@ -53,6 +53,8 @@ enum {
 	AI_ACTION_ACCIDENT_RECOVERY = 14,
 	AI_ACTION_END_OF_RACE = 17,
 	AI_ACTION_OBEY_INTERSECTIONS = 0x12,  // AIActionObeyTrafficIntersections (a traffic car's)
+	AI_ACTION_PICK_ROUTE_TO_AVOID_ANIMATION = 0x13,  // AIActionPickRouteToAvoidAnimation (a drag
+	                                                 // racer's, the train on track 1201)
 	AI_ACTION_CHOOSE = 0x14  // "let the goal choose" (AICarController +0x3f4's idle value)
 };
 
@@ -84,10 +86,19 @@ typedef struct AiAvoidable {
 	DriveTarget dt;            // +0x8: Update 0x80182590's prediction of where it will drive
 } AiAvoidable;
 
+// An AnimationMover's CAnimCtrl (worldobj.c WoAnimState): IsPlaying, the frame (+0x64), the last
+// frame (+0x60) and the speed (+0x5c).
+typedef struct {
+	bool playing;
+	float frame, end, speed;
+} AiAnimState;
+
 // What the AI reads off the race and the world (all PORT: retail reads globals).
 typedef struct {
 	uint32_t tick;           // the WorldTimer, ticks (r13 - 0x5508)
 	uint32_t raceStartTick;  // TheRaceStartTick / Race +0x10: 0 or 0x7fffffff while not started
+	int shortcutSecs;        // the race's TrackInfo (r13 - 0x7a0c) +0xb8: the seconds of race
+	                         // before a racer may take a signpost; -1 (0xffff) the grace period
 	int frame;               // eFrameCounter (r13 - 0x6878): the think round robin
 	int direction;           // the race direction (DAT_802f56dc): 0 forwards, 1 backwards
 	bool canStart;           // Race::CanAICarsStartDriving 0x80037524 (the GO)
@@ -116,6 +127,14 @@ typedef struct {
 	float playerSpeed;       // its Car +0x3d0, m/s
 	float playerSpeedRatio;  // Player::GetSpeedRatio 0x80031bd4: Player +0xa8's mean
 	float playerWeight;      // TheRaceParameters +0x12c[player] (InitWithDefaults 0x80033128: 1)
+	// The world's AnimationMover a type-9 signpost names (+0x14: the drag tracks' train engine,
+	// WorldEntity 0x24cebc53), set by the caller each frame (worldobj.c). trainOn false: none.
+	bool trainOn;
+	uint32_t trainEntity;    // its WorldEntity id
+	AiAnimState trainEngine; // the engine's AnimationMover
+	AiAnimState trainTail;   // TrainEngine +0x94's (the first TrainCar)
+	float trainDelay;        // the engine's AnimationMover +0x58
+	float (*trainDatAtFrame)(float frame);  // AnimationMover::GetDATAtFrame 0x80181e30
 } AiWorld;
 
 // AIAction (0x1ec..0x1f4 bytes: AIPlan +0..+0x10, the DriveTarget at +0x14).
@@ -162,6 +181,8 @@ typedef struct {
 	struct TrafficIntersection* oiInter;  // +0x1e8: the intersection ahead
 	bool oiStopped;    // +0x1ec: came to a stop at it (MustStopBeforeProceeding then lets it go)
 	int oiWay;         // +0x1f0: DecideWayToProceed's eIntersectionWayToProceed (unused retail)
+	// PickRouteToAvoidAnimation.
+	bool prOnRoute;    // +0x1e8: the FuturePoints took the type-9 signpost
 } AiAction;
 
 // NearbyAvoidable (0x38 bytes): one car around, relative to the FuturePoints.
@@ -223,6 +244,11 @@ typedef struct AiCar {
 	int forced;              // +0x3f4: an action to switch to at the next InterruptAction
 	uint32_t sticky[8];      // CarController +0x8: the sticky signpost decisions
 	int signpostChosen;      // AIDriver +0x478: a type-2 signpost it will take, -1 none
+	// AnimationToAvoidInfo (AIDriver +0x4d4; SetAnimation 0x800690e8, Clear 0x800691ac).
+	bool animSet;            // +0x4d4: the entity (non-NULL)
+	float animDist;          // +0x4d8: GetDATAtFrame(animFrame1)
+	float animFrame1;        // +0x4dc: the signpost's +0x18 (the engine reaches the crossing)
+	float animFrame2;        // +0x4e0: its +0x1c (the tail has passed it)
 	int crossedTimer;        // +0x47c: ticks after crossing a signpost +8 == 1 (Timer)
 	int offsetIndex;         // +0x404: the random point offset for the line speed
 	uint32_t offsetTick;     // +0x400
@@ -304,6 +330,11 @@ void ai_just_reset(AiCar* a);
 // One frame: AIDriver::Think 0x800682bc (the controller's think on its round-robin frame), then
 // PsychoDriver::Drive 0x80063b50, then the controls into the CarSim (pd_apply).
 void ai_step(AiCar* a, float dt);
+
+// HowLongForThisCarToCoverThisDistance 0x8005a28c: the seconds to cover `d` m at the car's speed
+// (Car +0x3d0) and forward acceleration (Car::GetForwardAcceleration 0x80028f40); 99999 when
+// neither moves it.
+float ai_how_long_to_cover(const CarSim* car, float d);
 // Car::UpdateHeadlightsAndHorn 0x80027d90 (Car::FinishMovement, every frame, any car but a
 // human's): brightLights and hornOn from the last HonkAndOrBlinkHeadlights.
 void ai_update_headlights_and_horn(AiCar* a);

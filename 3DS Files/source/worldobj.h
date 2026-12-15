@@ -35,5 +35,24 @@ bool worldobj_plane_pos(float out[3]);
 // The objects whose WorldObjectInfo +0x6c SoundHash is bStringHash(soundName) (e.g.
 // "TrolleySoundObject"): their positions and velocities (m/s) this frame. Returns how many.
 int worldobj_sounding(const char* soundName, float pos[][3], float vel[][3], int max);
+// The drag tracks' train: its TrainEngine (XO_Train_EngineA_1b_3001, WorldEntity 0x24cebc53)
+// and its first TrainCar (TrainEngine +0x94, the tail: AddTrainCar 0x80183f44). Each one's
+// AnimationMover: IsPlaying 0x80181ec8 (CAnimCtrl +0x34 & 0x80 clear), the frame (+0x64), the last
+// frame (+0x60) and the speed (+0x5c). False with no train.
+typedef struct {
+	bool playing;
+	float frame, end, speed;
+} WoAnimState;
+bool worldobj_train(WoAnimState* engine, WoAnimState* tail);
+// AnimationMover::GetWorldPositionAtFrame 0x80181d98 on the engine.
+bool worldobj_train_engine_pos_at(float frame, float out[3]);
+// The engine's AnimationMover +0x58 (ctor: 99999): the seconds until Car::TriggerEvents means to
+// start the train.
+float worldobj_train_delay(void);
+void worldobj_train_set_delay(float s);
+// True while the player's car is in the train's trigger (0x10006) this frame.
+bool worldobj_train_triggered(void);
+// TrainEngine::SetTrainInMotion 0x80183f94: every TrainCar and the engine play.
+void worldobj_train_start(void);
 // For the log: objects loaded / drawn last frame.
 void worldobj_stats(int* loaded, int* drawn);
