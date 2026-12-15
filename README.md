@@ -6,18 +6,27 @@ the PC's `Speed.exe` and reimplemented in C, with the GameCube release's debug s
 to its names and structure. It plays from your own PC copy's files, which a PC app converts and
 copies to the SD card. No game data comes with it. A sibling of NFSHP2-3DS and NFSU2-3DS.
 
-**Version 1.0.0.** The whole game is in. It has the boot movies and the front end, profiles
-and saves (compatible with the PC's), the Go Underground career, and Quick Race in every mode
-(circuit, sprint, lap knockout, drag, drift and free run) with opponents and traffic. It also has
-the visual and performance garages, the PC's graphics settings, stereoscopic 3D, local wireless
-races for up to four consoles, remappable controls and mod support.
+What you get is the PC game:
+
+- **Go Underground:** the full career, with its story movies, events, tournaments, rewards,
+  magazine covers and car trade-ins.
+- **Quick Race:** every mode (circuit, sprint, lap knockout, drag, drift and free run), with AI
+  opponents and traffic.
+- **The garage:** visual customization (body kits, rims, paint, vinyls, decals, neon and more)
+  and performance upgrades, shown on your car in 3D.
+- **The rest of the game:** the boot movies, the race intro scenes, EA TRAX and speech, and the
+  PC's profiles and saves (a PC save carries over as it is).
+- **Graphics and controls:** the PC's graphics settings and stereoscopic 3D, with a 30 FPS lock
+  when a race can hold it. You can remap the racing buttons.
+- **Local wireless races** for up to four New 3DS consoles, and support for PC mods.
 
 ## What you need
 
 - A New Nintendo 3DS, New 3DS XL or New 2DS XL with custom firmware. The original 3DS and 2DS
   are not supported: the game says so and exits.
-- The 3DS's **DSP firmware** dumped to `sdmc:/3ds/dspfirm.cdc` (for both the CIA and the
-  `.3dsx`), for the sound. From the Rosalina menu (L + D-Pad Down + SELECT): Miscellaneous
+- The 3DS's **DSP firmware** dumped to `sdmc:/dspfirm.cdc` for the CIA, or
+  `sdmc:/3ds/dspfirm.cdc` for the `.3dsx`, for the sound. Either game looks in the other place
+  too. From the Rosalina menu (L + D-Pad Down + SELECT): Miscellaneous
   options > Dump DSP firmware. Without it the game runs silent.
 - **Your own PC copy** of Need for Speed: Underground, installed (the folder `Speed.exe` is in).
   No game data ships with this port.
@@ -196,4 +205,4 @@ the code alone: the game, its data and its art stay Electronic Arts'. The vendor
 
 ## AI Disclosure
 
-Claude Opus 5.5 and Claude Fable 5.2 were used to help make this project possible. Specifically, they decompiled the game in full and ported it to the 3DS, and helped me debug in Azahar, then I tested it by myself on real hardware (on a New Nintendo 3DS XL).
+Claude Opus 5.5 was used to help make this project possible. Specifically, it decompiled the game in full and ported it to the 3DS, and helped me debug in Azahar, then I tested it by myself on real hardware (on a New Nintendo 3DS XL).

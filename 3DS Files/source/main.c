@@ -25410,12 +25410,12 @@ int main(int argc, char** argv) {
 	// before the first asset is read; the fopen / stat wraps do the rest.
 	modfs_init(g_gameDir, g_modsSet ? g_mods : NULL, mlog);
 	testinput_enable_if_present(); // PORT test hook: the Azahar scripts create /nfsug_keys.txt
-	// NDSP (audio.c, from NFSU2-3DS). Without sdmc:/3ds/dspfirm.cdc it stays off and every sound
+	// NDSP (audio.c, from NFSU2-3DS). Without the DSP firmware (sdmc:/3ds/dspfirm.cdc for the .3dsx, sdmc:/dspfirm.cdc for the CIA) it stays off and every sound
 	// call is a no-op, so the game runs silent.
 	if (audioInit())
 		ulog("audio: NDSP up");
 	else
-		ulog("audio: no DSP (sdmc:/3ds/dspfirm.cdc missing, or ndspInit failed) -- silent");
+		ulog("audio: no DSP (no dspfirm.cdc, or ndspInit failed) -- silent");
 	opt_apply_volumes();  // the profile's cAudioSettings (EAXSound::UpdateVolumes)
 	{
 		// The PC save dir is "%APPDATA%\NFS Underground\"; here it is under the GameDir
