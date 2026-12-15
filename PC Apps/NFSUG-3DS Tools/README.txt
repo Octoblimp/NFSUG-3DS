@@ -4,6 +4,19 @@ NFSUG-3DS PC apps
 Two programs that make the files the 3DS port of Need for Speed Underground
 reads, from your own PC copy of the game. Nothing else needs installing.
 
+Quick start:
+
+  1. Put the 3DS's SD card in the PC.
+  2. Run "NFSUG-3DS Data Setup". For the PC game, pick the folder Speed.exe
+     is in. For the data folder, pick <SD>/NFSUG (for the .3dsx build:
+     <SD>/3ds/NFSUG).
+  3. Click "Set up / update" and wait for it to finish (a few minutes the
+     first time, about 2.2 GB).
+  4. Install NFSUG-3DS.cia on the 3DS and start the game.
+
+Settings (the data folder, mods, the frame lock, the debug log) go in
+nfsug_config.txt; README.md in the project lists them.
+
   NFSUG-3DS Data Setup   Makes the game data folder from the PC game's folder
                          (the one Speed.exe is in). Copy the folder it makes
                          to the 3DS's SD card as /NFSUG (the CIA) or

@@ -238,6 +238,9 @@ static int g_dbgTrackDir = -1;
 static int g_dbgHudCar;
 static float g_dbgCountdownStep;
 static float g_dbgStereo;  // DebugStereo= (test hook, #81): the 3D slider's value in races
+// DebugLogging=1 writes sdmc:/nfsug_debug.txt (dbglog.h). Off by default for release (1.0.0):
+// with no line, or 0, nothing is written to the card.
+static bool g_debugLogging;
 // PORT (#80): FrameLock= the race's frame-rate lock, 30 (the default) or 0 (off: every vblank).
 static int g_frameLock = 30;
 // PORT, a setting (the user, 2026-11-14: "make the map just show the full map", as a UG1
@@ -473,6 +476,8 @@ static void load_config(int argc, char** argv) {
 			}
 		} else if (!strncasecmp(line, "DebugStereo=", 12)) {
 			g_dbgStereo = (float)atof(line + 12);
+		} else if (!strncasecmp(line, "DebugLogging=", 13)) {
+			g_debugLogging = atoi(line + 13) != 0;
 		} else if (!strncasecmp(line, "FrameLock=", 10)) {
 			g_frameLock = atoi(line + 10) > 0 ? 30 : 0;
 			ulog("config: FrameLock=%d (the race's frame-rate lock)", g_frameLock);
@@ -25324,8 +25329,7 @@ int main(int argc, char** argv) {
 	gfxInitDefault();
 	osSetSpeedupEnable(true);
 	aptHook(&s_aptCookie, apt_hook, NULL);
-	dbglog_init();
-	dbglog_start(true);
+	dbglog_init();  // lines wait in RAM until load_config says whether DebugLogging is on
 	ulog("NFSUG-3DS build %s", g_buildStamp);
 	ulog("heaps: grant %lu KB (%lu used at launch), linear %lu KB (asked %lu, %lu tries), malloc %lu KB (asked %lu, "
 	     "%lu tries)", (unsigned long)(g_heapInfo.commitMax >> 10), (unsigned long)(g_heapInfo.commitUsed >> 10),
@@ -25356,6 +25360,7 @@ int main(int argc, char** argv) {
 	// The config is read before the GPU comes up: it only reads files, and the wireless soak below
 	// takes the top screen as a text console in place of the game.
 	load_config(argc, argv);
+	dbglog_start(g_debugLogging);
 	// The local wireless link's soak (#96a, wirelesstest.h, from NFSU2-3DS #321a), in place of the
 	// game: "WirelessTest=1" hosts, "2" joins.
 	if (g_wirelessTest == 1 || g_wirelessTest == 2) {
@@ -25413,6 +25418,14 @@ int main(int argc, char** argv) {
 		ulog("audio: no DSP (sdmc:/3ds/dspfirm.cdc missing, or ndspInit failed) -- silent");
 	opt_apply_volumes();  // the profile's cAudioSettings (EAXSound::UpdateVolumes)
 	{
+		// The PC save dir is "%APPDATA%\NFS Underground\"; here it is under the GameDir
+		// (pcprofile.h), so a PC Profiles.usr copies straight in. Set before display_boot_res
+		// reads BOOTRES.TXT from it (it read the default /3ds/NFSUG for the CIA's /NFSUG).
+		char dir[300];
+		game_path(dir, sizeof(dir), "SAVE/NFS Underground");
+		pcprof_set_dir(dir);
+	}
+	{
 		// The front-end's common sounds (EAXCommon's bank; fesound.h).
 		char abk[300];
 		game_path(abk, sizeof(abk), "SOUND/GLOBAL/FE_COMMON_MB.ABK");
@@ -25440,13 +25453,6 @@ int main(int argc, char** argv) {
 		game_path(abk, sizeof(abk), "SOUND/STRMBANK/STRM_SPECIALSTREAM_MB.ABK");
 		game_path(ast, sizeof(ast), "SNDSTREAMS/STRM_SPECIALSTREAM_MB.AST");
 		ambstream_special_init(abk, ast);
-	}
-	{
-		// The PC save dir is "%APPDATA%\NFS Underground\"; here it is under the GameDir
-		// (pcprofile.h), so a PC Profiles.usr copies straight in.
-		char dir[300];
-		game_path(dir, sizeof(dir), "SAVE/NFS Underground");
-		pcprof_set_dir(dir);
 	}
 	load_retail_order();
 	ld_frame();

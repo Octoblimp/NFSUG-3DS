@@ -3,43 +3,73 @@
 A port of the PC version of *Need for Speed: Underground* (2003) to the New Nintendo 3DS,
 rebuilt from the GameCube version's debug symbols. A sibling of NFSHP2-3DS and NFSU2-3DS.
 
-**Work in progress.** The boot movies, the front end, profiles and saves, and Quick Race
-(circuit, sprint, drag and drift, with opponents and traffic) run. The career is not finished
-yet.
+**Version 1.0.0.** The whole game is in. It has the boot movies and the front end, profiles
+and saves (compatible with the PC's), the Go Underground career, and Quick Race in every mode
+(circuit, sprint, lap knockout, drag, drift and free run) with opponents and traffic. It also has
+the visual and performance garages, the PC's graphics settings, stereoscopic 3D, local wireless
+races for up to four consoles, remappable controls and mod support.
 
 ## What you need
 
-- A New Nintendo 3DS / New 2DS XL with custom firmware (an original 3DS is not supported).
+- A New Nintendo 3DS, New 3DS XL or New 2DS XL with custom firmware. The original 3DS and 2DS
+  are not supported: the game says so and exits.
 - Your own copy of the PC game. No game data ships with this port.
+- About 2.2 GB free on the SD card.
 
 ## Installing
 
 1. Install `NFSUG-3DS.cia` with FBI (or another CIA installer). The `.3dsx` build runs from
    the Homebrew Launcher instead.
-2. Make the game's data from your own PC copy with **NFSUG-3DS Data Setup** (Windows, no
-   Python needed: `PC Apps/NFSUG-3DS Tools/`). Pick the PC game's folder (the one `Speed.exe`
-   is in) and the data folder, `E:/NFSUG` with `E:` the SD card (`E:/3ds/NFSUG` for the
-   `.3dsx`), then **Set up / update**. It copies only the files the port reads and bakes the
-   packs it makes from them (about 2.2 GB, a few minutes the first time; later runs redo only
-   what changed). **Check what is out of date** says what a run would do and changes nothing.
-   It never copies the PC game's `SAVE` or `scripts` folders, and if anything fails the end of
-   the log lists it. `PC Apps/NFSUG-3DS Tools/README.txt` has the command line and the Mod
-   Packer.
-
-   With Python 3 (tested on 3.13; `pip install numpy capstone`), the same from the command line on any
-   system:
-
-   ```
-   python tools/stage.py --pc "<PC game folder>" --gamedir E:/NFSUG
-   python tools/stage.py --pc "<PC game folder>" --gamedir E:/NFSUG --list
-   ```
-
-   (`--pc` defaults to `PC Files/` in this repository; `--prune` also deletes old packs the
-   port no longer reads, never `SAVE` or `mods`.)
+2. Make the game's data from your own PC copy with **NFSUG-3DS Data Setup** (see below).
 3. Put the SD card back and start the game from the HOME Menu.
 
-If the game crashes, a crash report needs the Luma3DS dump (`/luma/dumps/arm11/`) and
-`nfsug_debug.txt` from the SD card's root.
+### NFSUG-3DS Data Setup (Windows, no Python needed)
+
+It's in `PC Apps/NFSUG-3DS Tools/`.
+
+1. Run `NFSUG-3DS Data Setup.exe`.
+2. For the PC game, pick the folder `Speed.exe` is in.
+3. For the data folder, pick `E:/NFSUG`, where `E:` is the SD card. For the `.3dsx`, pick
+   `E:/3ds/NFSUG`. You can also pick a folder on the PC and copy it to the SD card afterwards.
+4. Click **Set up / update**. It copies only the files the port reads and builds the 3DS packs
+   from them. The first run takes a few minutes; later runs redo only what changed.
+
+**Check what is out of date** shows what a run would do, without changing anything. Data Setup
+never copies the PC game's `SAVE` or `scripts` folders. If anything fails, the end of the log
+lists it. Leave `nfsug_setup.json` in the data folder: it records what has been built.
+
+The same work from the command line:
+
+```
+nfsug-3ds setup --pc "<PC game folder>" --gamedir "E:/NFSUG"
+nfsug-3ds setup --pc "<PC game folder>" --gamedir "E:/NFSUG" --list
+nfsug-3ds setup --help
+```
+
+`--list` is the same as **Check what is out of date**. `--prune` also deletes old packs the
+port no longer reads, only inside the folders Data Setup writes (never `SAVE` or `mods`).
+
+With Python 3.10+ (`pip install numpy capstone`), the same works on any system, without the
+exe:
+
+```
+python tools/stage.py --pc "<PC game folder>" --gamedir E:/NFSUG
+```
+
+## Mods
+
+**NFSUG-3DS Mod Packer** (`PC Apps/NFSUG-3DS Tools/NFSUG-3DS Mod Packer.exe`) turns a PC mod
+into a 3DS mod. A PC mod is a folder laid out like the game's, for example
+`<mod>/CARS/SKYLINE/TEXTURES.BIN`. Run Data Setup first, then pick the mod's folder, the PC
+game's folder and the data folder. The mod goes into `<data folder>/mods/<name>`, and the game
+loads it over the stock files.
+
+Every mod in `mods/` loads, in name order. A `Mods=` line in the config file picks which ones
+load, and in what order (see below). From the command line:
+
+```
+nfsug-3ds mods --mod "<mod folder>" --pc "<PC game folder>" --gamedir "E:/NFSUG"
+```
 
 ## Controls
 
@@ -61,25 +91,76 @@ Racing:
 
 Menus: the D-pad or Circle Pad moves, A selects, B goes back, and ZL shows the screen's help.
 
-You can remap the racing buttons under Options > Controller > Controller Setup. Each action
-has a primary and a secondary button. Pick a cell and press A, then press the new button
-(START cancels). X clears a cell, Y puts the defaults back, and B saves and goes back. A button
-does only one job: giving it to a new action leaves its old action "Not Used". The Circle Pad
-always steers and START always pauses. The bindings are saved per profile as
-`<profile>.controls` in the save folder; delete that file to get the defaults back. Menus keep
-the buttons above whatever you remap.
+You can remap the racing buttons under Options > Controller > Controller Setup. Each action has
+a primary and a secondary button:
+
+- Pick a cell and press A, then press the new button. START cancels.
+- X clears a cell, Y puts the defaults back, and B saves and goes back.
+
+A button does only one job, so giving it to a new action leaves its old action "Not Used". The
+Circle Pad always steers and START always pauses. The menus keep their own buttons, whatever you
+remap. The bindings are saved per profile as `<profile>.controls` in the save folder. Delete
+that file to get the defaults back.
+
+## Local wireless races
+
+Up to four New 3DS consoles, each with its own copy of the game and the data, can race over local
+wireless. There is no internet play. Choose LOCAL MULTIPLAYER on the main menu, then:
+
+1. Each player picks a car under SELECT CAR.
+2. One player opens UNRANKED GAME and presses SELECT or X to create a room. The others open
+   UNRANKED GAME too and join that room with A.
+3. In the room, SELECT or X creates a game; you pick its mode and track on the Quick Race
+   screens.
+4. The others choose Join Game, and the player who created the game chooses Start Game.
+
+## 3D and graphics
+
+Options > Display has the PC's graphics settings, the top screen's resolution and the 3D
+settings. The 3D settings are on / off, Into Screen or Pop Out, depth, focus and HUD depth. The
+settings are kept per profile.
+
+When a race can hold 30 FPS, the game locks to 30 FPS so motion stays even. The highest
+graphics settings can't hold 30 FPS on the New 3DS; there the game runs unlocked at about 17-20
+FPS. Lower the settings for a steady 30.
 
 ## The config file
 
-`nfsug_config.txt` (beside the `.3dsx`, or at the SD root for the CIA) names `GameDir`, the
-folder holding the data made from your PC game by the setup tool. It defaults to
-`/3ds/NFSUG` for the `.3dsx` and `/NFSUG` for the CIA.
+`nfsug_config.txt` is optional; without it the game uses the defaults. For the CIA, it goes at
+the SD card's root (`sdmc:/nfsug_config.txt`). For the `.3dsx`, it goes beside the `.3dsx`
+(for example `sdmc:/3ds/nfsug_config.txt`). It has one `Name=value` setting per line:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `GameDir=` | `/NFSUG` (CIA), `/3ds/NFSUG` (`.3dsx`) | The data folder Data Setup made. |
+| `Mods=` | every mod | `Mods=a,b` loads only those mods, `a` first. `Mods=off` loads none. |
+| `FrameLock=` | `30` | `FrameLock=0` turns the 30 FPS lock off: races run as fast as they can. |
+| `FullTrackMap=` | `0` | `FullTrackMap=1` makes the HUD's track map show the whole track, north up. |
+| `DebugLogging=` | `0` (off) | `DebugLogging=1` writes a debug log to `sdmc:/nfsug_debug.txt`. |
+
+For example:
+
+```
+GameDir=/NFSUG
+Mods=off
+DebugLogging=1
+```
+
+Debug logging is off by default, so the game writes nothing to the SD card except your saves.
+Turn it on only to report a problem. The log reuses the same file each run instead of growing
+it. Delete the file to get the space back.
 
 ## Saves
 
 Profiles are kept in `<GameDir>/SAVE/NFS Underground/` in the PC game's own format, so a PC
-save carries over as it is: copy the files from `%APPDATA%\NFS Underground\` on the PC
-(`Profiles.usr` and each `<name>_autosave.ugd`) into that folder.
+save carries over as it is. Copy `Profiles.usr` and each `<name>_autosave.ugd` from
+`%APPDATA%\NFS Underground\` on the PC into that folder.
+
+## Reporting a crash
+
+1. Add `DebugLogging=1` to the config file.
+2. Make the crash happen again.
+3. Send the Luma3DS dump (`/luma/dumps/arm11/`) and `nfsug_debug.txt` from the SD card's root.
 
 ## Building from source
 
@@ -88,6 +169,9 @@ Needs devkitPro (devkitARM, libctru, citro3d, citro2d) and Python 3.
 ```
 powershell -ExecutionPolicy Bypass -File tools/build_cia.ps1
 ```
+
+`python tools/build_apps.py` rebuilds the PC apps in `PC Apps/NFSUG-3DS Tools/` (needs
+PyInstaller).
 
 ## About
 
