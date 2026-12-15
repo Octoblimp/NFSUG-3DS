@@ -16479,6 +16479,9 @@ static bool post_open_results(void) {
 	return true;
 }
 
+static int ug_current_event(void);
+static bool ug_is_magazine_event(const u8* d);
+
 static bool post_open_menu(void) {
 	g_layer = IG_LAYER;
 	if (!load_screen("PostRaceMenu.fng")) {
@@ -16514,9 +16517,13 @@ static bool post_open_menu(void) {
 			fes_set_script(&g_fes, tb, fe_hash_upper(init), true);
 	} else if (g_postCareerKind >= 0) {
 		// Mode 1, not a tournament (Setup 0x800a6b40): {3, 0x2E4350C6 (Quit), View Stats, Restart};
-		// 0x3D82312B (Continue) when won and a Junkman / Samantha event. PORT: IsMagazineEvent and
-		// AreThereTaskMagazinesWonButNotViewed (magazines) not yet.
-		const bool cont = post_career_won() && (g_postCareerKind == 2 || g_postCareerKind == 3);
+		// 0x3D82312B (Continue) when won and a Junkman / Samantha event, a magazine event
+		// (IsMagazineEvent 0x800b8520), or with task magazines won and not viewed
+		// (AreThereTaskMagazinesWonButNotViewed 0x80129330) outside major mode 8.
+		const u8* d = career_event_desc(ug_current_event());
+		const bool cont = post_career_won() &&
+		                  (g_postCareerKind == 2 || g_postCareerKind == 3 || (d && ug_is_magazine_event(d)) ||
+		                   (mag_task_won_not_viewed(g_userProfile.state + UP_S_CAREER) && g_majorMode != 8));
 		k_label[0] = cont ? 0x3D82312Bu : 0x2E4350C6u;
 	}
 	for (int n = 0; n < s_post.count; n++) {
@@ -17081,6 +17088,8 @@ static void post_menu_click(int n) {
 			text = post_career_won() && (g_postCareerKind == 2 || g_postCareerKind == 3) ? 0x91E8B718u
 			     : s_tourn.active && !post_career_won()                                     ? 0x0A1048ABu
 			                                                                                 : 0xFA1FE73Bu;
+		else if (g_qrRaceType == QR_TOURNAMENT && !post_career_won())  // 0x800a72e8: race type 4 not won
+			text = 0x06108E9Fu;
 		const DialogConfig c = { text, 0x639u, 0x7E9CCC8Fu, 0x541389E5u, 0, 0, DLG_BUTTON2 };
 		dialog_open("MU_PostRaceConfirm.fng", &c, NULL);
 	} else if (n == 1) {  // ViewStats 0x800dd51c: +0x54 unless back (+0x40) is set
