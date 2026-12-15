@@ -866,7 +866,7 @@ static void s_link(void)
     // A hello from a place still held: a new console came into it before
     // the old was seen gone.
     {
-        char nm[LAN_NAME_MAX] = "Again";
+        char nm[LAN_NAME_MAX + LAN_VERSION_BYTES] = "Again";  // version 0.0.0
         f_send(&F[2], 0, LAN_MSG_HELLO, nm, sizeof nm);
     }
     frames(3, 16);
@@ -901,6 +901,59 @@ static void s_link(void)
         FAULT("the server not told its network went");
 }
 
+// A console of another game version is refused (1.0.0): never in the
+// lists, told the server's version, and off the network; the same version
+// still gets in.
+static void s_version(void)
+{
+    LanServer s[LAN_SCAN_MAX];
+    const LanEvent *e;
+    int n;
+
+    reset();
+    lanlobby_set_version(&L[0], 1, 0, 0);
+    lanlobby_set_version(&L[1], 1, 0, 0);
+    lanlobby_set_version(&L[2], 1, 0, 1);
+    if (!lanlobby_host(&L[0], NAMES[0], now))
+        FAULT("host failed");
+    clear_events();
+    n = lanlobby_scan(&L[2], s, LAN_SCAN_MAX);
+    if (n != 1 || !lanlobby_join_server(&L[2], s[0].scanIndex, NAMES[2], now))
+        FAULT("console 2 could not join the network");
+    frames(4, 16);
+    e = saw(2, LAN_EV_VERSION);
+    if (!e)
+        FAULT("console 2 (1.0.1) not refused by a 1.0.0 server");
+    if (saw(2, LAN_EV_SERVER_UP))
+        FAULT("console 2 welcomed though refused");
+    if (L[2].serverVersion[0] != 1 || L[2].serverVersion[1] != 0 || L[2].serverVersion[2] != 0)
+        FAULT("console 2 told version %d.%d.%d", L[2].serverVersion[0],
+              L[2].serverVersion[1], L[2].serverVersion[2]);
+    if (L[2].on)
+        FAULT("console 2 still on the network after its refusal");
+    if (L[0].present & (1u << 1) || L[0].present & (1u << 2) || L[0].name[1][0])
+        FAULT("the refused console is in the server's lists (present %02x)", L[0].present);
+
+    // The same version gets in.
+    n = lanlobby_scan(&L[1], s, LAN_SCAN_MAX);
+    if (n != 1 || !lanlobby_join_server(&L[1], s[0].scanIndex, NAMES[1], now))
+        FAULT("console 1 could not join the network");
+    frames(4, 16);
+    if (!saw(1, LAN_EV_SERVER_UP) || saw(1, LAN_EV_VERSION) || L[1].self < 0)
+        FAULT("console 1 (1.0.0) not welcomed by a 1.0.0 server");
+
+    // A hello with no version at all (a build before 1.0.0) is refused.
+    {
+        char nm[LAN_NAME_MAX] = "Old";
+        F[3].up = 1;
+        f_join(&F[3], 0);
+        f_send(&F[3], 0, LAN_MSG_HELLO, nm, sizeof nm);
+    }
+    frames(3, 16);
+    if (L[0].present & (1u << 3))
+        FAULT("a hello with no version let in");
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && strcmp(argv[1], "-v") == 0;
@@ -917,6 +970,7 @@ int main(int argc, char **argv)
     printf("names\n");           s_names();
     printf("rides\n");           s_rides();
     printf("link\n");            s_link();
+    printf("version\n");         s_version();
     printf("faults %d\n", faults);
     return 0;
 }

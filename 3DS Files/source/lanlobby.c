@@ -8,7 +8,8 @@
 #include <string.h>
 
 #define APPDATA_TAG     'L'
-#define APPDATA_VERSION 1
+#define APPDATA_VERSION 2   // 2: the hello carries the game version (1.0.0); builds
+                            // before it neither list these rooms nor are listed
 #define APPDATA_SIZE    (2 + LAN_NAME_MAX)   // tag, version, the server's name
 
 #define NAMES_SIZE (1 + LAN_CONSOLES * LAN_NAME_MAX + LAN_CONSOLES * 4)   // present, names, rides
@@ -427,6 +428,20 @@ static void server_handle(LanLobby *L, int from, uint8_t type,
     case LAN_MSG_HELLO: {
         uint8_t b[1 + LAN_NAME_MAX];
         char    nm[LAN_NAME_MAX + 1];
+        if (n < LAN_NAME_MAX + LAN_VERSION_BYTES ||
+            memcmp(d + LAN_NAME_MAX, L->version, LAN_VERSION_BYTES) != 0) {
+            // Another version of the game: refused, and never in the lists.
+            if (L->present & (1u << from))
+                server_console_gone(L, from);
+            send_to(L, from, LAN_MSG_VERSION, L->version, LAN_VERSION_BYTES);
+            if (n >= LAN_NAME_MAX + LAN_VERSION_BYTES)
+                logf_(L, "lan: console %d refused: version %d.%d.%d, not %d.%d.%d", from,
+                      d[LAN_NAME_MAX], d[LAN_NAME_MAX + 1], d[LAN_NAME_MAX + 2],
+                      L->version[0], L->version[1], L->version[2]);
+            else
+                logf_(L, "lan: console %d refused: no version in its hello", from);
+            break;
+        }
         if (L->present & (1u << from))          // its place taken again
             server_console_gone(L, from);
         memset(nm, 0, sizeof nm);
@@ -655,6 +670,15 @@ static void client_handle(LanLobby *L, uint8_t type, const uint8_t *d, size_t n)
         logf_(L, "lan: welcomed by %s as console %d", L->serverName, L->self);
         push_event(L, LAN_EV_SERVER_UP, 0, LAN_OK);
         break;
+    case LAN_MSG_VERSION:
+        if (n < LAN_VERSION_BYTES || L->self >= 0)
+            break;                              // only before the welcome
+        memcpy(L->serverVersion, d, LAN_VERSION_BYTES);
+        logf_(L, "lan: refused by the server: it runs %d.%d.%d, this console %d.%d.%d",
+              d[0], d[1], d[2], L->version[0], L->version[1], L->version[2]);
+        lanlobby_leave_server(L);               // off the network: no welcome comes
+        push_event(L, LAN_EV_VERSION, 0, LAN_OK);
+        break;
     case LAN_MSG_NAMES:
         if (n < NAMES_SIZE)
             break;
@@ -811,6 +835,13 @@ void lanlobby_init(LanLobby *L, const LanNet *net, LanLogFn log)
     L->self = -1;
 }
 
+void lanlobby_set_version(LanLobby *L, uint8_t major, uint8_t minor, uint8_t micro)
+{
+    L->version[0] = major;
+    L->version[1] = minor;
+    L->version[2] = micro;
+}
+
 void lanlobby_set_other(LanLobby *L, LanOtherFn fn, void *ctx)
 {
     L->other    = fn;
@@ -901,7 +932,12 @@ int lanlobby_join_server(LanLobby *L, int scanIndex, const char *name,
     L->on     = 1;
     L->server = 0;
     L->self   = -1;
-    send_to(L, 0, LAN_MSG_HELLO, L->selfName, LAN_NAME_MAX);
+    {
+        uint8_t hello[LAN_NAME_MAX + LAN_VERSION_BYTES];
+        memcpy(hello, L->selfName, LAN_NAME_MAX);
+        memcpy(hello + LAN_NAME_MAX, L->version, LAN_VERSION_BYTES);
+        send_to(L, 0, LAN_MSG_HELLO, hello, sizeof hello);
+    }
     logf_(L, "lan: joining as \"%s\"", L->selfName);
     return 1;
 }

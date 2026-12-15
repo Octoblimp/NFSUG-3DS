@@ -85,6 +85,8 @@ MUTATIONS = [
     # -- names and passwords
     M("ll-name-cut", "    if (n > LAN_NAME_TYPED)\n        n = LAN_NAME_TYPED;\n", ""),
     M("ll-hello-name", "copy_name(L->name[from], nm);", "copy_name(L->name[from], \"\");"),
+    M("ll-hello-version", "memcmp(d + LAN_NAME_MAX, L->version, LAN_VERSION_BYTES) != 0", "0"),
+    M("ll-version-leave", "        lanlobby_leave_server(L);               // off the network: no welcome comes\n", ""),
     M("ll-gone-name", "    memset(L->name[console], 0, LAN_NAME_MAX);\n", ""),
     M("ll-locked", "g->set.locked = L->password[L->numGames][0] != 0;",
       "g->set.locked = 0;"),

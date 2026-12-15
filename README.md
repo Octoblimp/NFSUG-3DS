@@ -130,6 +130,9 @@ wireless. There is no internet play. Choose LOCAL MULTIPLAYER on the main menu, 
    screens.
 4. The others choose Join Game, and the player who created the game chooses Start Game.
 
+Every console must run the same version of the port. A room's host turns away a console running
+a different version, and that console shows both version numbers.
+
 ## 3D and graphics
 
 Options > Display has the PC's graphics settings, the top screen's resolution and the 3D

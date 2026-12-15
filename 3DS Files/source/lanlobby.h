@@ -68,7 +68,14 @@ enum {
     LAN_MSG_CAR     = 0x2b,  // client: the car it chose (Select Car)
     LAN_MSG_KICK    = 0x2c,  // the creator: a racer out ("Kicking %s")
     LAN_MSG_RIDE    = 0x2d,  // client: its car's type, for the room's CAR column
+    LAN_MSG_VERSION = 0x2e,  // server: the hello's game version is not its own:
+                             // refused, with the server's version (NFSUG 1.0.0)
 };
+
+// The game's version (the CIA's MAJOR.MINOR.MICRO), sent after the name in a
+// hello. The server refuses a console whose version is not its own
+// (LAN_MSG_VERSION); it is never let into the lists.
+#define LAN_VERSION_BYTES 3
 
 // A game's settings: the PC's session block at 0x850080, as much of it as
 // LAN uses (lan-lobby-pc-re.md, section 1). Ranked and private are never
@@ -126,6 +133,8 @@ typedef enum LanEventKind {
     LAN_EV_CLOSED,           // out of the game this console was in:
                              // `result` LAN_GONE (it closed) or LAN_REMOVED
     LAN_EV_GO,               // the game is on: lan_go() has it
+    LAN_EV_VERSION,          // the server refused this console's version:
+                             // its own is in serverVersion
 } LanEventKind;
 
 typedef struct LanEvent {
@@ -183,6 +192,8 @@ typedef struct LanLobby {
     int           self;                     // this console's id, -1 unknown
     char          selfName[LAN_NAME_MAX];
     char          serverName[LAN_NAME_MAX];
+    uint8_t       version[LAN_VERSION_BYTES];        // this console's game version
+    uint8_t       serverVersion[LAN_VERSION_BYTES];  // a refusing server's (LAN_EV_VERSION)
     uint32_t      now;
 
     // The lists: the server's own, a client's as last sent.
@@ -239,6 +250,9 @@ void lanlobby_set_car(LanLobby *L, uint32_t carClass);
 // The car's type (UG1's FECarConfig +8), shown by every console's room
 // (PORT: retail's lobby server had each player's car; LAN_MSG_RIDE, NAMES).
 void lanlobby_set_ride(LanLobby *L, uint32_t carType);
+// This console's game version, after lanlobby_init (0.0.0 until set): sent
+// in its hello, and as a server the only one it lets in.
+void lanlobby_set_version(LanLobby *L, uint8_t major, uint8_t minor, uint8_t micro);
 // Who takes the race's messages (lanrace_message), after lanlobby_init.
 void lanlobby_set_other(LanLobby *L, LanOtherFn fn, void *ctx);
 // The server's: a race runs (1) or none (0). While one runs, a game's

@@ -21372,6 +21372,7 @@ static struct {
 	bool init;
 	bool lost;               // LAN_EV_SERVER_LOST since the room was entered
 	bool up;                 // LAN_EV_SERVER_UP
+	bool versionRefused;     // LAN_EV_VERSION: the room's host runs another version
 	int refused;             // a LanResult + 1, 0 none
 	int closed;              // a LanResult + 1, 0 none
 	bool go;
@@ -21425,6 +21426,11 @@ static void ol_pump(void) {
 		case LAN_EV_GO:
 			s_ol.go = true;
 			break;
+		case LAN_EV_VERSION:
+			s_ol.versionRefused = true;
+			ulog("Online: refused by the room's host: it runs %d.%d.%d", g_lan.serverVersion[0],
+			     g_lan.serverVersion[1], g_lan.serverVersion[2]);
+			break;
 		default:
 			break;
 		}
@@ -21435,6 +21441,8 @@ static void ol_init(void) {
 	if (s_ol.init)
 		return;
 	lanlobby_init(&g_lan, lannet_wireless(wireless_log), ol_log);
+	// The game's version in every hello; a host lets in only its own (the user, 2026-12-15).
+	lanlobby_set_version(&g_lan, APP_VERSION_MAJOR, APP_VERSION_MINOR, APP_VERSION_MICRO);
 	s_ol.init = true;
 }
 
@@ -21510,6 +21518,16 @@ static void ol_note(u32 text) {
 	ok_dialog_open(text, HELP_OK, 1, 1, NULL);
 }
 
+// The room's host refused this console's version: both must run the same one.
+static void ol_version_note(void) {
+	char b[160];
+	snprintf(b, sizeof b, "This room's host is running version %d.%d.%d, and you are running %d.%d.%d. "
+	         "Everyone must run the same version to play together.", g_lan.serverVersion[0],
+	         g_lan.serverVersion[1], g_lan.serverVersion[2], APP_VERSION_MAJOR, APP_VERSION_MINOR,
+	         APP_VERSION_MICRO);
+	ulog("Online: note \"%s\"", b);
+	ok_dialog_open(0, HELP_OK, 1, 1, b);
+}
 
 // ---- MU_OnlineMenu.fng ----
 
@@ -21640,7 +21658,7 @@ static void ol_scan(void) {
 
 // Into a room: hosting one (scan < 0) or joining the scan's. False when it did not work.
 static bool ol_enter_room(int scanIndex, C3D_RenderTarget* top, C3D_RenderTarget* bot) {
-	s_ol.lost = s_ol.up = s_ol.go = false;
+	s_ol.lost = s_ol.up = s_ol.go = s_ol.versionRefused = false;
 	s_ol.refused = s_ol.closed = 0;
 	const u32 now = (u32)osGetTime();
 	if (scanIndex < 0) {
@@ -21657,7 +21675,7 @@ static bool ol_enter_room(int scanIndex, C3D_RenderTarget* top, C3D_RenderTarget
 	}
 	// The welcome: the room's lists, this console's id.
 	const u64 t0 = osGetTime();
-	while (aptMainLoop() && !s_ol.up && !s_ol.lost && osGetTime() - t0 < OL_JOIN_MS) {
+	while (aptMainLoop() && !s_ol.up && !s_ol.lost && !s_ol.versionRefused && osGetTime() - t0 < OL_JOIN_MS) {
 		hidScanInput();
 		fe_tick();
 		frame_begin(top, bot);
@@ -21713,6 +21731,8 @@ static const char* ol_rooms_run(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 				ol_note(0x97A7C4AAu);  // "Sorry, the room is full."
 			else if (ol_enter_room(r->scanIndex, top, bot))
 				next = OL_PKG_ROOM;
+			else if (s_ol.versionRefused)
+				ol_version_note();
 			else
 				ol_note(0xC09B7C5Au);  // "The room ... no longer exists."
 		} else if (down & (KEY_X | KEY_SELECT)) {  // the footer's SELECT Create Room; X too
