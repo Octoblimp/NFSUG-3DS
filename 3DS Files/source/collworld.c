@@ -2191,6 +2191,22 @@ bool coll_world_car_touches_wall(const CollWorld* w, int slot) {
 	return false;
 }
 
+int coll_world_car_collision_list(const CollWorld* w, int slot, CwCarColl out[], int max) {
+	if (slot < 0 || slot >= CW_MAX_CARS || !w->car[slot].used)
+		return 0;
+	const int h = CW_CAR_HANDLE(slot);
+	int n = 0;
+	for (int k = 0; k < w->nOrder && n < max; k++) {
+		const CwWitness* x = &w->witness[w->order[k]];
+		if (!x->collision || (x->a != h && x->b != h))
+			continue;
+		out[n].age = w->clock - x->collStart;
+		memcpy(out[n].point, x->collPoint, sizeof out[n].point);
+		n++;
+	}
+	return n;
+}
+
 // PORT: World::DoTimestep's order for car slot 0 alone (collworld.h).
 void coll_car_world_step(CollWorld* w, CarSim* c, const CarSimInput* in, CarSimProbe probe, void* user,
                          float dt) {

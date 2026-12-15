@@ -274,6 +274,14 @@ typedef struct AiCar {
 	// count, each Collision's +0x48 impulse sum), set by the caller before ai_traffic_step.
 	int collCount;
 	float collMaxImpulse;
+	// PORT: the racer's Collisions as AIActionGetUnstuck reads them (GetCollision over the body's
+	// +0x1a count): each one's age (s) and GetCollisionClassification 0x8004fdac (0 / 1 the sides,
+	// 2 / 3 the ends), set by the caller before ai_step.
+#define AI_MAX_COLL 8
+	bool zoneCheck;          // PORT: Think reached FindResetZone this frame (the caller runs it)
+	int nColl;
+	float collAge[AI_MAX_COLL];
+	int collClass[AI_MAX_COLL];
 
 	// Car's headlights and horn (Car::HonkAndOrBlinkHeadlights 0x80027d10, UpdateHeadlightsAndHorn
 	// 0x80027d90): a traffic car flashes and honks at the player it slows for.

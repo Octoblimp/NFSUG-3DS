@@ -664,6 +664,33 @@ static void opponent_reset(int i) {
 	rlog("AI car %d: ResetToRoutePoint route %d point %d", i, pt->route, route ? tr_point_index(route, pt) : -1);
 }
 
+// AICarController::Think's TrackPathManager::FindResetZone 0x80041394 on the car's coordinate and
+// Car::MaybeResetToTrackPathZone 0x8002664c (as maybe_reset_to_zone does the player's): a
+// RESET_TO_POINT zone puts the car on its point at 8 m/s (r13 - 0x7b08), blinking (ResetToPosition
+// 0x800265b0); any other asks PleaseResetMeLater (opponent_reset after the move).
+static void opponent_reset_zone(int i) {
+	const TrackPathZone* z = tp_find_reset_zone(&s_tpc[i], s_direction);
+	if (!z)
+		return;
+	CarSim* c = &s_oppSim[i];
+	if (!(z->resetBelowZ == 0.0f || c->pos[2] < z->resetBelowZ))
+		return;
+	if (z->type != TPZ_RESET_TO_POINT) {
+		rlog("AI car %d: reset zone -> PleaseResetMeLater", i);
+		c->resetRequest = true;
+		return;
+	}
+	const float at[3] = { z->resetPos[0], z->resetPos[1], 0.0f };
+	carsim_reset(c, at, batan(z->resetDir[0], z->resetDir[1]), 8.0f, ground_probe, &s_big->oppProbe[i]);
+	c->resetRequest = false;
+	if (s_oppCollOn[i])
+		coll_world_reset_car(&s_big->coll, i);
+	s_blinkStart[i] = s_clock.timer;
+	s_blinkLen[i] = 2.0f;
+	ai_just_reset(&s_ai[i]);
+	rlog("AI car %d: reset zone (to its point)", i);
+}
+
 // The AI racers' setup once the routes are ready: AIDriver::AIDriver 0x80067f78 per opponent
 // (its car class's driving line, DriverInfo's skill, its place in the round robin), the
 // start-line state (EnableStartLineState) until the GO.
@@ -1187,6 +1214,29 @@ static const AiAvoidable* slot_avoidable(int slot) {
 	return NULL;
 }
 
+// The racer's Collisions for AIActionGetUnstuck, each classified as AIAction::
+// GetCollisionClassification 0x8004fdac: the last contact point in car space (CarState::WorldToCar
+// 0x8006c228: the offset from the car with z 0, on the forward and left rows) against the body's
+// car-space box (GetCarSpaceBoundingBox: CollisionBody +0xe4 / +0xf4) x 0.95 (0x8026d1ac): with
+// x strictly inside the box's [1] range, 0 when y > 0 else 1; outside it, 3 when x > 0 else 2.
+// (Retail compares the forward coordinate with the box's second axis; kept.)
+static void ai_collisions(AiCar* a, int slot, const CarSim* c, const CollCarBody* b) {
+	CwCarColl cc[AI_MAX_COLL];
+	a->nColl = b ? coll_world_car_collision_list(&s_big->coll, slot, cc, AI_MAX_COLL) : 0;
+	for (int i = 0; i < a->nColl; i++) {
+		const float dx = cc[i].point[0] - c->pos[0], dy = cc[i].point[1] - c->pos[1];
+		const float px = dx * c->R[0][0] + dy * c->R[0][1];
+		const float py = dx * c->R[1][0] + dy * c->R[1][1];
+		int cls;
+		if (px < b->bbMax[1] * 0.95f && px > b->bbMin[1] * 0.95f)
+			cls = py > 0.0f ? 0 : 1;
+		else
+			cls = px > 0.0f ? 3 : 2;
+		a->collAge[i] = cc[i].age;
+		a->collClass[i] = cls;
+	}
+}
+
 // The car's Collisions with other cars from the last step (IJustGotHit's
 // GetMostImportantNearbyCollidingAvoidable).
 static void opponent_hits(AiCar* a, int slot) {
@@ -1268,13 +1318,17 @@ static bool opponents_pre(float dt) {
 				}
 			// The Collisions of the car's body from the last step (ShortTermCanUseNitrousRightNow).
 			a->wallContact = s_oppCollOn[i] && coll_world_car_touches_wall(&s_big->coll, i);
+			ai_collisions(a, i, c, s_oppCollOn[i] ? &s_oppBody[i] : NULL);
 			opponent_hits(a, i);
 			int nosTotal, nosLeft, nosStart, nosNow;
 			carsim_nitrous_timers(c, &nosTotal, &nosLeft, &nosStart, &nosNow);
 			const bool nosWas = nosStart != 0 && nosStart != 0x7fffffff;
 			ai_nan_check(i, "before the AI step");
+			a->zoneCheck = false;
 			ai_step(a, dt);
 			ai_nan_check(i, "after ai_step");
+			if (a->zoneCheck)
+				opponent_reset_zone(i);
 			carsim_set_boost(c, a->carBoost);  // Car +0x400 (PhysicsMover::SetBoost at the move)
 			carsim_nitrous_timers(c, &nosTotal, &nosLeft, &nosStart, &nosNow);
 			const bool nosIs = nosStart != 0 && nosStart != 0x7fffffff;
@@ -3001,6 +3055,7 @@ static bool player_pre(u32 held, u32 down, CarSimInput* in, float dt) {
 				a->rank = s_race.cars[k].rank;
 			}
 		a->wallContact = s_bodyOn && coll_world_car_touches_wall(&s_big->coll, 0);
+		ai_collisions(a, 0, &s_sim, s_bodyOn ? &s_body : NULL);
 		ai_step(a, dt);
 		// No nitrous in a drift race (drive_input never sets it there; retail has no AI racer in
 		// one): the test hook's AI starts its own burns, so they stop here.

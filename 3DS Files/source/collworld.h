@@ -331,6 +331,14 @@ int coll_world_car_hits(const CollWorld* w, int slot, int other[], float impulse
 // NFSUG-3DS: one of car `slot`'s live Collisions has a wallish track polygon (Collision::
 // IsWallInvolved 0x8006dd0c), what the AI's nitrous reads (AiCar.wallContact).
 bool coll_world_car_touches_wall(const CollWorld* w, int slot);
+// NFSUG-3DS: car `slot`'s live Collisions (CollisionBody::GetCollision 0x80070524 over its +0x1a
+// count), what AIAction::GetCollisionClassification reads: the seconds since each began (+0x08)
+// and its last contact point (+0x24, world). How many (at most `max`).
+typedef struct {
+	float age;
+	float point[3];
+} CwCarColl;
+int coll_world_car_collision_list(const CollWorld* w, int slot, CwCarColl out[], int max);
 // NFSUG-3DS (style points): witness k as MiscStyleManager reads it. False when the slot is not
 // in use or HasExpired 0x8006e89c says so. *a / *b: car slots, or -1 for a track body; *wall:
 // Collision::IsWallInvolved 0x8006dd0c; *near: GJKWitness::IsColliding 0x8007bdec's answer;

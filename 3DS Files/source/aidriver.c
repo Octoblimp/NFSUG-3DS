@@ -2007,7 +2007,12 @@ static int get_unstuck_score(AiCar* a) {
 			stuck = true;
 		if (!stuck && c->speed <= 25.0f && get_heading_classification(a, true) == 1)
 			stuck = true;
-		// A class-0 collision over 0.4 s old while under 5 m/s: not yet (collisions).
+		// 0x80053574: a class-0 Collision 0.4 s old or more (ticks x 0.00025, 0x8026d620..)
+		// while |velocity| (Car +0x3d0) is under 5 m/s, or within 0.001 of it.
+		for (int i = 0; i < a->nColl && !stuck; i++)
+			if (a->collClass[i] == 0 && a->collAge[i] >= 0.4f &&
+				(c->speed < 5.0f || fabsf(c->speed - 5.0f) <= 0.001f))
+				stuck = true;
 	}
 	if (!stuck)
 		return -1;
@@ -2036,8 +2041,13 @@ static bool get_unstuck_accomplished(const AiCar* a, const AiAction* x) {
 	float f[2];
 	const float f0[2] = {a->car->R[0][0], a->car->R[0][1]};
 	ai_normalize2(f, f0);
-	// (A recent class-0 collision under DAT_8026d684 m/s vetoes it: not yet.)
-	return 0.9f <= f[0] * d[0] + f[1] * d[1];
+	if (!(0.9f <= f[0] * d[0] + f[1] * d[1]))
+		return false;
+	// 0x80053918: a class-0 Collision 0.4 s old or more while under 5 m/s (0x8026d680..) vetoes it.
+	for (int i = 0; i < a->nColl; i++)
+		if (a->collClass[i] == 0 && a->collAge[i] >= 0.4f && a->car->speed < 5.0f)
+			return false;
+	return true;
 }
 
 // HasFailed 0x80053a6c.
@@ -2048,7 +2058,13 @@ static bool get_unstuck_failed(const AiCar* a, const AiAction* x) {
 		return false;
 	if (get_heading_classification(a, true) == 2)
 		return true;
-	return false;  // a class-1 collision while slow: not yet
+	// 0x80053b3c: a class-1 Collision 0.4 s old or more while |speed| is under 5 m/s (or within
+	// 0.001 of it, 0x8026d6a4..).
+	const float v = a->car->speed;
+	for (int i = 0; i < a->nColl; i++)
+		if (a->collClass[i] == 1 && a->collAge[i] >= 0.4f && (fabsf(v) < 5.0f || fabsf(v - 5.0f) <= 0.001f))
+			return true;
+	return false;
 }
 
 // CalculatePointsToDrive 0x80053c5c: reverse toward a point three ahead.
@@ -3690,7 +3706,9 @@ static void controller_think(AiCar* a, float dt) {
 	}
 	a->thinkTimer = a->thinkTimer + 0.1f;
 	a->lastThink = w->tick;
-	// TrackPathManager::FindResetZone / MaybeResetToTrackPathZone: not yet.
+	// TrackPathManager::FindResetZone 0x8004baf0 on the car's track path coordinate (Car +0x7d8)
+	// and Car::MaybeResetToTrackPathZone: the caller's, which has the coordinate (zoneCheck).
+	a->zoneCheck = true;
 	a->prevChoice = a->choice;  // SetChoice(+0x49c, the current choice)
 	if (a->stopped) {
 		stop_driving(a);
