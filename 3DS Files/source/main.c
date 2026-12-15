@@ -16924,6 +16924,8 @@ static bool post_open_style(void) {
 	return true;
 }
 
+static void gametips_enable_post_race(void);
+
 // UserHasChosenToCommitResults 0x800a7378 (quit), DoRestartRace 0x800a7730 and DoNextRaceInEvent:
 // the human's (int)+0xbc x floor(+0xc0), when above 0, onto UserProfile +0x28c (at least 0), then
 // CommitUnlockStyleRewards 0x800b77b0 (UnlockStyleRewardsToBuffer into +0x290).
@@ -17491,6 +17493,8 @@ static int post_frame(u32 down) {
 			// DoNextRaceInEvent (not DoRestartEvent).
 			if (act != POST_RESTART_EVENT)
 				post_commit_style();
+			if (act == POST_QUIT)
+				gametips_enable_post_race();  // UserHasChosenToCommitResults 0x800a751c
 			// NotifyRestartCurrentRace 0x801b8400: a restart after an unofficial win sets +0x59dc
 			// (the purse and rewards are not listed again).
 			if (act == POST_RESTART && g_postCareerKind >= 0 && post_career_won() && !tourn_more_races())
@@ -19811,11 +19815,79 @@ static void gametips_enable_quick_race(int raceType, const u8* cfg) {
 		gametip_enable(t);
 }
 
+// GameTipHasCompletedEvent 0x800edd18: the career event's state is 2 (won).
+static bool gametip_has_completed_event(int ev) {
+	return career_event_state(g_userProfile.state + UP_S_CAREER, ev) == 2;
+}
+
+// EnableCareerGameTips 0x800edef4 (LaunchCurrentEvent 0x800d448c), the EventDesc's kind (+4) and
+// race type (+8). GameTipHasCarBeenCustomized 0x800edd5c reads FEDatabase +0x1740e, which nothing in
+// Speed.elf writes: always false, so tip 0x13 comes once event 5 is won.
+static void gametips_enable_career(const u8* d) {
+	gametips_clear();
+	if (!d)
+		return;
+	const u32 kind = rd32le(d + 4), type = rd32le(d + 8);
+	if (type == 3) {
+		gametip_enable(3);
+		gametip_enable(0x14);
+	}
+	if (type == 1) {
+		gametip_enable(4);
+		gametip_enable(0x14);
+	}
+	if (kind == 2)
+		gametip_enable(6);
+	if (kind == 3 && type == 2)
+		gametip_enable(5);
+	if (type == 5)
+		gametip_enable(7);
+	if (kind == 1)
+		gametip_enable(9);
+	if (gametip_has_completed_event(6))
+		gametip_enable(0xb);
+	if (gametip_has_upgraded_nitrous(qr_current_config()))
+		gametip_enable(8);
+	for (int t = 0xe; t <= 0x12; t++)
+		gametip_enable(t);
+	if (gametip_has_completed_event(5))
+		gametip_enable(0x13);
+}
+
+// EnableDDayGameTips 0x800ee030 (UndergroundExplained's accept 0x800c18f0): the D-Day tip alone.
+static void gametips_enable_dday(void) {
+	gametips_clear();
+	gametip_enable(2);
+}
+
+// EventDesc::IsAnyCarAReward 0x801b5710: a reward (+0x38, 0xc each, +0x74 of them) of type 2.
+static bool event_desc_any_reward_car(const u8* d) {
+	const int n = (int)rd32le(d + 0x74);
+	for (int i = 0; i < n && i < 5; i++)
+		if (rd32le(d + 0x38 + i * 0xc) == 2)
+			return true;
+	return false;
+}
+
+static int ug_current_event(void);
+
 // EnablePostRaceGameTips 0x800ee058 (the pause menu's Restart 0x800a5bd8; the post-race screens'
-// UserHasChosenToCommitResults 0x800a751c). Not yet: its career branch (DAT_8033c38c == 1: an
-// event won, a reward car), which a Quick Race never takes.
+// UserHasChosenToCommitResults 0x800a751c). In the career (g_majorMode 1) with the event
+// (unofficially) won: its number 0 -> tip 0xa, a kind 2 / 3 -> 0xd, a reward car -> 0xc.
 static void gametips_enable_post_race(void) {
 	gametips_clear();
+	if (g_majorMode == 1 && post_career_won()) {
+		const u8* d = career_event_desc(ug_current_event());
+		if (d) {
+			const u32 kind = rd32le(d + 4);
+			if (rd32le(d) == 0)
+				gametip_enable(0xa);
+			if (kind == 2 || kind == 3)
+				gametip_enable(0xd);
+			if (event_desc_any_reward_car(d))
+				gametip_enable(0xc);
+		}
+	}
 	for (int t = 0xe; t <= 0x12; t++)
 		gametip_enable(t);
 }
@@ -22801,6 +22873,10 @@ static struct {
 	bool won;                // HasEventBeenWon of the last race
 } s_ug = { 0, 1, false, 0, 0xD6D4315Du, false, false };
 
+static int ug_current_event(void) {
+	return s_ug.event;
+}
+
 static u8* ug_career(void) {
 	return g_userProfile.state + UP_S_CAREER;
 }
@@ -22992,7 +23068,8 @@ static bool ug_play_movie(const char* screen, const char* name, C3D_RenderTarget
 static void ugx_message(u32 msg, int from) {
 	(void)from;
 	if (msg == QR_MSG_ACCEPT || msg == QR_MSG_PAD_ACCEPT) {
-		// EnableDDayGameTips (not yet), Reset, CommitEnterEvent(0), the movie.
+		// EnableDDayGameTips, Reset, CommitEnterEvent(0), the movie.
+		gametips_enable_dday();
 		career_reset_public(ug_career());
 		s_ug.event = 0;
 		career_commit_enter(ug_career(), 0);
@@ -25501,7 +25578,8 @@ static void ub_launch(int skill) {
 	wr32le(ug_career() + 0x348, (u32)skill);  // DAT_80323a04 = career +0x348
 	s_ug.event = (int)rd32le(d);
 	career_commit_enter(ug_career(), s_ug.event);
-	ulog("UndergroundBriefScreen: event %d entered at difficulty %d (EnableCareerGameTips not yet)", s_ug.event, skill);
+	gametips_enable_career(d);
+	ulog("UndergroundBriefScreen: event %d entered at difficulty %d", s_ug.event, skill);
 	if (!d[0xac] || ug_premovie_in_map(s_ug.event))
 		s_ump.next = UG_PKG_RACE;
 	else
