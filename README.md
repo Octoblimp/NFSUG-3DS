@@ -29,7 +29,9 @@ What you get is the PC game:
   too. From the Rosalina menu (L + D-Pad Down + SELECT): Miscellaneous
   options > Dump DSP firmware. Without it the game runs silent.
 - **Your own PC copy** of Need for Speed: Underground, installed (the folder `Speed.exe` is in).
-  No game data ships with this port.
+  It must be the **US version, patched to v1.4** (the title screen says "version no: 1.4.0").
+  No other version has been tested (EU or other regions, other patch levels), so they may not
+  work. No game data ships with this port.
 - About 2.2 GB free on the SD card.
 
 ## Installing
