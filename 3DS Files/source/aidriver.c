@@ -26,6 +26,8 @@
 #include "brandom.h"
 #include "trafficinter.h"
 
+static void maybe_honk_and_or_blink(AiCar* a, const AiAvoidable* av);  // 0x8004cdb4, below
+
 #define AI_CAR_TYPE_RACER 3  // Car +0x24: 3 an AI racer (1 human, 4 traffic)
 
 static void controller_think(AiCar* a, float dt);
@@ -183,7 +185,7 @@ static bool traffic_want_to_take_signpost(AiCar* a, const Signpost* sp) {
 // AIDriver::WantToTakeSignpost 0x800686c0.
 static bool want_to_take_signpost(AiCar* a, const Signpost* sp) {
 	AiWorld* w = a->world;
-	if (a->traffic)
+	if (a->self.driver == AI_DRIVER_TRAFFIC)
 		return traffic_want_to_take_signpost(a, sp);
 	// Type 8 is taken by human drivers only.
 	if (sp->type == 2)
@@ -224,7 +226,7 @@ static bool want_to_take_signpost(AiCar* a, const Signpost* sp) {
 
 // AIDriver::DealWithTakingFutureSignpost 0x80068954.
 static void deal_with_taking_future_signpost(AiCar* a, const Signpost* sp) {
-	if (a->traffic)
+	if (a->self.driver == AI_DRIVER_TRAFFIC)
 		return;  // TrafficController 0x8018f860: nothing
 	if (sp->unk8 == 2)
 		a->signpostChosen = signpost_index(sp);
@@ -919,7 +921,20 @@ static float get_lateral_speed(const AiCar* a, int movement) {
 		return 0.5f;
 	if (movement == 1)
 		return 1.0f;
-	// Movement 0 (a drag race's graph: not yet).
+	// Movement 0. In a drag race (DAT_802f5730 or r13 - 0x7a54) a racer (Car +0x24 3 or 2) reads the
+	// Graph at r13 - 0x5990 (built 0x80062360: (0, 5) to (100, 1)) at its mph (Car +0x3d0 x 2.237).
+	// (Retail's other way in, TheRaceParameters +0 == 0x44b with r13 - 0x76c4 set and r13 - 0x76bc
+	// 4, is no event of the PC game's.) A traffic car (+0x24 4) moves 1.0.
+	if (a->world->drag && a->self.driver == AI_DRIVER_RACER) {
+		const float mph = a->car->speed * 2.237f;
+		if (mph <= 0.0f)
+			return 5.0f;
+		if (mph >= 100.0f)
+			return 1.0f;
+		return 5.0f + (1.0f - 5.0f) * (mph / 100.0f);
+	}
+	if (a->self.driver == AI_DRIVER_TRAFFIC)
+		return 1.0f;
 	const float t = race_started(a->world) ? secs_since(a->world, a->world->raceStartTick) : -1.0f;
 	const float v = a->car->speed;
 	if (t < 5.0f || v <= 26.8216362f)
@@ -3167,7 +3182,7 @@ static bool drag_choose_new_action(AiCar* a, AiAction* out, int curType, int min
 		const AiAvoidable* ct = NULL;
 		float t = 99999.0f;  // DAT_8026d094
 		if ((s = avoid_cross_traffic_score(a, &ct, &t)) > -1) {
-			// (MaybeHonkAndOrBlinkHeadlights: not yet.)
+			maybe_honk_and_or_blink(a, ct);  // 0x8004eeb4
 			make_avoid_cross_traffic(out, w, -1.0f, 2.0f, t, s, ct);
 			return true;
 		}
@@ -3364,6 +3379,7 @@ static void action_points(AiCar* a, AiAction* x) {
 
 // ---- the goal and the controller ----------------------------------------------------------------
 
+
 // AIGoalWinRoadRace::ChooseNewAction 0x8004e858: the first action whose score beats `minScore`,
 // else the default (CreateDefaultAction 0x8004ecb0).
 static void goal_choose_new_action(AiCar* a, AiAction* out, int curType, int minScore) {
@@ -3382,7 +3398,6 @@ static void goal_choose_new_action(AiCar* a, AiAction* out, int curType, int min
 	if (curType != AI_ACTION_I_JUST_GOT_HIT && minScore <= 400) {  // AIActionIJustGotHitScore 0x803c39a0
 		const AiAvoidable* hit = NULL;
 		if ((s = i_just_got_hit_score(a, &hit)) > -1) {
-			// (MaybeHonkAndOrBlinkHeadlights 0x8004cdb4: not yet.)
 			make_i_just_got_hit(out, w, -1.0f, s, hit);  // DAT_8026d07c
 			return;
 		}
@@ -3391,7 +3406,7 @@ static void goal_choose_new_action(AiCar* a, AiAction* out, int curType, int min
 		const AiAvoidable* ct = NULL;
 		float t = 99999.0f;  // DAT_8026d078
 		if ((s = avoid_cross_traffic_score(a, &ct, &t)) > -1) {
-			// (GetSkillLevel, unused; MaybeHonkAndOrBlinkHeadlights: not yet.)
+			maybe_honk_and_or_blink(a, ct);  // 0x8004ea3c (after GetSkillLevel, unused)
 			make_avoid_cross_traffic(out, w, -1.0f, 2.0f, t, s, ct);  // r13 - 0x4ce0, DAT_8026d080
 			return;
 		}
@@ -3401,8 +3416,8 @@ static void goal_choose_new_action(AiCar* a, AiAction* out, int curType, int min
 		AiChoice c = a->choice;
 		float t;
 		bool ok, side;
-		// (MaybeHonkAndOrBlinkHeadlights 0x8004cdb4: not yet.)
-		if ((s = avoid_avoidable_score(a, &aav, &c, &t, &ok, &side)) > -1 && should_we_avoid(a, aav)) {
+		if ((s = avoid_avoidable_score(a, &aav, &c, &t, &ok, &side)) > -1 &&
+			(maybe_honk_and_or_blink(a, aav), should_we_avoid(a, aav))) {  // 0x8004eaa8, then ShouldWeAvoid
 			a->choice = c;
 			// AIActionAvoidAvoidableLifetime 0x803c39dc (-1); the float is the score's bool (sic).
 			make_avoid_avoidable(out, w, -1.0f, s, aav, ok ? 1.0f : 0.0f, side, false);
@@ -4297,7 +4312,9 @@ void ai_update_headlights_and_horn(AiCar* a) {
 }
 
 // AICarController::MaybeHonkAndOrBlinkHeadlights 0x8004cdb4: before AvoidAvoidableAsTraffic, a
-// traffic car (Car +0x24 4) may flash and honk at the car it slows for -- only the player (or any
+// traffic car (Car +0x24 4) may flash and honk at the car it slows for; before AvoidCrossTraffic
+// and AvoidAvoidable a racer may too, at the player it cares about (RenderFlare caps the
+// headlights at 1 either way, so the flash shows nothing; the draws keep World::Random's order) -- only the player (or any
 // non-traffic, non-cop car in the AI demo, RCState 9, not in the port). Six World::Random draws.
 static void maybe_honk_and_or_blink(AiCar* a, const AiAvoidable* av) {
 	if (!av || av->driver == AI_DRIVER_TRAFFIC)  // IsCopCar (no cops in UG) / IsTrafficCar
