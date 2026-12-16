@@ -211,7 +211,10 @@ static int branch_target(const FngResponse* r, int count, int u) {
 }
 
 // FEngine::ProcessResponses (0x800fe3e0), the response types these packages use. The ones
-// that change packages or buttons (0x100-0x2c2) belong to the screen's code in the port.
+// that change packages or buttons (0x100-0x2c2) belong to the screen's code in the port: the PC
+// packages use 0x100 SetCurrentButton (Keyboard, MU_PaintScreen, MU_UG_MagazineScreen, the
+// PC_*_config screens, the online ones), 0x102 / 0x103 (online only) and 0x200
+// QueuePackageSwitch (MU_QuickRaceLapPopup, MU_QuickRaceMod), each done by that screen's code.
 static void process_responses(FeScripts* f, int obj, const FngMsgResp* m) {
 	const FngScreen* s = f->screen;
 	const FngResponse* r = &s->responses[m->first];
@@ -247,7 +250,7 @@ static void process_responses(FeScripts* f, int obj, const FngMsgResp* m) {
 			break;
 		default: {
 			char b[96];
-			snprintf(b, sizeof(b), "FEng: response type 0x%lx (message 0x%08lX) -- not yet",
+			snprintf(b, sizeof(b), "FEng: response type 0x%lx (message 0x%08lX) -- the screen's code",
 				(unsigned long)r[u].type, (unsigned long)m->msg);
 			dbglog_line("", b);
 			break;

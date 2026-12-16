@@ -265,8 +265,8 @@ void traffic_move(TrafficCar* tc, float dt) {
 		wh->sliding = false;
 	}
 	c->wheelsDown = 4;
-	// CarState::CalculateWheelMatrices / CalculateGeometryPosition, Car::ComputeFakeRPM: not yet
-	// (the renderer reads the sim's wheels; the engine sound has no traffic).
+	// CarState::CalculateWheelMatrices / CalculateGeometryPosition, Car::ComputeFakeRPM: left out
+	// (the renderer reads the sim's wheels; retail's EAXTrafficCar has no engine sound).
 }
 
 void traffic_finish(TrafficCar* tc, float dt) {
@@ -906,7 +906,7 @@ static void log_car(const TrafficWorld* t, const char* what, const TrafficCar* t
 // CreateNewCar 0x801ac480 on the port's existing Car: at `pt` on `lane` (17..22 backwards), facing
 // the lane's way, moving at `speed`; its CrossTrafficEmitter `e` (NULL: a race-track car) and goal;
 // collisions on but Car +0x4b0 cleared; the TrafficMover. The car's skin (PickRandomSkin's Random
-// draw among them): not yet.
+// draw among them): left out -- CarRenderInfo drops the skin's GetSkinInfo on the PC too.
 static void create_new_car(TrafficWorld* t, TrafficCar* tc, float speed, TrackRoutePoint* pt, int lane,
 	CrossTrafficEmitter* e) {
 	AiCar* a = &tc->ai;
@@ -1103,7 +1103,7 @@ static void teleport_car(TrafficWorld* t, TrafficCar* tc, float along, float max
 	ai_traffic_set_current_route(a, route, pt, -1);  // the controller's vtable +0x2c
 	ai_traffic_just_reset(a);                        // vtable +0x6c
 	carsim_set_blinking(c, false);                   // StopBlinking
-	// SetArtificialColour(NULL): the renderer's. SwitchSkin 0x801ae3e8: not yet.
+	// SetArtificialColour(NULL): the renderer's. SwitchSkin 0x801ae3e8: left out (no skin shows).
 	a->movement = AI_MOVE_TRAFFIC;  // SetMovementMode(2)
 	sync_mode(tc);
 	tc->placed = true;

@@ -662,7 +662,7 @@ static void composite_wheel(TexSet* ts, const CarPart* const ride[], u32 wheelHa
 		return;
 	}
 	if (bits8) {
-		cblog("carbuild: composite wheel: 8-bit (CompositeWheel8) not yet");
+		cblog("carbuild: composite wheel: 8-bit (CompositeWheel8) -- left out, no PC wheel is 8-bit");
 		return;
 	}
 	u16 w, h, w2, h2;
@@ -762,7 +762,7 @@ static void composite_skin(TexSet* ts, const CarPart* const ride[], u32 skinHash
 	}
 	composite_wheel(ts, ride, wheelHash);
 	if (skin->compType == '') {
-		cblog("carbuild: composite skin: 8-bit (CompositeSkin, Speed.exe 0x5a8e90) not yet");
+		cblog("carbuild: composite skin: 8-bit (CompositeSkin, Speed.exe 0x5a8e90) -- left out, no PC skin is 8-bit");
 		return;
 	}
 	if (skin->compType != ' ') { // CompositeSkin32 does nothing to a texture that is not 32-bit
@@ -1669,6 +1669,14 @@ void carbuild_free(CarBuild* b) {
 bool carbuild_build(const char* gameDir, const char* car, const CarPart* const rideIn[CP_NUM_SLOTS],
                     u32 skinHash, u32 wheelHash, const u8* globalB, u32 globalBLen, int maxTex,
                     CarBuild* out) {
+	return carbuild_build_preview(gameDir, car, rideIn, NULL, skinHash, wheelHash, globalB, globalBLen,
+	                              maxTex, out);
+}
+
+bool carbuild_build_preview(const char* gameDir, const char* car, const CarPart* const rideIn[CP_NUM_SLOTS],
+                            const CarPart* preview,
+                    u32 skinHash, u32 wheelHash, const u8* globalB, u32 globalBLen, int maxTex,
+                    CarBuild* out) {
 	memset(out, 0, sizeof *out);
 	const u8* cti = car_type_info(globalB, 0, globalBLen, car);
 	if (!cti) {
@@ -1684,7 +1692,7 @@ bool carbuild_build(const char* gameDir, const char* car, const CarPart* const r
 	const CarPart* ride[CP_NUM_SLOTS];
 	memcpy(ride, rideIn, sizeof ride);
 	u8 en[CP_NUM_SLOTS];
-	cp_update_parts_enabled(name, carHash, ride, NULL, en);
+	cp_update_parts_enabled(name, carHash, ride, preview, en);
 
 	static SolidSet ss;
 	static TexSet ts;

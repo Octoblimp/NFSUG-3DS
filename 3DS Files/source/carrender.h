@@ -56,6 +56,8 @@ int carrender_set_window(CarRender* cr, int tag, const C3D_Tex* t);
 void carrender_drop_fe_shadow(CarRender* cr);
 // The shadow grid and the neon on (the default) or off: the PC's SHADOW 0 (0x56dc30), for the race.
 void carrender_set_grid(bool on);
+// In a race (Render's ground probe fades the neon with the car's height over the ground) or not.
+void carrender_set_in_game(bool on);
 // The lowest LOD carrender_pick_lod may choose (0 = A): the PC's CarLOD 0 is 1 (0x40a580).
 void carrender_set_min_lod(int lod);
 void carrender_draw(const CarRender* cr, const C3D_Mtx* vp, const float rot[3][3], const float origin[3],

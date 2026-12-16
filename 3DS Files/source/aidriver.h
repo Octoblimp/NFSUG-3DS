@@ -220,6 +220,8 @@ typedef struct AiCar {
 	bool finished;           // PORT: RacingCar +0x10 != 0 (crossed the line)
 	int lapsDone;            // PORT: RacingCar +0x09 (Car +0x1c +9), set by the caller
 	bool wallContact;        // PORT: one of the car's Collisions has a wallish track polygon
+	bool wallHit;            // PORT: and one of those had an impulse in the last 0.2 s summing
+	                         // over 10 (PsychoDriver::Drive's steering boost), set by the caller
 	                         // (IsWallInvolved 0x8006dd0c), set by the caller
 	// PORT: the car's live Collisions with other cars (CollisionBody +0x1a, GetCollision; the
 	// Collision's +0x48 impulse sum), in list order, set by the caller (coll_world_car_hits).
@@ -382,6 +384,9 @@ void ai_traffic_init(AiCar* a, AiWorld* w, CarSim* car, int carClass, int slot, 
 void ai_traffic_set_direction(AiCar* a, int dir);
 // SetCurrentRoute 0x8018f720 (vtable +0x2c): lane -1 picks the nearest traffic lane at `pt`.
 void ai_traffic_set_current_route(AiCar* a, TrackRoute* r, TrackRoutePoint* pt, int lane);
+// Race::SetInitialRoutesForAI 0x80037834 for one AI racer: `route` its grid slot's route
+// (TrackInfo +0xa8, -1 none); `first` the first AI racer. Returns the route number set, -1 none.
+int ai_set_initial_route(AiCar* a, int route, bool first);
 // JustReset 0x8018f22c (vtable +0x6c): after the caller reset the car onto `pt` (Car::
 // ResetToRoutePoint): collisions back on, a fresh DriveTrafficLane and its first target.
 void ai_traffic_just_reset(AiCar* a);

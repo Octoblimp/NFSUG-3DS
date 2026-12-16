@@ -114,8 +114,22 @@ the car's ETA to the crossing (the engine's track distance at frame 52) less the
 ((lane - 11) x 0.15 + 1.2 s), as section 4. On track 1201 the trigger is reached only in reverse,
 just past the start. The AI's AIActionPickRouteToAvoidAnimation (aidriver.c) is ported too; the PC
 data's one type-9 signpost (route 9 point 14 -> route 11, frames 45 / 56) is a forwards one, which
-the drag never brings near the train. PORT: the plane's trigger fires once as the car enters; no
-collision; drawn to 600 m. The plane's flyover (section 5) is ambstream.c's ID 4: `IsInsideMinDistance 0x80145b8c`
+the drag never brings near the train. PORT: the plane's trigger fires once as the car enters;
+drawn to 600 m.
+
+Collision (WorldObject::SetCollisionVolume 0x8017f790): a record with a CollisionVolumeHash
+(+0x08) gets a WorldObjectCollisionBody, type 4 -- a DynamicCollisionBody with no RigidBody, so
+mass inverse 0 and nothing moves it but its AnimationMover; bounciness 0.1, friction 0.3, terrain 0.
+"BB" boxes the model's local bounding box; another hash is FindGJKPolytope (the TRACKB's
+0x80034020 volumes), else the stock box -2.217, -0.971, -0.2 .. 2.165, 0.971, 0.624. A record
+with +0x68 set as well gets a FlatMobileTopology (0x8017e168): the top of the body's box as a
+MobileTrackPolygon that the wheels stand on (MobileTopologyCoordinate::GetElevation 0x8017dc38 in
+Wheel::CheckTerrain: the higher surface wins, either one over the point + 1 m counting 50000 m
+lower). The PC data's: on 1001-style tracks four WorldObjects (0x84E701E8, 0x1A95B9F2 x 3) and
+the Trolley (0x3B02BD7D); on 1201 / 1301-style tracks the TrainEngine (0x44B91965), its five
+TrainCars (0x20EB2B61) and one flat-topped WorldObject (0x9261575F at 741, -3.2, -22.9). Port:
+worldobj.c's worldobj_coll_init / worldobj_coll_sync (the velocities by difference, once a
+frame) and collworld.c's CwWobj; worldobj_mobile_elevation in racescene.c's ground probe. The plane's flyover (section 5) is ambstream.c's ID 4: `IsInsideMinDistance 0x80145b8c`
 compares the listener's distance to the plane (SoundObject::Update 0x8014be5c follows the
 WorldObject) with st3DMCTL_PlaneSndObj_0 0x802c2610 +0x58, 150 m. The trolley's sound object is
 ugengine_trolleys (worldobj_sounding gives its position and velocity), with these differences:

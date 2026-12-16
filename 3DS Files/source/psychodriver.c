@@ -1,10 +1,11 @@
 // psychodriver -- retail's PsychoDriver (Speed.elf 0x80063138..0x80069950). New for NFSUG-3DS
 // (TASKS.md #62); see psychodriver.h.
 //
-// Not yet: the wall-collision steering boost (Drive's CollisionBody scan), the engine-heat
-// throttle cut and its StopNitrous (CalcThrottleAndBrake, drag races), the airborne mover-state
-// throttle, GetForceYaw, the drag-race derivative table and the BeltMover / simple-mover movement
-// indices (3, 4: a PhysicsMover car is index 1, GetMovementIndex 0x80063a4c).
+// Not ported, with no effect here: the BeltMover / simple-mover movement indices (3, 4: a
+// PhysicsMover car is index 1, GetMovementIndex 0x80063a4c), the damp-state-2 throttle (only a
+// MellowMover reports it; PhysicsMover::GetDampState 0x800851a4 reads +0x78, which only its ctor
+// sets, to 0), PidDerivativeTableDragRace (the same data and range as PidDerivativeTable) and the
+// J-stop's friction boost (SetJStop's one caller, AIActionEndOfRace::CleanUp, passes false).
 #include "psychodriver.h"
 
 #include <math.h>
@@ -370,7 +371,17 @@ static void calc_throttle_and_brake(PsychoDriver* pd, const PsychoWorld* w, floa
 			*brk = 0.0f;
 		}
 	}
-	// The engine-heat cut (mover +0x48 +0x8c >= r13 - 0x7768) and its StopNitrous: not yet.
+	// A PhysicsMover car whose engine is hot (Engine +0x8c at least 0.7, r13 - 0x7768): no throttle
+	// (0x8026e878), and a burn stops (StopNitrous, then the controller's JustStoppedNitrous,
+	// vtable +0x108).
+	if (w->physicsMover && carsim_engine_heat(pd->car) >= 0.7f) {
+		*thr = 0.0f;
+		if (carsim_nitrous_on(pd->car)) {
+			carsim_stop_nitrous(pd->car);
+			if (w->nosStopped)
+				*w->nosStopped = w->tick;
+		}
+	}
 	float t = *thr;
 	if (t - 0.0f < 0.0f)
 		t = 0.0f;
@@ -452,7 +463,7 @@ void pd_drive(PsychoDriver* pd, const PsychoWorld* w, float dt) {
 			iw = kSteerI[idx];
 			dw = kSteerD[idx];
 		} else {
-			// PidDerivativeTableDragRace for a drag race: not yet (road races only).
+			// (A drag race's racers read PidDerivativeTableDragRace: the same table.)
 			const float s = c->speed;
 			pw = table10(kPidProportional, s) * table2(kPropScale, (float)pd->carClass);
 			dw = table10(kPidDerivative, s) * table2(kDerivScale, (float)pd->carClass);
@@ -460,8 +471,10 @@ void pd_drive(PsychoDriver* pd, const PsychoWorld* w, float dt) {
 		}
 		const float perr = -(blend * pd->steer0.p + ib * pd->steer1.p);
 		steer = (perr * pw - D * dw) - I * iw;
-		// A wall collision in the last 0.2 s harder than 10 (Collision +0x48): steer = perr x 100;
-		// not yet (the collision bodies are collworld's).
+		// A PhysicsMover car with a wall collision in the last 0.2 s harder than 10 (Collision +0x48,
+		// DAT_8026e810 / e814): the error x 100 (DAT_8026e818).
+		if (w->physicsMover && w->wallHit)
+			steer = perr * 100.0f;
 	} else {
 		const float lim = 5.0f * DEG_RAD;
 		steer = -get_yaw(c);
@@ -530,7 +543,6 @@ void pd_drive(PsychoDriver* pd, const PsychoWorld* w, float dt) {
 		gear = -1;
 		brk = 0.0f;
 		thr = 0.0f;
-		// The mover's state 2 (vtable +0x2c) takes the throttle to +0x1d4: not yet.
 		pd_zero_throttle_memory(pd);
 	}
 	if (calcTB != 0)
@@ -611,7 +623,7 @@ void pd_drive(PsychoDriver* pd, const PsychoWorld* w, float dt) {
 		pd->brake = 1.0f;
 		pd->ebrake = 1.0f;
 		pd->throttle = 0.0f;
-		// Car::SetFrictionBoost(1.4): not yet.
+		// (Car::SetFrictionBoost(1.4): the J-stop is never set.)
 	}
 	if (c->distance <= 2.0f)  // Car +0x3b4 <= r13 - 0x7848
 		pd->steer = 0;

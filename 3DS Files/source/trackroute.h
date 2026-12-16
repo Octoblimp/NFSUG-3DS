@@ -285,6 +285,7 @@ typedef struct {
 	float speed;                 // Car +0x3d0
 	const TrackPathCoord* coord; // Car +0x7d8 (its dist is Car +0x7ec, its dir Car +0x7f0)
 	int carClass;                // RideInfo::GetCarClass 0x8018a6c8 (RideInfo +0x424)
+	float halfWidth;             // GetCarSpaceBoundingBox's width x 0.5 (UpdateFuturePoints)
 } TrackRouteCar;
 
 // DrivingLocation (0xc bytes).
@@ -304,13 +305,16 @@ typedef struct {
 	float lastSpeed;          // +0x38: Car +0x3d0 at the last find
 	int direction;            // +0x54: GetDirectionWithRespectToTrack as of the last Think
 	DrivingLocation current;  // +0x48: what Car::GetRoute / GetRoutePoint answer
+	struct FuturePoints* fp;  // +0x44: the look-ahead (the owner's storage; NULL none)
+	uint32_t sticky[8];       // CarController +0x8..+0x24: the sticky signpost decisions
 } TrackRouteLocation;
 
 // The ctors (0x801aec54 then 0x801af120): FindWhereIAm(true) with no point yet, the
-// DrivingLocations cleared, the direction the race's.
+// DrivingLocations cleared, the direction the race's, the FuturePoints (loc->fp, set by the
+// caller first) cleared in it.
 void tr_location_init(TrackRouteLocation* loc, const TrackRouteCar* car);
-// RealController::Think 0x801af3b0, its route part, once a frame: the direction, then
-// UpdateFuturePoints 0x801af63c -- here always its FindWhereIAm branch (FuturePoints: not yet).
+// RealController::Think 0x801af3b0, its route part, once a frame: the direction (a change resets
+// the FuturePoints and the sticky decisions), DoStickyDecisions, then UpdateFuturePoints 0x801af63c.
 void tr_location_think(TrackRouteLocation* loc, const TrackRouteCar* car);
 // TrackedController::FindWhereIAm 0x801aee64: the nearest point on the current point's route
 // (24 m, posted for racers, by track distance), dropped when the car is more than 5 m off its

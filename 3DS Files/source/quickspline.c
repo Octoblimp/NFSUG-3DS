@@ -11,7 +11,7 @@
 // PORT: the GameCube's fused multiply-adds (fmadds, ps_madd) are written as a multiply then an
 // add, in retail's order; distances keep retail's frsqrte + two Newton steps, starting from
 // 1/sqrtf (Gekko's frsqrte is a ~12-bit estimate; after two steps both are at float precision).
-// Not yet: DoSnapshot 0x801aff28 (replays), FindClosestControlPoint 0x801b073c,
+// Left out (replays, debug, or no caller): DoSnapshot 0x801aff28, FindClosestControlPoint 0x801b073c,
 // FindClosestLateralOffset 0x801b0a70, MemoryImageLoad 0x801b0fb8, HasKink 0x801b100c,
 // LoaderQuickSpline 0x801b1128 (stand-alone spline chunks), the Caffeine debug plots, and the
 // worst-case statistics GetParam keeps (nQuickSplineDistanceWorstCaseIterations 0x803c2040,

@@ -2,7 +2,7 @@
 // NFSUG-3DS (TASKS.md #62); see futurepoints.h. The traffic's parts (the aggregate data,
 // IsDrivingLineValid / CanChangeDrivingLine, InterpolateDrivingLineSpeed,
 // GetMinForwardSlopeDifference, AllowTeleportation) came with the traffic port
-// (docs/retail_traffic.md). Not yet: the InvalidLaneChange tables, Dump.
+// (docs/retail_traffic.md), and the InvalidLaneChange tables (below). Left out: Dump (debug).
 #include "futurepoints.h"
 
 #include <math.h>
@@ -575,7 +575,7 @@ float fp_calculate_curvature_at(const FuturePoints* f, int line, int idx, float 
 		return 0.0f;
 	int mid = -1, end = -1;
 	if (0.0f <= dist) {
-		// PORT: the dist >= 0 search (point pairs dist apart) has no caller in the AI; not yet.
+		// PORT: the dist >= 0 search (point pairs dist apart) has no caller in the AI; left out.
 	}
 	if (end == -1) {
 		end = n - 1;

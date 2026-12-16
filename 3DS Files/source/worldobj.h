@@ -22,11 +22,25 @@
 #include <citro3d.h>
 #include <stdbool.h>
 
+#include "collworld.h"
+
 // After trackworld_load: `trackb` is the race's (trackworld_trackb); `reverse` the race direction.
 bool worldobj_load(const char* gameDir, const char* stream, const u8* trackb, u32 len, bool reverse);
 void worldobj_free(void);
 // World::DoTimestep's movers: the anim clocks; `player` fires the triggers it is in.
 void worldobj_update(float dt, const float player[3]);
+// WorldObject::SetCollisionVolume 0x8017f790 for each object with a CollisionVolumeHash (+0x08):
+// a WorldObjectCollisionBody in `w` (after coll_world_init; the TRACKB's polytopes loaded by
+// smokeable_load). Returns how many.
+int worldobj_coll_init(CollWorld* w);
+// The bodies to their objects' poses and velocities (over `dt`), before the cars' collisions.
+void worldobj_coll_sync(CollWorld* w, float dt);
+// MobileTopologyCoordinate::GetElevation 0x8017dc38 over the flat-topped objects
+// (FlatMobileTopology): `z` is the topology's elevation under `p` and *hit whether it had one;
+// `box` the asker's TopologyCoordinate box (min x, min y, max x, max y). A top wins when it is
+// higher -- either one over p.z + 1 m counting 50000 m lower -- or when the topology had nothing.
+// Returns the elevation, with *terrain, n and *hit set from a winning top.
+float worldobj_mobile_elevation(const float box[4], float z, const float p[3], int* terrain, float n[3], bool* hit);
 // After the scenery (opaque, then blended).
 void worldobj_draw(const C3D_Mtx* vp, const float eye[3]);
 // Track 1004's plane (XO_PlaneA_1b_01) where it is now; false with no plane. PlaneSoundObject

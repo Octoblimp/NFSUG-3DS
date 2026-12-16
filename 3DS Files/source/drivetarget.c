@@ -1,6 +1,6 @@
 // drivetarget -- retail's DriveTarget (Speed.elf 0x8005bf50..0x8005e9f0). New for NFSUG-3DS
 // (TASKS.md #62); see drivetarget.h. EstimateScore, CalculateMaxSpeed and the
-// FillWith/BlendWithCurrentAcceleration helpers (the avoidable / pass code's) are not yet.
+// FillWith/BlendWithCurrentAcceleration helpers (the avoidable / pass code's) are aidriver.c's.
 #include "drivetarget.h"
 
 #include <math.h>

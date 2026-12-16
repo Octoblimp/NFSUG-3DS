@@ -7,7 +7,8 @@
  * PSA and intro movies on the top screen, then LS_Splash_PC (press START). After them comes the
  * PC main menu, MU_Main_PC.fng, on the bottom screen (navigation below, the car above: standing
  * rule), where the D-pad moves between its options and a tap picks one (PORT: the PC mouse).
- * Choosing one logs "not yet"; nothing is faked.
+ * Each of its six buttons opens its screen (Customize, Underground, Quick Race, Online, Stats,
+ * Options); nothing is faked.
  *
  * Each package's objects play their FEng scripts and message responses (fescript.c): the menu
  * labels fade in, the current button's highlight bar lights, the description blurb follows it.
@@ -701,7 +702,8 @@ static void load_retail_order(void) {
 	ulog("CARS\\EXHAUST, BRAKES, PLATES packs -- read by carbuild when it builds a car (PORT)");
 	load_pack_file(PK_DYNTEX, "DYNTEX", "GLOBAL/DYNTEX.BIN");
 	// FEngPushPackage(PC_Loading.fng) on the idle list (Speed.exe 0x448650), Chyron.fng pushed and
-	// popped: the port loads PC_Loading.fng when it is started (ld_open), Chyron.fng not yet.
+	// popped: the port loads PC_Loading.fng when it is started (ld_open) and Chyron.fng with the
+	// chyron's own code (chy_*, CHY_LAYER).
 	load_pack_file(PK_HUDTEX, "HUDTEX", "GLOBAL/HUDTEX.BIN");
 	ulog("CARS\\TEXTURES.BIN, CARS\\WHEELS -- read by carbuild when it builds a car (PORT)");
 
@@ -875,7 +877,7 @@ static bool g_objInvisibleL[FE_LAYERS][FNG_MAX_WIDGETS];
 // unless the group's alpha is 0 or its flag 0x80000000 is set): a group's bit does not hide its
 // children. Set on the HUD layer, whose code is ported with retail's FEngSetVisible /
 // FEngSetInvisible (fe_set_visible_at). PORT: the other layers let a group's bit hide its
-// children, which the menus' code relies on (not yet checked against retail).
+// children, which the menus' code relies on.
 static bool g_retailVisL[FE_LAYERS];
 #define g_retailVis g_retailVisL[g_layer]
 // PORT (the user, 2026-11-14: the bottom screen takes a HUD like NFSHP2-3DS's): the HUD package's
@@ -2803,7 +2805,7 @@ static int run_splash(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 // characters, a '|' cursor); here it is the 3DS keyboard applet, which also shows retail's two
 // refusals (GenericOKDialog.fng in 0x4183b0) and stays up for another name. The PC mouse
 // (0x418ac0 and the package's click responses) is the touch screen. Profile delete (message
-// 0x1234DDD0, a GenericDialog.fng yes/no) is not yet (#92).
+// 0x1234DDD0, a GenericDialog.fng yes/no) deletes the profile (pcprofile.c, #92).
 
 // PORT: the PC mouse on MU_Main, on the touch screen. A tap on an option's text (its box from
 // text_rect, MAIN_TOUCH_PAD pixels more each way) makes it the current button and accepts it, as a
@@ -2953,10 +2955,9 @@ static void help_dialog_page(void) {
 	g_layer = 0;
 }
 
-// OpenModalDialog with {HELP_TITLE, pages, count, HELP_OK, done, back}.
-static bool help_dialog_open(const u32* pages, int count, u32 msgDone, u32 msgBack) {
-	const DialogConfig cfg = { HELP_TITLE, 0, 0, 0, 0, 0, 0 };
-	fesound_event(FE_SOUND_SUMMON_HELP);
+// OpenModalDialog with {title, pages, count, HELP_OK, done, back}.
+static bool info_dialog_open(u32 title, const u32* pages, int count, u32 msgDone, u32 msgBack) {
+	const DialogConfig cfg = { title, 0, 0, 0, 0, 0, 0 };
 	if (!dialog_open("HELP_Generic.fng", &cfg, NULL))
 		return false;
 	g_dlg.help = true;
@@ -2974,6 +2975,12 @@ static bool help_dialog_open(const u32* pages, int count, u32 msgDone, u32 msgBa
 	help_dialog_page();
 	ulog("InfoDialog: HELP_Generic.fng, %d page(s), page 1 0x%08lX", g_dlg.pageCount, (unsigned long)pages[0]);
 	return true;
+}
+
+// The help callers' {HELP_TITLE "Help", ...}.
+static bool help_dialog_open(const u32* pages, int count, u32 msgDone, u32 msgBack) {
+	fesound_event(FE_SOUND_SUMMON_HELP);
+	return info_dialog_open(HELP_TITLE, pages, count, msgDone, msgBack);
 }
 
 // MenuScreen +0x38, the help text BaseNotify 0x80105aa4 opens on the help message (0xC519BFC3)
@@ -3380,7 +3387,7 @@ static void log_profile_cars(const UserProfile* up) {
 		} else
 			ulog("FECarConfig: career car type 0x%08lx not in GLOBALB", (unsigned long)rd32le(career + 8));
 	} else
-		ulog("FECarConfig: no career car yet (ChooseCareerCarScreen picks one) -- not yet");
+		ulog("FECarConfig: no career car yet (MU_UG_ChooseCareerCar.fng picks one)");
 	const u8* db = up->state + UP_S_CARDB;
 	u32 count = rd32le(db + 0x61d8), total = 0, sigs = 0;
 	int ok = 0;
@@ -4477,8 +4484,8 @@ static void gs_scroll(u32 msg) {
 	ulog("GarageScreen: category %d (%s)", s_gs.cat[s_gs.cur].id, s_gs.cat[s_gs.cur].pkg);
 }
 
-// The parts browser's screens the port has (run_parts_browser switches between them); a move to
-// any other stays on the screen it came from and logs "not yet".
+// The parts browser's screens (run_parts_browser switches between them): every package the garage
+// tables name. A move to any other (none in the PC data) stays on the screen it came from, logged.
 static bool parts_screen_ported(const char* pkg) {
 	return pkg && (strcmp(pkg, "MU_Garage.fng") == 0 || strcmp(pkg, "MU_GaragePartsChooseVisual.fng") == 0 ||
 	               strcmp(pkg, "MU_GaragePartsCategoryVisual.fng") == 0 ||
@@ -4511,7 +4518,7 @@ static void gs_move_forward(void) {
 	if (!c->pkg)
 		return;
 	if (!parts_screen_ported(c->pkg)) {
-		ulog("GarageScreen: MoveForwardPackage -> %s%s -- not yet", c->pkg,
+		ulog("GarageScreen: MoveForwardPackage -> %s%s -- not a garage screen", c->pkg,
 		     c->id == 3 ? " (presets: save)" : c->id == 2 ? " (presets: load)" : "");
 		return;
 	}
@@ -5060,7 +5067,7 @@ static void gv_move_forward(void) {
 	if (!c->pkg)
 		return;
 	if (!parts_screen_ported(c->pkg)) {
-		ulog("GarageChooseVisualCategoryScreen: MoveForwardPackage -> %s -- not yet", c->pkg);
+		ulog("GarageChooseVisualCategoryScreen: MoveForwardPackage -> %s -- not a garage screen", c->pkg);
 		return;
 	}
 	fesound_trigger(c->id >= 0 && c->id < GV_MAX_CATEGORIES ? k_trigger[c->id] : 0);
@@ -5170,8 +5177,8 @@ static bool run_visual_screen(C3D_RenderTarget* top, C3D_RenderTarget* bot, cons
 // 0x8011627c on MapTable (0x80341318, 13 rows of 0x1c filled by the TU's static init 0x80129e90
 // from 0x8027d7a4..; row 11 is built in code at 0x8012a368); IsWideBodyInstalled 0x80116e40;
 // SetupPartsBrowser 0x8011a2a4. A pickable opens GaragePartsBrowser (below). The career (mode 1)
-// lists every category, locked by FECareerManager::IsUpgradeUnlocked, newly by the teller. Not
-// yet: the wide-body clash's HELP_Generic.fng InfoDialog.
+// lists every category, locked by FECareerManager::IsUpgradeUnlocked, newly by the teller. A part
+// that clashes with an installed wide body opens HELP_Generic.fng's InfoDialog first.
 
 typedef struct {        // a MapTable row (ePickablePartCategory's part list)
 	int category;       // +0x00 ePickablePartCategory
@@ -5334,7 +5341,7 @@ static void gcv_move_forward(void) {
 	s_partsBrowserCar = s_gcv.carHash;
 	s_partsBrowserList = c->category;
 	if (!parts_screen_ported(c->pkg)) {
-		ulog("GarageCategoryVisual: MoveForwardPackage -> %s (pickable %d, %d parts) -- not yet", c->pkg,
+		ulog("GarageCategoryVisual: MoveForwardPackage -> %s (pickable %d, %d parts) -- not a garage screen", c->pkg,
 		     c->category, gcv_parts_available(c->category));
 		return;
 	}
@@ -5354,10 +5361,12 @@ static void gcv_message(u32 msg) {
 		const GcvPickable* c = &s_gcv.pick[s_gcv.cur];
 		if (c->locked || !gcv_parts_available(c->category))
 			return;
-		if (gcv_wide_body_conflict(c->category))
-			ulog("GarageCategoryVisual: wide body on -- the HELP_Generic.fng InfoDialog (0xDD070611, "
-			     "0x16A674DE) not yet");
-		else // CarViewer::SetLookAtPart(the list's slot, the installed part, 0) 0x80117d9c
+		if (gcv_wide_body_conflict(c->category)) {
+			// InfoDialog::OpenModalDialog 0x80117e20: {0xDD070611, 0x16A674DE, 1 page, "OK" 0x639,
+			// no messages}; no SUMMON_HELP sound.
+			const u32 page = 0x16A674DEu;
+			info_dialog_open(0xDD070611u, &page, 1, 0, 0);
+		} else // CarViewer::SetLookAtPart(the list's slot, the installed part, 0) 0x80117d9c
 			miniworld_set_lookat_part(part_list_slot(c->category));
 		gcv_move_forward();
 		break;
@@ -5568,7 +5577,7 @@ static void gac_move_forward(void) {
 	// CarViewer::SetLookAtPart(FindPartListForCategory(r13-0x7210) slot, the installed part, 0)
 	miniworld_set_lookat_part(part_list_slot(s_lastVisualCategory));
 	if (!parts_screen_ported(c->pkg)) {
-		ulog("GarageChooseAccessoryCategoryScreen: MoveForwardPackage -> %s (list %d) -- not yet", c->pkg, list);
+		ulog("GarageChooseAccessoryCategoryScreen: MoveForwardPackage -> %s (list %d) -- not a garage screen", c->pkg, list);
 		return;
 	}
 	gmgr_push_screen("MU_GarageAccessoriesCategory.fng");
@@ -5675,10 +5684,9 @@ static bool run_accessory_category(C3D_RenderTarget* top, C3D_RenderTarget* bot,
 // IsPartInstalled 0x801156dc. GetCarPartCost 0x801b5fd8; FECareerManager::IsUpgradeUnlocked
 // 0x801b6cd0 (career_is_upgrade_unlocked). The window tint and neon lists (9, 10) take car type
 // 0x23's parts and GetLanguageForWindowTint 0x80118b0c / GetLanguageForNeon 0x80118b40. The career
-// (mode 1) buys (CanPlayerPurchasePart, FECareerManager::BuyPart). Not yet: the unlock teller's
-// newly-unlocked parts and the preview
-// part's own effect on the built car (RideInfo +0x71c, which UpdatePartsEnabled reads for engine,
-// caliper and hose parts; carbuild builds with none).
+// (mode 1) buys (CanPlayerPurchasePart, FECareerManager::BuyPart). The preview part is the first
+// ride's RideInfo +0x71c (CarRide.preview), which UpdatePartsEnabled reads for brake, engine,
+// caliper and hose parts (carbuild_build_preview).
 
 #define GPB_HEADING  0x42DB8D39u // PartsHeading
 #define GPB_PRICE_G  0x7C5A7469u // PartsPriceGroup
@@ -5717,6 +5725,7 @@ static void gmgr_preview_part(int slot, const CarPart* p) {
 	if (!s_gmgr.rideOk)
 		return;
 	s_gmgrPreview = p;
+	s_gmgr.ride[0].preview = p;  // RideInfo +0x71c
 	ride_set_part(&s_gmgr.ride[0], slot, p);
 	gmgr_show_ride(&s_gmgr.ride[0]);
 }
@@ -5742,6 +5751,7 @@ static void gmgr_install_part_ex(int slot, const CarPart* p, bool sync) {
 	if (!s_gmgr.rideOk)
 		return;
 	s_gmgrPreview = NULL;
+	s_gmgr.ride[0].preview = NULL;
 	CarRide* r = &s_gmgr.ride[1];
 	u32 skin, wheel;
 	if (!cp_resolve_config(g_globalB, g_globalBLen, s_gmgr.editing, 0, r->car, r->ride, &skin, &wheel))
@@ -6409,7 +6419,7 @@ static void rb_message(u32 msg) {
 		s_rimBrandPart = c->part;
 		static const char k_pkg[] = "MU_GarageRimsStyleBrowser.fng";
 		if (!parts_screen_ported(k_pkg)) {
-			ulog("GarageRimsBrandBrowser: MoveForwardPackage -> %s (%s) -- not yet", k_pkg, cp_name(c->part));
+			ulog("GarageRimsBrandBrowser: MoveForwardPackage -> %s (%s) -- not a garage screen", k_pkg, cp_name(c->part));
 			return;
 		}
 		gmgr_push_screen("MU_GarageRimsBrandBrowser.fng");
@@ -6500,8 +6510,8 @@ static bool run_rims_brand(C3D_RenderTarget* top, C3D_RenderTarget* bot, const c
 // (IsInstallingPart 0x8011f8a0, IsBuyingPart 0x8011f9c0, CanPlayerPurchasePart 0x8011f800), then
 // +0x84 switches back to the brands. The port follows the PC (RIMS_SIZE_BY_LEVEL): with the GC's
 // rule the PC's data lists no style at all for most cars (the stock wheel's size fits no rim).
-// Not yet: the career's newly-unlocked level (UnlockTeller::GetNewlyUnlockedPartLevel 0x801ba0d0,
-// mode 1 only).
+// The career's newly-unlocked level (UnlockTeller::GetNewlyUnlockedPartLevel 0x801ba0d0, mode 1
+// only): career_newly_part_level(0x11).
 
 #define RS_HEADING 0x4863E4C0u  // StyleHeading
 #define RS_PRICE_G 0x7C5A7469u  // PartsPriceGroup
@@ -6695,7 +6705,7 @@ static void rs_message(u32 msg) {
 		static const char k_pkg[] = "MU_GarageRimsBrowser.fng";
 		s_rimStyle = c->style;
 		if (!parts_screen_ported(k_pkg)) {
-			ulog("GarageRimsStyleBrowser: MoveForwardPackage -> %s (style 0x%08lx) -- not yet", k_pkg,
+			ulog("GarageRimsStyleBrowser: MoveForwardPackage -> %s (style 0x%08lx) -- not a garage screen", k_pkg,
 			     (unsigned long)c->style);
 			return;
 		}
@@ -7217,7 +7227,7 @@ static void gpm_move_forward(void) {
 	if (!c->pkg)
 		return;
 	if (!parts_screen_ported(c->pkg)) {
-		ulog("GaragePaintModScreen: MoveForwardPackage -> %s -- not yet", c->pkg);
+		ulog("GaragePaintModScreen: MoveForwardPackage -> %s -- not a garage screen", c->pkg);
 		return;
 	}
 	s_lastPaintCategory = c->id;
@@ -7553,7 +7563,7 @@ static bool perf_all_levels_locked(int path) {
 // GarageMain's 0x2401CD38, this screen on the list, the state 0, MU_PerformanceStats.fng.
 static bool perf_open_stats(const char* fromPkg, const char** to) {
 	if (!parts_screen_ported("MU_PerformanceStats.fng")) {
-		ulog("%s: FENG_BUTTON1 -> MU_PerformanceStats.fng -- not yet", fromPkg);
+		ulog("%s: FENG_BUTTON1 -> MU_PerformanceStats.fng -- not a garage screen", fromPkg);
 		return false;
 	}
 	hbb_pop();
@@ -8369,6 +8379,14 @@ static void gps_message(u32 msg) {
 	case GS_MSG_ACCEPT:
 		gps_action();
 		break;
+	case GS_MSG_HELP:
+		// The store mode's MenuScreen +0x38 (the ctor's 0xD2236188 over the screen table's
+		// 0xEAB74299): BaseNotify's help with it.
+		if (s_presetBrowserMode == 0) {
+			const u32 text = 0xD2236188u;
+			help_dialog_open(&text, 1, 0, 0);
+		}
+		break;
 	case PRESET_MSG_SAVE:
 		gps_save();
 		break;
@@ -8400,8 +8418,6 @@ static bool run_presets(C3D_RenderTarget* top, C3D_RenderTarget* bot, const char
 		return true;
 	memset(&s_gps, 0, sizeof s_gps);
 	ts_init(&s_gps.ts, "master_thumb", "car_thumb");
-	if (s_presetBrowserMode == 0)
-		ulog("GaragePresetsScreen: the store mode's screen help 0xD2236188 (MenuScreen +0x38) -- not yet");
 	int stored = 0;
 	for (int k = 0; k < PRESET_SLOTS; k++) { // AddThumb 0x800f48a8: GENERIC_STOCK for each
 		const int o = ts_add_node(&s_gps.ts, (u32)k, false, true);
@@ -9613,8 +9629,8 @@ static bool run_color_picker(C3D_RenderTarget* top, C3D_RenderTarget* bot, const
 // (0x80341de0) and WidebodySlotIconList_LD / _RD (0x803416bc / 0x803416d4) are built by the garage
 // TU's static init 0x80129cdc; the tables below are its values (read by running that init).
 // Zone -> (size) -> (slot) -> brand: each brand shows its decal on the car, X swaps black / white,
-// A asks to install it. Not yet (logged): the career's newly-unlocked level
-// (UnlockTeller::GetNewlyUnlockedPartLevel 0x801ba0d0).
+// A asks to install it. The career's newly-unlocked level (UnlockTeller::GetNewlyUnlockedPartLevel
+// 0x801ba0d0, 0x3a): the zone screen's and gmgr_set_newly_unlocked.
 
 #define GDZ_HEADING  0xC7982C82u // GarageDecalsHeading
 #define GDZ_TITLE    0xD2DEF4E5u // ModeTitle(68)
@@ -12051,14 +12067,14 @@ static int run_options_selector(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 						result = 3;
 						done = true;
 					} else {
-						ulog("OptionsSelectorMenu: %s -- its MU_Options_PC.fng page not yet", k_optButtons[b].name);
+						ulog("OptionsSelectorMenu: %s -- no MU_Options_PC.fng page", k_optButtons[b].name);
 					}
 				}
 			}
 		}
 		if (down & KEY_B) {
-			// 0x911AB364, then on the next tick (no profile change to save: UserProfileChangeChecker
-			// not yet) GoBack 0x800e3a04: the category back to 0, MU_Main.fng.
+			// 0x911AB364, then on the next tick (no profile change to save: the port writes the options
+			// on leaving anyway) GoBack 0x800e3a04: the category back to 0, MU_Main.fng.
 			fesound_event(FE_SOUND_MENU_BACK);
 			g_optCategory = 0;
 			// PORT: the PC writes the options only on a profile switch, an autosave and at exit
@@ -13006,7 +13022,8 @@ static bool run_eatrax(C3D_RenderTarget* top, C3D_RenderTarget* bot) {
 // Every "NameLine" String of the package (20 in Credits.fng) is one line; the language's
 // CREDITS_LINE_%05d labels are the text, handed out in turn as lines scroll off the top.
 // The text is game data (English.bin); nothing of it is in the port.
-// Not yet: the ctor's DAT_8033c500 = 9 (its readers not traced). The ctor's r13 -0x7138 = 1
+// Left out: the ctor's DAT_8033c500 = 9 (cFrontendDatabase +0x2eecc; also written by Default
+// and the Controller / HUD / ScreenPos menus' ctors, read nowhere). The ctor's r13 -0x7138 = 1
 // (FEngStartEPolyOverflows' flag: AddPoly may take more polys) has no counterpart here: this
 // renderer has no poly budget.
 
@@ -16142,8 +16159,8 @@ static void pause_draw(void) {
 // -> DoRestartRace 0x800a7730 (NotifyRestartRace, the style rewards, RCPostMessage 8); stats ->
 // PostRaceStats.fng; back -> ChangeToPrevScreen.
 // The Style and Rewards screens and the style commit: below (post_open_style, post_open_rewards,
-// post_commit_style). Not yet: the buttons' FEngSetButtonState, the career / tournament / drift / drag variants, the results'
-// speech. PORT: the D-pad moves between the menu's buttons, A clicks, B is back, a tap clicks; on
+// post_commit_style), with the career / tournament / drift / drag variants and the results' speech
+// (ug_postrace_speech). Left out: the buttons' FEngSetButtonState (the PC mouse-over states). PORT: the D-pad moves between the menu's buttons, A clicks, B is back, a tap clicks; on
 // the results A, START or a tap is 0xB5AF2461.
 enum { POST_NONE, POST_RESTART, POST_QUIT, POST_RESTART_EVENT, POST_NEXT_RACE };
 // The career's race (major mode 1, DAT_8033c38c): the event's kind (EventDesc +4, FERaceEvent
@@ -17696,13 +17713,13 @@ static void post_draw(void) {
 // (Speed.exe 0x4a7f90, 321_Go: the GameCube build has none -- RaceCoordinator::
 // DisplayCountdownNumber 0x80022008 is empty there).
 // Also the DriftGauge (ctor 0x800b3e00; a drift race loads HUD_Drift.fng, which has its objects).
-// Not yet (not made, so its objects stay hidden): SmokeShowGauges.
+// Left out (its objects stay hidden): SmokeShowGauges -- smokeshow is no PC race mode.
 // PORT: FEng layer HUD_LAYER on the top screen over the race, its 640x480 canvas at the top
 // screen's height (0.5), centred, as GarageMain.fng is drawn. The layer keeps retail's visibility
 // rules (g_retailVis): a group's invisible bit does not hide its children, and FEngSetVisible /
 // FEngSetInvisible reach a group's children (fe_set_visible_at).
-// Not yet: the profile's cPlayerSettings (ResetToDefaults 0x80033b24's are used: HUD flags 0x755,
-// +0..+3 zero) and the options' display bytes (TheRaceParameters +0x11c, a tGlobalDisplaySettings;
+// The profile's cPlayerSettings are ResetToDefaults 0x80033b24's (HUD flags 0x755,
+// +0..+3 zero), as are the options' display bytes (TheRaceParameters +0x11c, a tGlobalDisplaySettings;
 // its ResetToDefaults 0x80033cdc gives mirror 0x802f57ec 1, units 0x802f57ed (language != 0), 1P
 // map mode 0x802f57ee 0 (which SetTrackMapMode turns into mode 1), leaderboard 0x802f57f1 2). The
 // port keeps the map mode, the leaderboard, the mirror (g_optMirror) and the units in the options.
@@ -17939,7 +17956,7 @@ static void hud_features(u32* hiOut, u32* loOut) {
 		const int m = racescene_hud_mode();
 		lo = (m == 1 ? 1u : m == 3 ? hud_gauge_mode() : 0u) | 0x4000;
 	} else {
-		u32 v = 0x140000;  // Player +0x25c's vfunc +0x5c: not yet (0)
+		u32 v = 0x140000;  // Player +0x25c's vfunc +0x5c: 0 (only the debug world camera sets it)
 		if (g_optTrackMap != 6)  // the map mode byte (0x802f57ee) is not 6 (off)
 			v |= 1;
 		if (S & 0x100)
@@ -18140,11 +18157,12 @@ static void hud_tach_update(const CarSim* car) {
 		fe_printf_at(s_hud.speed, "%3d", (int)(fabsf(carsim_speed(car)) * (metric ? 3.6f : 2.237f)));
 		// One player (TheRaceParameters +0x34 == 1): the needle; more: the RPM bar (not ported).
 		fe_set_rotation_z(s_hud.needle, hud_rpm_angle(carsim_rpm(car), car->info.max));
-		// GetLetterForGear 0x800ae568 (GearToLetter 0x802bb394). Its colour by Car +0x3e4: not
-		// yet (the package's own).
+		// GetLetterForGear 0x800ae568 (GearToLetter 0x802bb394), coloured by Car +0x3a4 (in gear):
+		// 0xff0080c0, else 0xffff8040 (0x800ae8dc / 0x800ae8f4).
 		static const char k_gear[] = "RN1234567";
 		const int g = carsim_gear(car);
 		fe_printf_at(s_hud.gear, "%c", g >= 0 && g <= 8 ? k_gear[g] : (g == -1 ? 'A' : 'X'));
+		gm_set_color(s_hud.gear, carsim_clutch_engaged(car) ? 0xff0080c0u : 0xffff8040u);
 		// Shift_light: Player +0x23 (cPlayerSettings +3) 1 or 3 and the RPM past the optimal
 		// shift less the gear's range x PerfectShiftSplit; +3 is ResetToDefaults' 0, so hidden.
 		fe_set_visible_at(s_hud.shiftLight, false);
@@ -18217,10 +18235,10 @@ static bool hud_drag_msg_done(void) {
 	return !fe_script_running(s_hud.dtMsg, fe_hash_upper("ZoomIn"));
 }
 
-// DragTachometer::Update 0x800b1450 (TestRPM 0x803c0ea4 100: the car's RPM). Not yet: the gear
-// grinding message (Car::IsGrindingGears: the manual clutch's), the gear letter's colour by Car
-// +0x3e4 (orange 0xffff8000 when 0; the package's own here), the career tutorial flags (+0xb8 /
-// +0xbc).
+// DragTachometer::Update 0x800b1450 (TestRPM 0x803c0ea4 100: the car's RPM). Left out: the gear
+// grinding message (Car::IsGrindingGears 0x80029bbc reads DriveTrain +0x5c, which only the GC's
+// manual clutch, transmission mode 3, writes) and the career tutorial flags +0xb8 / +0xbc (the
+// ctor sets them, Update only clears them; nothing shows by them).
 static void hud_dragtach_update(const CarSim* car, const Race* r) {
 	if (!car)
 		return;
@@ -18246,7 +18264,8 @@ static void hud_dragtach_update(const CarSim* car, const Race* r) {
 		static const char k_gear[] = "RN1234567";
 		const int g = s_hud.dtGearNow;
 		fe_printf_at(s_hud.dtGear, "%c", g >= 0 && g <= 8 ? k_gear[g] : 'X');
-		gm_set_color(s_hud.dtGear, s_hud.dtGearColor);
+		// Car +0x3a4 (in gear): the package's colour (+0xa8), else 0xffff8000 (0x800b1788).
+		gm_set_color(s_hud.dtGear, carsim_clutch_engaged(car) ? s_hud.dtGearColor : 0xffff8000u);
 		// A new gear with a bonus: 0x598b065 over 0.5, else 0x27d2dd45, zooming in.
 		if (bonus <= 0.0f || 1.0f < bonus || s_hud.dtZoom || g == s_hud.dtGearLast) {
 			if (s_hud.dtZoom && hud_drag_msg_done()) {
@@ -20418,7 +20437,8 @@ static void fe_restore_after_race(void) {
 // PORT: retail unloads the front end (GameFlowManager::UnloadFrontend) and runs the race in
 // GameFlowManager's race states; here the front end stays loaded under the race and the race
 // returns to the track select. START pauses (MU_Pause_PC.fng, above): Leave Race returns to the
-// track select, Restart loads the same race again. Not yet: the results, the post-race flow.
+// track select, Restart loads the same race again. After the finish: the post-race screens
+// (post_draw and the post_* code above).
 // The loading screen (#95) is up from the start until the race's loading state ends.
 static bool g_raceNoResults;  // NeedToSeePostRaceResults 0x800abb08 false: the results are skipped
 static int s_raceFinishRank;  // the player's finish rank in the last race (0: did not finish)
@@ -20923,7 +20943,8 @@ static int qr_run_race(const QrRaceEvent* ev, const u8* cfg, bool restart) {
 			racescene_update(dt, post ? 0 : held);
 		lr_race_post();
 		const u64 tC = svcGetSystemTick();
-		// PORT: the HUD stops with the post-race screens (retail's HUD there: not yet checked).
+		// The HUD stops with the post-race screens: Player::DetermineHudFeatures 0x8002e480 gives none
+		// in RCSTATE_LOADING (1), INSTANT_REPLAY (5), POSTRACE (8) and the demo states (9, 10).
 		if (!paused && !post)
 			hud_update();
 		const u64 tD = svcGetSystemTick();
@@ -21184,8 +21205,8 @@ static void race_time_text(char* b, size_t n, int ticks) {
 
 // The race's numbers on the bottom screen: the countdown (Race::GetCountdownNumberToDisplay, which
 // RaceCoordinator::DisplayCountdownNumber hands the FE), the lap, the position, the race time and
-// the best lap. PORT: retail's HUD (the in-game FE packages, top screen) is not yet; these are
-// plain text lines. Nothing is shown before the countdown (the loading state).
+// the best lap. Retail's HUD (the in-game FE packages) is hud_update's, on the top screen; PORT:
+// these plain text lines on the bottom screen are an extra. Nothing is shown before the countdown (the loading state).
 // PORT: "Loading..." in the middle of the bottom screen while the race loads with the HUD up and
 // without the loading screen (PC_Loading.fng not found; ld_open). The countdown is the HUD's 321_Go (hud_cd_update).
 static void qr_draw_loading(const FfnFont* f) {
@@ -21240,7 +21261,7 @@ static void qr_draw_race_hud(const FfnFont* f, int numDrivers) {
 	}
 	if (rc->finishReason)
 		draw_text(f, "Finished", 8, 136, 0.8f, 0, yellow, 0.5f);
-	else if (racescene_wrong_way())  // PORT: text for the HUD's wrong-way warning (not yet)
+	else if (racescene_wrong_way())  // PORT: the bottom screen's copy of the HUD's WrongWIndi
 		draw_text(f, "WRONG WAY", 8, 136, 0.8f, 0, C2D_Color32(255, 64, 64, 255), 0.5f);
 }
 
@@ -21333,7 +21354,8 @@ static bool qr_start_race(void) {
 		// one run to the finish line.
 		ev.laps = 2;
 		ev.dragLength = (int)o[0xb];
-		ulog("RaceStarter: SetupDragRace's copy of the player's drag settings (+0x58) -- not yet");
+		// SetupDragRace's copy of the player's drag settings (+0x58): its effect, a manual box in
+		// every drag race, is racescene.c's.
 		break;
 	case QR_DRIFT: // SetupDriftRace 0x800c42dc
 		ev.traffic = 0;
@@ -26420,7 +26442,7 @@ int main(int argc, char** argv) {
 					continue;
 				}
 				const char* t = widget_text(ow);
-				ulog("MU_Main: \"%s\" -- not yet", t ? t : "?");
+				ulog("MU_Main: \"%s\" -- not a MU_Main_PC button", t ? t : "?");
 			}
 		}
 

@@ -43,7 +43,7 @@ typedef struct {
 } FpCar;
 
 // FuturePoints (0xd8 bytes).
-typedef struct {
+typedef struct FuturePoints {
 	int dir;                 // the vtable: 0 FuturePointsForwards, 1 FuturePointsBackwards
 	int count;               // +0x00
 	FuturePoint fp[FP_MAX];  // +0x04 (pointers in retail)
@@ -72,7 +72,7 @@ int fp_get_dl_car(const FuturePoints* f, const float pos[2], float* d, float* l,
 // CalculateCurvature(int, bVector2*, float) 0x801be5d0 over 0x801be308.
 float fp_calculate_curvature(const FuturePoints* f, int line, const float pos[2], float dist);
 // CalculateCurvature(int, int, float) 0x801be308 from point idx (dist < 0: the first, middle and last
-// points; dist >= 0 not yet).
+// points; dist >= 0, which no AI code asks for, left out).
 float fp_calculate_curvature_at(const FuturePoints* f, int line, int idx, float dist);
 // WhichSignpostWasTaken 0x801be8b8: the signpost between point i and i + 1, NULL none.
 const Signpost* fp_which_signpost_was_taken(const FuturePoints* f, int i);

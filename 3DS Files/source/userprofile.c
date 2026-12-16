@@ -116,7 +116,7 @@ static void cardb_default_customizable(u8* db) {
 	wr32(db + CDB_NUM_CUSTOM, 0);
 	if (!s_globalB) {
 		uplog("FEPlayerCarDB::DefaultCustomizableCars: 10 preset slots cleared; the customizable "
-			  "cars -- not yet (no GLOBALB)");
+			  "cars -- skipped (no GLOBALB)");
 		return;
 	}
 	// Each player's car type (CarTypeInfo +0x40 set, usage +0xc54 == 0), at most 20, gets
@@ -217,7 +217,7 @@ static void career_reset(u8* c) {
 		uplog("FECareerManager::Reset: the career car, car type %d (performance %.1f)",
 			  DEFAULT_CAR_TYPE, (double)perf);
 	} else
-		uplog("FECareerManager::Reset: the career car -- not yet (no GLOBALB or car type %d)",
+		uplog("FECareerManager::Reset: the career car -- skipped (no GLOBALB or car type %d)",
 			  DEFAULT_CAR_TYPE);
 	memset(c + 0x34c, 0, 0x100);
 	wr32(c + 0x1374, 0);
@@ -253,7 +253,7 @@ static void career_reset(u8* c) {
 
 void up_default(UserProfile* up) {
 	// PORT: the state starts from zero, the constructed state (the ctors 0x800b72e8, 0x800b8ed0,
-	// 0x801b60b4 clear what they set), so the parts not yet ported keep nothing from the profile
+	// 0x801b60b4 clear what they set), so a field no default sets keeps nothing from the profile
 	// held before; retail overwrites them with their defaults instead.
 	memset(up->state, 0, sizeof(up->state));
 	wr32(up->state + UP_S_CAREER + 0x44c, CAR_PP_VTABLE_PC);

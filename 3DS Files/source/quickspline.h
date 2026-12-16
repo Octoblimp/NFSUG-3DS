@@ -18,7 +18,7 @@ enum {
 };
 
 // QuickSplineBasisType (QuickSpline +8): 0 Overhauser (Catmull-Rom), the only one retail
-// gives a matrix (Init 0x801afea0). Not yet: any other basis (EvaluateSpline would read NULL).
+// gives a matrix (Init 0x801afea0); no other basis (retail's EvaluateSpline would read NULL).
 enum { QSPLINE_OVERHAUSER = 0 };
 
 // QuickSpline (0x2c bytes; ctor 0x801afdc4).

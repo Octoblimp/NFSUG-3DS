@@ -5,9 +5,9 @@
  * paints that follow each opponent's upgrade levels); its paint and vinyl lists are the ones
  * LoaderCarInfo 0x80187160 builds, rebuilt here once from the car part pack.
  *
- * Not yet:
- *  - RideInfo::ComputeMiscStats 0x8018c0bc (end of MatchPerformance): RideInfo +0x430..+0x440,
- *    which the race does not read.
+ * RideInfo::ComputeMiscStats 0x8018c0bc (the end of MatchPerformance, RideInfo +0x430..+0x440)
+ * is racescene.c's, at the car's load (ri_misc_stats): the results' fallback 0-60 and quarter mile.
+ * Left out:
  *  - The debug overrides retail reads first (PickRandomCarsOfSomeSort's car types at r13 - 0x6bb4
  *    .. - 0x6ba8, MatchCarPerformance's target measures at r13 - 0x6ba4 .. - 0x6b98, the Nissan
  *    mode at r13 - 0x6b38 / - 0x6b34): all off (-1 / 0) in a retail build, so their paths are left
@@ -158,7 +158,7 @@ static void match_performance_to(Ride* r, const Ride* target, float t, u32 level
 			break;
 		tol += tol;
 	}
-	// ComputeMiscStats 0x8018c0bc: not yet (see the top).
+	// ComputeMiscStats 0x8018c0bc: racescene.c's (see the top).
 	if (carClass < 4)
 		r->cls = (s8)carClass; // +0x424
 }

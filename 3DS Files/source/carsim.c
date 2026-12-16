@@ -1084,7 +1084,7 @@ static void dt_new_modifiers(CarSim* c) {  // ChooseNewShiftModifiers 0x80076f34
 }
 
 // DriveTrain::ComputeAuxiliaries 0x800773f8 (transmission modes 0..2; the manual clutch, mode 3,
-// and its gear grinding (+0x5c) are not yet). After a shift with a bonus (+0x68 over 0) the
+// and its gear grinding (+0x5c), are the GC's alone: the PC has no clutch). After a shift with a bonus (+0x68 over 0) the
 // engaged box's throttle multiplier (Engine +0x80) gets 1 + 2 x bonus, fading to 1 over 0.5 s
 // (DAT_8026f95c); then the bonus is spent.
 static void dt_aux(CarSim* c) {
@@ -1236,8 +1236,8 @@ static void dt_check_perfect_shift(CarSim* c, float rpm) {
 	c->shiftBonus = b < 0.5f ? 0.5f : 0.85f;
 }
 
-// DriveTrain::SetDesiredGear 0x80078304: a gear (>= 0) or -1, the automatic box. The sport box
-// (-2) is not yet. An up-shift from neutral or a forward gear gets CheckPerfectShift.
+// DriveTrain::SetDesiredGear 0x80078304: a gear (>= 0) or -1, the automatic box. Left out: the
+// sport box (-2), which the PC's options (automatic, manual) never pick. An up-shift from neutral or a forward gear gets CheckPerfectShift.
 static int dt_set_desired(CarSim* c, int param) {
 	const float rpmNow = c->engW * RAD_RPM;
 	if (param >= 0) {
@@ -1249,7 +1249,7 @@ static int dt_set_desired(CarSim* c, int param) {
 		return param;
 	}
 	if (param != -1)
-		return param;  // not yet: sport
+		return param;  // the sport box (never on the PC)
 	if (c->gear <= 1) {
 		c->desired = 2;
 		if (c->dtState == 3 && c->gear == 1)  // LAB_800784c8
@@ -1417,7 +1417,10 @@ static void drift_stabilizer(CarSim* c) {
 	c->wheel[2].grip2 = c->wheel[3].grip2 = g;
 }
 
-// PhysicsMover::ResolveForces 0x800820d8. MaybeForceYaw is not yet; the smokeshow stabiliser
+// PhysicsMover::ResolveForces 0x800820d8. Car::MaybeForceYaw 0x80029eb0 pushes only while the
+// driver's GetForceYaw is non-zero: PsychoDriver's 0x80065038 needs the J-stop (+0x1f8), which
+// only AIActionEndOfRace::CleanUp ever sets, to false -- so never, and it is left out. The
+// smokeshow stabiliser
 // and the drag race's ExagerateLurch are for those race types only.
 static void resolve_forces(CarSim* c) {
 	if (c->dampMode != 1)
@@ -1682,8 +1685,8 @@ void carsim_nitrous_timers(const CarSim* c, int* total, int* left, int* start, i
 // Player::RacingJoyHandler 0x80032c40, the nitrous event (0x80033044; PORT: from the held button's
 // edges): pressed with some available starts a burn (StartNitrous); released while burning stops
 // it (NitrousContinuous). Not in drift or drag races (r13-0x7a58 / r13-0x7a5c): racescene.c's
-// drive_input never sets in->nitrous there. Not yet: its StylePointsAccumulator moment, radial
-// blur and rumble.
+// drive_input never sets in->nitrous there. Its StylePointsAccumulator moment is style.c's NOS
+// PURGE, its radial blur smear.c's nitrous look (racescene.c); the rumble has no 3DS counterpart.
 static void nitrous_joy(CarSim* c, const CarSimInput* in) {
 	if (in->nitrous && !c->nosHeld) {
 		if (carsim_nitrous_available(c))
@@ -1910,7 +1913,7 @@ static void move(CarSim* c, float dt) {
 		}
 	}
 	update_car(c, dt);
-	// Skids (MaybeMakeSkids 0x80194f98) are not yet.
+	// Skids (MaybeMakeSkids 0x80194f98): skids.c, from racescene.c.
 }
 
 // ---- RealDriver / PlayerSteering ---------------------------------------------------------------
@@ -2012,7 +2015,7 @@ static float steer_speed(CarSim* c, float input, float dt) {
 }
 
 // PlayerSteering::DoSteering 0x800658e8 -> DoUndergroundSteering 0x80065984 (the pad; the wheel
-// controller's path is not yet).
+// controller's path has no 3DS counterpart).
 static u16 do_steering(CarSim* c, float input, float dt) {
 	window_record(&c->win1, input, c->clock);
 	float cur = (float)c->steerU16 * 0.00549316f;
@@ -2325,7 +2328,7 @@ void carsim_reset(CarSim* c, const float pos[3], u16 angle, float speed, CarSimP
 	carsim_place(c, pos, angle);
 	// FindFlatOnTrackPosition: each wheel's mount (CarPhysicsInfo +0x10 + i * 0x30, model space)
 	// turned by the heading about the position (eRotateZ, w = 1 at 0x8026a1a8), its elevation
-	// (TopologyCoordinate; the MobileTopologyCoordinate half: not yet), then the car's rows from
+	// (TopologyCoordinate, with racescene.c's probe adding the MobileTopology half), then the car's rows from
 	// the four and the CG's height over them. With a wheel off the topology: flat, z as given.
 	const float a = (float)angle * U16_RAD, ca = cosf(a), sa = sinf(a);
 	float w[4][3];
@@ -2554,6 +2557,11 @@ float carsim_turbo_boost(const CarSim* c, bool* has) {
 
 int carsim_gear(const CarSim* c) {
 	return c->gear;
+}
+
+// PhysicsMover::UpdateCar 0x80082894: Car +0x3a4 = the drivetrain's state (+0x44) is 3, in gear.
+bool carsim_clutch_engaged(const CarSim* c) {
+	return c->dtState == 3;
 }
 
 float carsim_bottom_out(const CarSim* c) {

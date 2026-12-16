@@ -70,6 +70,9 @@
 #define CW_MAX_SMOKE     32   // SmokeableSlotPool (SpawnSmokeables 0x801a82e4: 0x20 of 0x4a0)
 #define CW_SMOKE_BASE    100000
 #define CW_SMOKE_HANDLE(i) (CW_SMOKE_BASE + (i))
+#define CW_MAX_WOBJ      16   // PORT: the PC tracks' collidable world objects (at most 6 a track)
+#define CW_WOBJ_BASE     200000
+#define CW_WOBJ_HANDLE(i) (CW_WOBJ_BASE + (i))
 
 // bMatrix4 as the witness keeps it: rows 0-2 the rotation, row 3 the translation.
 typedef struct {
@@ -226,8 +229,26 @@ typedef struct {
 	float awokeAt;              // +0x150 the first Awaken (-1 never), clock
 } CwSmoke;
 
+// A WorldObjectCollisionBody (0x3f4 bytes; ctors 0x801a282c / 0x801a2954), type 4: a
+// DynamicCollisionBody with no RigidBody (+0x60 0), so GetMassInverse 0 (0x802885a8), the zero
+// inertia (0x80307ce8), ApplyImpulse nothing; its pose and velocities are its WorldObject's
+// (GetPosition / GetVelocity / GetAngularVelocity 0x8017f900..), bounciness 0.1 (0x802885c0),
+// friction 0.3 (0x802885c4), terrain 0 (0x801a306c). worldobj.c makes and moves it.
+// PORT: it moves outside the cars' step (Interpolate / Backup see it where it is).
+typedef struct {
+	bool used;
+	bool enabled;               // !+0x19
+	CollCarBody vol;            // +0xc the primitive and BuildBoundingVolumes' radii
+	float pos[3];               // the WorldObject's world matrix row 3
+	float R[3][3];              // and rows 0..2
+	float v[3], w[3];           // its velocity and angular velocity (world)
+	float bbMin[2], bbMax[2];   // +0x20 / +0x28 (UpdatePosition: pos -+ radiusXY)
+	int witnesses, collisions;  // +0x18 / +0x1a
+} CwWobj;
+
 typedef struct CollWorldS {
 	CwCar car[CW_MAX_CARS];
+	CwWobj wobj[CW_MAX_WOBJ];        // worldobj.c's (handles CW_WOBJ_HANDLE(i))
 	CwSmoke smoke[CW_MAX_SMOKE];     // smokeable.c's (handles CW_SMOKE_HANDLE(i))
 	CwTrackBody body[CW_MAX_BODIES];
 	CwWitness witness[CW_MAX_WITNESSES];
@@ -315,6 +336,11 @@ int coll_world_substeps(const CwCarStep step[CW_MAX_CARS], float dt);
 // NFSUG-3DS (#107): smokeable `i` (0..CW_MAX_SMOKE-1) gone: its witnesses and Collisions dropped,
 // the slot free.
 void coll_world_smoke_free(CollWorld* w, int i);
+// NFSUG-3DS: world object body `i` (0..CW_MAX_WOBJ-1) moved: its 2D box from pos and
+// vol.radiusXY (DynamicCollisionBody::UpdatePosition 0x80070cb4).
+void coll_world_wobj_moved(CollWorld* w, int i);
+// World object body `i` gone: its witnesses and Collisions dropped, the slot free.
+void coll_world_wobj_free(CollWorld* w, int i);
 // RigidBody::ApplyImpulse for a smokeable: `j` at `r` (from its CG, world).
 void coll_smoke_apply_impulse(CwSmoke* s, const float j[3], const float r[3]);
 // Its world inverse inertia (RigidBody +0x138: R^T invI R, as the impulses apply it).
@@ -331,6 +357,9 @@ int coll_world_car_hits(const CollWorld* w, int slot, int other[], float impulse
 // NFSUG-3DS: one of car `slot`'s live Collisions has a wallish track polygon (Collision::
 // IsWallInvolved 0x8006dd0c), what the AI's nitrous reads (AiCar.wallContact).
 bool coll_world_car_touches_wall(const CollWorld* w, int slot);
+// NFSUG-3DS: PsychoDriver::Drive's wall test (0x80064010): one of car `slot`'s Collisions involves
+// a wall, had an impulse (+0x0c) less than `within` seconds ago and sums (+0x48) over `minSum`.
+bool coll_world_car_hit_wall(const CollWorld* w, int slot, float within, float minSum);
 // NFSUG-3DS: car `slot`'s live Collisions (CollisionBody::GetCollision 0x80070524 over its +0x1a
 // count), what AIAction::GetCollisionClassification reads: the seconds since each began (+0x08)
 // and its last contact point (+0x24, world). How many (at most `max`).

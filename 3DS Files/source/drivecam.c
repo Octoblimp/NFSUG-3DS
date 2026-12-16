@@ -532,7 +532,7 @@ static bool test_segment_to_poly(const TrackPolygon* t, float* best, const float
 // TopologyCoordinate::ConstrainToTopology 0x8003cccc, constraint type 1 (the only one Update's
 // path asks for): `to` pulled back along from-to to `gap` short of the nearest polygon it crosses.
 // The box is from, then to +- gap (bInitializeBoundingBox 0x8016c080, bExpandBoundingBox 0x8016c118).
-// Not yet: type 0 (the plane / vertical handling), which no camera code uses.
+// Left out: type 0 (the plane / vertical handling), which no camera code uses.
 static bool constrain_to_topology(const TopoCoord* coord, const float from[3], float to[3], float gap) {
 	float lo[3], hi[3];
 	for (int e = 0; e < 3; e++) {
@@ -646,7 +646,7 @@ bool drivecam_get_pov(const uint8_t* info, int type, DriveCamPov* out) {
 	if (!info)
 		return false;
 	int32_t n;
-	memcpy(&n, info, 4);  // view mode 3 (split screen): +4, the POVs at +0x60 (not yet)
+	memcpy(&n, info, 4);  // view mode 3 (split screen): +4, the POVs at +0x60 (one view here)
 	const uint8_t* p = info + 0x10;
 	for (int i = 0; i < n; i++, p += 0x10) {
 		int16_t t;
@@ -825,7 +825,7 @@ void drivecam_update(DriveCam* c, const DriveCamCar* car, float dt, bool lookBac
 	shake_update(c, dt);
 
 	// DriveCameraMover::Update 0x80097698.
-	// Not yet: CameraFollowDefaultCar (r13 -0x7504, 1) off, which follows the car of
+	// Left out: CameraFollowDefaultCar (r13 -0x7504, 1) off, which follows the car of
 	// CameraFollowThisCarInstead (GetCarByDriverNumber, bRefreshTweaker) -- a debug switch.
 	// The birds-eye members +0x3c / +0x40 are zeroed here and read only by dead code.
 	const float m = 1.0f;  // CamGlobalMultiplier (r13 -0x7568), set to 1 each update
@@ -996,7 +996,7 @@ void drivecam_update(DriveCam* c, const DriveCamCar* car, float dt, bool lookBac
 	const float lagOff = c->disableLag ? 0.0f : c->lag * 1.0f * k;
 	const float lb = 1.0f - (b_cos((uint16_t)(int)(c->lookback * 32768.0f)) + 1.0f) * 0.5f;
 
-	// The boom: along, height, across, pitch. Not yet: UseTweakables (r13 -0x7610, 0), whose Lag
+	// The boom: along, height, across, pitch. Left out: UseTweakables (r13 -0x7610, 0), whose Lag
 	// 7.3, Height 2.3, LatOffset 0, Angle 10000 and MaxAngle stand in for the POV's.
 	float fwd = outside ? lagOff * (1.0f - lb) + -pov.fwd : -pov.fwd;
 	float height = pov.height;
@@ -1097,7 +1097,7 @@ void drivecam_update(DriveCam* c, const DriveCamCar* car, float dt, bool lookBac
 	}
 
 	// The birds-eye look back: up and over the car (split screen: 16 along, 1 up, 3540 pitch).
-	// Not yet: view mode 3's numbers are here but its POV table (CameraInfo +0x60) is not read.
+	// Left out: view mode 3 (split screen)'s POV table (CameraInfo +0x60); one view on a 3DS.
 	if (c->useBirdsEye && c->lookback > 0.0f) {
 		const float look = c->lookback, w = 1.0f - look;
 		const bool split = c->viewMode == 3;
@@ -1192,7 +1192,7 @@ void drivecam_update(DriveCam* c, const DriveCamCar* car, float dt, bool lookBac
 	c->fov = (pov.type >= 0 && pov.type < 5) ? k_fovTable[pov.type] : 0x32dc;  // PORT: guarded
 	c->nearZ = pov.type == 3 ? 0.4f : 0.5f;  // NearClipInCar (r13 -0x74fc), 0x80271964
 	shake_apply(c);  // ApplyCameraShake(viewId 1, view) 0x8017c2a4
-	// Not yet: Camera +0xb0 (TargetDistance = bDistBetween(the camera's last position, car pos)),
+	// Left out: Camera +0xb0 (TargetDistance = bDistBetween(the camera's last position, car pos)),
 	// and +0xb4 = 15 / +0xb8 = 65 (focal distance, depth of field) when +0x398 is 0 (the player's
 	// is 1). SetCameraMatrix(view, RealTimeElapsed) 0x800886cc is the caller's (c->view).
 	if (c->useBirdsEye)

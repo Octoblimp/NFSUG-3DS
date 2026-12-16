@@ -2,10 +2,11 @@
  * Speed.elf). See race.h for the class map. Every function names its Speed.elf address; constants
  * cite theirs (DAT_8026xxxx). PORT marks what has no retail counterpart, NFSUG-3DS changes.
  *
- * Not yet (each named where it would run): the replay manager's events
- * (MonitorLeadership, CrossFinishLine) and its playback branch, SetInitialRoutesForAI, the AI top
- * speed estimate, traffic cars' movement mode at the start, the FE's start-race screens, the car
- * blink (BlinkBlinkPoof) and the AI goal a finished AI car gets, GracePeriodIsActive (catch-up).
+ * Done elsewhere: SetInitialRoutesForAI (racescene.c, ai_set_initial_route), traffic cars'
+ * movement mode at the start (the caller's traffic_set_race_stage), BlinkBlinkPoof (racescene.c
+ * poofs the car), the finished AI car's goal (racescene.c's ai_finish), GracePeriodIsActive
+ * (aidriver.c). Left out: the replay manager's events (MonitorLeadership, CrossFinishLine) and
+ * its playback branch -- the PC game never records or plays back a replay.
  */
 #include "race.h"
 
@@ -366,7 +367,7 @@ static void update_lap_counts(Race* r, RacingCar* rc) {
 		rc->maxBoundary = b;
 		rc->newBoundary = 1;
 		const int t = race_round_time(0.01f, r->clock->timer - info.ticksAgo);  // DAT_8026af74
-		// (the replay manager's playback branch is not yet: the port never plays back)
+		// (the replay manager's playback branch: the PC never plays back)
 		if (timer_set(rc->crossTime[0])) {
 			rc->prevSplit[i] = rc->splitTime[i];
 			rc->prevBestSplit[i] = rc->bestSplit[i];
@@ -606,7 +607,7 @@ void race_start(Race* r, RaceCarInput* input, int numCars, int stage) {  // Race
 	}
 	sort_by_leadership(r);
 	sort_by_leadership(r);
-	// SetInitialRoutesForAI 0x80037834: not yet (AI).
+	// SetInitialRoutesForAI 0x80037834: racescene.c's opponents_ai_init (ai_set_initial_route).
 	race_set_stage(r, stage);
 	// The TimeAroundTrackTable by the first car's class (one player: Race +0x30's car).
 	time_table_build(r, numCars > 0 ? input[0].carClass : 0);
@@ -696,14 +697,17 @@ void race_finish_car(Race* r, int idx, int rank, bool blink, int reason) {  // F
 		set_finished_racing(r, rc->car, reason);
 		r->aiDriving[rc->car] = true;  // SetInputMode(0), Car::SetControlMode(3)
 	}
-	// An AI car (Car +0x24 == 3) gets AI goal 0x11 (its controller +0x3f4): not yet (AI).
+	// An AI car (Car +0x24 == 3) gets AI goal 0x11 (its controller +0x3f4): racescene.c's ai_finish
+	// (AI_ACTION_END_OF_RACE).
 	if (blink)
 		r->vanish[rc->car] = true;  // BlinkBlinkPoof (racescene.c poofs the car)
 }
 
 void race_update(Race* r) {  // Race::Update 0x80036c58
 	if (r->stage == RACE_STAGE_COUNTDOWN && race_countdown_number(r) == 4) {
-		// feStartRaceScreensSetFadeOut: not yet (the FE start-race screens)
+		// feStartRaceScreensSetFadeOut 0x800a6a30: PreRaceStats.fng's FadeOut. Left out: that screen
+		// draws nothing (its ctor 0x800a62ec hides every object and SetVisibility(true) has no
+		// caller); its skip (message 4) is racescene.c's A.
 		race_set_stage(r, RACE_STAGE_RACING);
 	}
 	if (r->stage == RACE_STAGE_RACING)
@@ -735,7 +739,7 @@ void race_update(Race* r) {  // Race::Update 0x80036c58
 		}
 	}
 	sort_by_leadership(r);
-	// MonitorLeadership 0x800366f4: replay events only (not yet).
+	// MonitorLeadership 0x800366f4: replay events only (no replays on the PC).
 	if (r->params.goal == 3) {  // lap knockout: the last car on each completed lap is out
 		for (int i = 0; i < r->numCars; i++) {
 			RacingCar* rc = r->order[i];

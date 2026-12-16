@@ -5,8 +5,10 @@
 // NFSUG-3DS: retail shares built TrackPolygons between coordinates through a slot pool (0x400 of
 // them, TopologyTree::AssignTrackPolygon 0x8003d980, FlushUnusedTrackPolygons 0x8003d8f0, the
 // record's +6 the slot); here each coordinate builds its own, which gives the same polygons.
-// Not yet: MobileTopology (other cars' roofs as ground, GetElevation__24MobileTopologyCoordinate
-// 0x8017dc38) and TrackPolygon::TestSegmentToPoly (SegmentIntersects 0x8003c928).
+// MobileTopology (FlatMobileTopology: a world object's flat top as ground, MobileTopology-
+// Coordinate::GetElevation 0x8017dc38) is worldobj.c's. Left out: TrackPolygon::TestSegmentToPoly
+// / SegmentIntersects 0x8003c928, whose only caller is PreviewRoute::MakePauseSpline (the zone
+// preview camera, joy event 0x78 JOY_EVENT_ZONE_PREVIEW, which no ScannerConfig row binds).
 #include "topology.h"
 
 #include <float.h>

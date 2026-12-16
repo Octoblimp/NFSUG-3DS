@@ -71,7 +71,7 @@ static void worker(void* arg) {
 	(void)arg;
 	for (;;) {
 		LightEvent_Wait(&s_go);
-		s_jobOk = carbuild_build(s_ld.gameDir, s_job.car, s_job.ride, s_jobSkin, s_jobWheel, s_ld.globalB,
+		s_jobOk = carbuild_build_preview(s_ld.gameDir, s_job.car, s_job.ride, s_job.preview, s_jobSkin, s_jobWheel, s_ld.globalB,
 		                         s_ld.globalBLen, 128, &s_jobOut);
 		__dmb();
 		s_done = true;
@@ -269,7 +269,7 @@ bool carloader_build_current(CarBuild* out) {
 	if (!s_ld.haveCurRide)
 		return false;
 	const u64 t0 = osGetTime();
-	const bool ok = carbuild_build(s_ld.gameDir, s_ld.curRide.car, s_ld.curRide.ride, s_ld.curSkin, s_ld.curWheel,
+	const bool ok = carbuild_build_preview(s_ld.gameDir, s_ld.curRide.car, s_ld.curRide.ride, s_ld.curRide.preview, s_ld.curSkin, s_ld.curWheel,
 	                               s_ld.globalB, s_ld.globalBLen, 128, out);
 	llog("%s rebuilt for the backdrop (after a race) in %lu ms%s", s_ld.curRide.car,
 	     (unsigned long)(osGetTime() - t0), ok ? "" : " -- NOT BUILT (carbuild's lines say why)");

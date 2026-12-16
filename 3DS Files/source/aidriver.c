@@ -3809,7 +3809,8 @@ static void controller_think(AiCar* a, float dt) {
 			return;
 		pd_set_desired_speed(&a->pd, 0.0f, 0.0f, 0.0f, true);
 		pd_steer_straight_ahead(&a->pd);
-		// +0x428 = 20000 and the movement-mode timers (Car::SetMovementMode): not yet.
+		// +0x428 = 20000 and the movement-mode timers (Car::SetMovementMode 0x8004b564..0x8004b630):
+		// left out -- a racer here stays on its PhysicsMover (no MellowMover / BeltMover).
 		return;
 	}
 	if (a->haveAction && a->action.type != AI_ACTION_PULL_OVER && !a->finished) {
@@ -3824,7 +3825,8 @@ static void controller_think(AiCar* a, float dt) {
 				c->resetRequest = true;  // Car::PleaseResetMeLater
 		}
 	}
-	timer_count_down(&a->crossedTimer, dt);  // +0x47c (+0x424, +0x43c, +0x440: theirs not yet)
+	timer_count_down(&a->crossedTimer, dt);  // +0x47c (+0x424 / +0x428: the movers' timers, left
+	                                         // out; +0x43c / +0x440: the ctor's, read nowhere)
 	a->thinkTimer = a->thinkTimer - dt;
 	// The round robin: frame % 8 picks one AI racer, at most every 0.2 s each.
 	const int k = w->frame % 8;
@@ -4133,7 +4135,7 @@ static bool change_traffic_lane(AiCar* a, float thresh, AiChoice* choice, DriveT
 }
 
 // (AIAction::GetNewTrafficLane 0x80050214, the traffic actions' GetNewDrivingLine: not called on
-// the ported paths -- not yet.)
+// the ported paths -- left out.)
 
 // --- DriveTrafficLane (0x80054704..0x800549a4)
 
@@ -4651,6 +4653,45 @@ void ai_traffic_set_current_route(AiCar* a, TrackRoute* r, TrackRoutePoint* pt, 
 	traffic_set_current_route(a, r, pt, lane);
 }
 
+// AICarController::SetCurrentRoute 0x8004aab4 with a driving line (no GetNewDrivingLine): +0x3ec
+// the current route's number (-1 none), then DrivingLocation::SetRoute.
+static void racer_set_current_route(AiCar* a, TrackRoute* r, TrackRoutePoint* pt, int line) {
+	if (!r || !pt)
+		return;
+	a->prevRoute = a->loc.route ? a->loc.route->number : 0xff;  // +0x3ec, a byte: -1 reads 0xff
+	a->loc.route = r;
+	a->loc.point = pt;
+	a->loc.line = line;
+}
+
+// Race::SetInitialRoutesForAI 0x80037834, one racer: a grid slot's route takes the car on its
+// closest point (FindClosestPoint, 1e8 m, flags 0, distance 0: 0x8026b1e0 / 0x8026b1dc) and the
+// car's driving line (GetDrivingLineNumberForCar: its class). Without one, a drag race finds
+// where the car is (FindWhereIAm(0)) and puts it on its nearest traffic lane; any other race only
+// does FindWhereIAm(0) for the first AI racer (the NearestRoutePointInfo it fills is never valid
+// before). PORT: the test track 1099's debug branch (r13-0x76c4 / -0x76bc) is left out.
+int ai_set_initial_route(AiCar* a, int route, bool first) {
+	if (route >= 0) {
+		TrackRoute* r = tr_get_route(route);
+		TrackRoutePoint* pt = r ? tr_route_find_closest_point(r, a->car->pos, 1e8f, 0, 0.0f) : NULL;
+		racer_set_current_route(a, r, pt, a->carClass);
+		return r && pt ? route : -1;
+	}
+	if (a->world->drag) {
+		find_where_i_am(a, false);
+		if (loc_clear(&a->loc))
+			return -1;
+		const int lane = tr_get_nearest_traffic_lane(a->car->pos, a->loc.point, ctrl_dir(a), 0xff, 0xff);
+		racer_set_current_route(a, a->loc.route, a->loc.point, lane);
+		return a->loc.route->number;
+	}
+	if (first) {
+		find_where_i_am(a, false);
+		return loc_clear(&a->loc) ? -1 : a->loc.route->number;
+	}
+	return -1;
+}
+
 // HasCrossedOppositePrimaryTeleportationSpot 0x8018f05c: on the emitter's route, past the other
 // direction's primary spot -- driving it forwards, beyond primary[1] (numPoints - 2 when -1);
 // backwards, before primary[0] (at least 1).
@@ -4832,6 +4873,10 @@ void ai_traffic_step(AiCar* a, float dt) {
 	pw.raceSeconds = race_started(w) ? secs_since(w, w->raceStartTick) : -1.0f;
 	pw.racing = w->racing;
 	pw.drag = w->drag;
+	pw.physicsMover = false;  // a TrafficMover
+	pw.wallHit = false;
+	pw.tick = w->tick;
+	pw.nosStopped = NULL;  // TrafficController::JustStoppedNitrous 0x8018fc34: nothing
 	pd_drive(&a->pd, &pw, dt);
 	pd_apply(&a->pd);
 	ai_update_headlights_and_horn(a);  // Car::FinishMovement's
@@ -4908,6 +4953,10 @@ void ai_step(AiCar* a, float dt) {
 	pw.raceSeconds = race_started(w) ? secs_since(w, w->raceStartTick) : -1.0f;
 	pw.racing = w->racing;
 	pw.drag = w->drag;
+	pw.physicsMover = true;
+	pw.wallHit = a->wallHit;
+	pw.tick = w->tick;
+	pw.nosStopped = &a->nosStopped;  // AIDriver::JustStoppedNitrous 0x80069934
 	pd_drive(&a->pd, &pw, dt);
 	pd_apply(&a->pd);
 	ai_update_headlights_and_horn(a);  // Car::FinishMovement's

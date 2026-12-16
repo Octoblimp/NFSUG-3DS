@@ -870,7 +870,9 @@ bool trackworld_load(const char* gameDir, int race, const char* stream, bool rev
 	float slot0[3];
 	if (!start) {
 		if (!trackworld_grid(0, slot0, NULL)) {
-			wlog("race %d: no grid slot 0 -- not yet: CalculateRacerPositions' track-path fallback", race);
+			// CalculateRacerPositions' track-path fallback is left out: every PC TRACKB has 8 Forward- and
+			// 8 BackwardStartingPosition markers (the drifts, never reversed, forward only).
+			wlog("race %d: no grid slot 0 -- the car at the origin", race);
 			slot0[0] = slot0[1] = 0;
 		}
 		start = slot0;

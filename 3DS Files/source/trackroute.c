@@ -35,13 +35,12 @@
 // NFSUG-3DS: the route lists are arrays in TrackRouteManager, not links in the records (a file's
 // 4-byte slot cannot hold a host pointer); retail's crashes on bad data (route numbers past 127,
 // records past the chunk, signpost indices past the array, misaligned records) are refusals here.
-// Not yet: FuturePoints (the AI's and RealController's look-ahead along the routes, which picks
-// the player's route point in retail once it is built; see tr_location_think), the sticky signpost
-// decisions (CarController +0x8..+0x24, ClearStickyDecisions 0x8005be50), DoPointerSnapshot
-// 0x8003fa24..0x8003fbac and DrivingLocation::DoSnapshot (replays), the TrafficIntersection and
-// CrossTrafficEmitter records (loaded; traffic.c reads the emitters), the route editor stubs
-// 0x80040898..0x800408b8.
+// RealController's FuturePoints and sticky signpost decisions pick the player's route point (see
+// tr_location_think). Left out: DoPointerSnapshot 0x8003fa24..0x8003fbac and
+// DrivingLocation::DoSnapshot (replays), the TrafficIntersection and CrossTrafficEmitter records
+// (loaded; traffic.c reads the emitters), the route editor stubs 0x80040898..0x800408b8.
 #include "trackroute.h"
+#include "futurepoints.h"
 #include "trafficinter.h"
 
 #include <math.h>
@@ -828,8 +827,52 @@ int tr_location_direction(const TrackRouteCar* car) {
 	return dir;
 }
 
+// ---- CarController's sticky signpost decisions, for RealController ----
+
+// ClearStickyDecisions 0x8005be50.
+static void clear_sticky_decisions(TrackRouteLocation* loc) {
+	for (int i = 0; i < 8; i++)
+		loc->sticky[i] &= 0x7fffffffu;
+}
+
+// DoStickyDecisions 0x8005bd4c: forget a decision 10 m (DAT_8026df98) behind the car.
+static void do_sticky_decisions(TrackRouteLocation* loc, const TrackRouteCar* car, int dir) {
+	const Signpost* sps = tr_manager()->signposts;
+	for (int i = 0; i < 8; i++) {
+		if (!(loc->sticky[i] & 0x80000000u))
+			continue;
+		float d = tp_compare_distances(sps[(loc->sticky[i] >> 22) & 0xff].dist, car->coord->dist);
+		if (dir != s_raceDirection)
+			d = -d;
+		if (d < -10.0f)
+			loc->sticky[i] &= 0x7fffffffu;
+	}
+}
+
+// CarController::SignPostDecision 0x8005bbe0 with RealController's WantToTakeSignpost 0x801afb9c
+// (types 8 and 2) and its empty DealWithTakingFutureSignpost 0x801afbbc.
+static bool player_sign_post_decision(void* user, const Signpost* sp) {
+	TrackRouteLocation* loc = user;
+	const int idx = (int)(sp - tr_manager()->signposts);
+	if ((loc->direction == 1) != (sp->backwards == 1) || sp->type == 3)
+		return false;
+	for (int i = 0; i < 8; i++) {
+		const uint32_t v = loc->sticky[i];
+		if ((v & 0x80000000u) && (int)((v >> 22) & 0xff) == idx)
+			return (v & 0x40000000u) != 0;
+	}
+	const bool r = sp->type == 8 || sp->type == 2;
+	if (sp->type != 9)
+		for (int k = 0; k < 8; k++)  // GetStickyIndex 0x8005be08: the first free entry
+			if (!(loc->sticky[k] & 0x80000000u)) {
+				loc->sticky[k] = (uint32_t)idx << 22 | (uint32_t)(r & 1) << 30 | (loc->sticky[k] & 0x803fffffu) |
+				                 0x80000000u;
+				break;
+			}
+	return r;
+}
+
 void tr_location_find_where_i_am(TrackRouteLocation* loc, const TrackRouteCar* car, bool racing) {
-	// ClearStickyDecisions 0x8005be50: not yet (the signpost choices are FuturePoints').
 	const float dist = car->coord->dist;
 	bool found = false;
 	if (loc->point) {
@@ -875,9 +918,13 @@ void tr_location_init(TrackRouteLocation* loc, const TrackRouteCar* car) {
 	loc->accel = 0.0f;  // DAT_802894a0
 	loc->point = NULL;
 	tr_location_find_where_i_am(loc, car, true);
-	// RealController ctor 0x801af120 (its FuturePoints, +0x44 / +0x58 / +0x5c: not yet).
+	// RealController ctor 0x801af120: SetFuturePointsDirection(the race's), Clear; the sticky
+	// decisions empty (CarController ctor). +0x58 / +0x5c are Think's DriveTarget prediction's.
 	dl_clear(&loc->current);
 	loc->direction = s_raceDirection;
+	memset(loc->sticky, 0, sizeof loc->sticky);
+	if (loc->fp)
+		fp_init(loc->fp, s_raceDirection);
 }
 
 void tr_location_tracked_think(TrackRouteLocation* loc, const TrackRouteCar* car, float dt) {
@@ -907,24 +954,70 @@ int tr_location_player_driving_line(const TrackRouteCar* car, const TrackRoutePo
 	return car->carClass;
 }
 
+// UpdateFuturePoints 0x801af63c: first the FuturePoints -- with any, the point nearest the car's
+// distance along them (GetDL(Car), GetClosestPoint(d, 0, 0)), taken with the current line when
+// the car is within their span (from the first's distance less 24 m, DAT_802896f4, to the last's)
+// and no more out of bounds than half its width (DAT_802896ec); else FindWhereIAm(true) and the
+// tracked point. Then FuturePoints::Update on the location, or Clear when it is clear.
+static void update_future_points(TrackRouteLocation* loc, const TrackRouteCar* car) {
+	FuturePoints* f = loc->fp;
+	bool found = false;
+	if (f && f->count) {
+		const int line = tr_location_player_driving_line(car, loc->current.point);
+		float d = 0.0f, l = 0.0f;
+		fp_get_dl_car(f, car->pos, &d, &l, line);
+		const int idx = fp_get_closest_point_dist(f, d, 0, 0);
+		if (idx >= 0) {
+			const FuturePoint* p = &f->fp[idx];
+			if (d >= f->fp[0].dist - 24.0f && d <= f->fp[f->count - 1].dist &&
+				fpt_get_amount_out_of_bounds(p, l, line) <= car->halfWidth) {
+				TrackRoute* r = p->route >= 0 && p->point >= 0 ? tr_get_route(p->route) : NULL;
+				TrackRoutePoint* pt = r && p->point >= 0 ? &r->points[p->point] : NULL;
+				dl_set_route(&loc->current, r, pt, loc->current.line);
+				found = true;
+			}
+		}
+	}
+	if (!found) {
+		tr_location_find_where_i_am(loc, car, true);  // vtable +0x64(1)
+		TrackRoute* r = tracked_current_route(loc);
+		TrackRoutePoint* pt = loc->point;
+		if (!r || !pt)
+			dl_clear(&loc->current);
+		else
+			dl_set_route(&loc->current, r, pt, tr_location_player_driving_line(car, pt));
+	}
+	if (!f)
+		return;
+	if (loc->current.route) {  // !DrivingLocation::IsClear 0x801ae9b8 (the route alone)
+		FpCar fc;
+		fc.carClass = car->carClass;
+		fc.pos[0] = car->pos[0];
+		fc.pos[1] = car->pos[1];
+		// CalculateLookaheadDistance 0x8005bb8c on GetLookaheadTime 0x801af31c (DAT_802896bc).
+		float t = 2.0f;
+		if (t < 2.0f)
+			t = 2.0f;
+		const float ld = car->speed * t;
+		fc.lookahead = ld < 50.0f ? 50.0f : ld;
+		fc.keepBehind = false;  // KeepFuturePointsBehindMe 0x801afbe4
+		fc.decide = player_sign_post_decision;
+		fc.user = loc;
+		fp_update(f, &loc->current, &fc);
+	} else
+		fp_clear(f);
+}
+
 void tr_location_think(TrackRouteLocation* loc, const TrackRouteCar* car) {
 	const int dir = tr_location_direction(car);
-	if (dir != loc->direction) {
-		// SetFuturePointsDirection, FuturePoints::Clear, ClearStickyDecisions: not yet.
+	if (dir != loc->direction) {  // SetFuturePointsDirection, FuturePoints::Clear, ClearStickyDecisions
+		if (loc->fp)
+			fp_init(loc->fp, dir);
+		clear_sticky_decisions(loc);
 	}
 	loc->direction = dir;
-	// UpdateFuturePoints 0x801af63c. Retail first tries its FuturePoints (the route points ahead,
-	// following the signposts it decides on): the one nearest the car, if the car is within their
-	// span and on the road. NFSUG-3DS: FuturePoints are not yet ported, so this is always the
-	// branch retail takes when they are empty or the car has left them.
-	tr_location_find_where_i_am(loc, car, true);
-	TrackRoute* r = tracked_current_route(loc);
-	TrackRoutePoint* pt = loc->point;
-	if (!r || !pt)
-		dl_clear(&loc->current);
-	else
-		dl_set_route(&loc->current, r, pt, tr_location_player_driving_line(car, pt));
-	// Then FuturePoints::Update (or Clear when the location is clear): not yet.
+	do_sticky_decisions(loc, car, dir);
+	update_future_points(loc, car);
 }
 
 float tr_location_amount_out_of_bounds(const TrackRouteLocation* loc, const TrackRouteCar* car) {

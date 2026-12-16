@@ -5,8 +5,8 @@
 //
 // NFSUG-3DS: the GJK distance test (SCEA_GJKdistance 0x8007B31C, the GetSPImpls, GJKWafer
 // 0x8007CD1C) and the CollisionBody / witness / contact machinery (DoTimestepCollisions
-// 0x8001F014) for the car against the track polygons are in collworld.c. Not yet: the world
-// object bodies (WorldObjectCollisionBody ctor 0x801A282C) and car-vs-car.
+// 0x8001F014) for the cars against the track polygons, each other and the world objects'
+// bodies (WorldObjectCollisionBody ctor 0x801A282C; worldobj.c) are in collworld.c.
 #include "collision.h"
 
 #include <math.h>

@@ -10,9 +10,10 @@
 // - the body, then each wheel: [RotZ(180)] RotY(spin) [RotZ(steer)] T(pos + lift) in the car's space;
 // - the car's light flares after it (RenderFEFlares 0x80175514; flares.c).
 // NFSUG-3DS: the grids are turned with the car (the front end's car is never turned, so its
-// draws are as before). Not yet: the ground probe's tilt of the neon's alpha (f21, 0 in the
-// front end). In a race the racers have no grid (carrender_drop_fe_shadow: retail's in-game
-// grid is %s_SHADOWIG, which no racer has) and carshadow.c draws the hull shadow instead.
+// draws are as before). The neon's alpha fades as the car tilts and, in a race, as it leaves the
+// ground (neon_colour). In a race the racers have no shadow grid (carrender_drop_fe_shadow:
+// retail's in-game grid is %s_SHADOWIG, which no racer has; carshadow.c draws the hull shadow
+// instead) but keep the neon.
 #include "carrender.h"
 
 #include <math.h>
@@ -35,6 +36,12 @@ void carrender_set_min_lod(int lod) {
 
 void carrender_set_grid(bool on) {
 	s_gridOn = on;
+}
+
+// Render's ground probe (0x801728fc: skipped in the front end, cr3 / r15).
+static bool s_inGame;
+void carrender_set_in_game(bool on) {
+	s_inGame = on;
 }
 
 struct CarRender {
@@ -244,17 +251,18 @@ static float bsin_f(float rad) {
 // CarRenderInfo::Render's neon colour (0x801739a8..0x80173c04), each frame: t the RealTimer x
 // 0.00025 = `t`; flicker = (int)(|bSin(6.1 t)| |bSin(7.2 t)| 1.2); p = |bSin(4.7 t)|; R = RED +
 // (int)(p (RED2 - RED)), G and B the same, A = (int)((ALPHA + (int)(p (ALPHA2 - ALPHA)) +
-// flicker) f28), each clamped to 0..254. f28 = min(max(the car matrix's [2][2], 0), 1) (1 - f21)
-// is 1 for an upright car with f21 (the ground probe's) 0. An alpha of 0 skips the layer
+// flicker) f28), each clamped to 0..254. f28 = min(max(the car matrix's [2][2], 0), 1) (1 - f21):
+// f21 (0x80172920) is the car's height over the ground (its origin's z less GetElevation's) over
+// 3 m (0x80283194), clamped to 0..1, and 0 in the front end. An alpha of 0 skips the layer
 // (0x80173c30). The strips' psModulate takes 2 x the colour, clamped (as flares.c), so *rgba is
 // that.
-static bool neon_colour(const CarRender* cr, float t, u32* rgba) {
+static bool neon_colour(const CarRender* cr, float t, float fade, u32* rgba) {
 	const float a1 = fabsf(bsin_f(t * 6.1f)), a2 = fabsf(bsin_f(t * 7.2f)), p = fabsf(bsin_f(t * 4.7f));
 	const int flicker = (int)(a1 * a2 * 1.2f);
 	int c[4];
 	for (int i = 0; i < 4; i++)
 		c[i] = cr->neonAttr[i] + (int)(p * (float)cr->neonAttr[4 + i]);
-	c[3] = (int)((float)(c[3] + flicker) * 1.0f);
+	c[3] = (int)((float)(c[3] + flicker) * fade);
 	for (int i = 0; i < 4; i++)
 		c[i] = c[i] < 0 ? 0 : c[i] > 0xfe ? 0xfe : c[i];
 	if (!c[3])
@@ -393,7 +401,13 @@ void carrender_draw(const CarRender* cr, const C3D_Mtx* vp, const float rot[3][3
 		model3d_draw(cr->shadow, &m, MODEL3D_BLENDED);
 	}
 	u32 neonRgba;
-	if (cr->neon && s_gridOn && neon_colour(cr, seconds, &neonRgba)) {
+	float up = rot[2][2] < 0.0f ? 0.0f : rot[2][2] > 1.0f ? 1.0f : rot[2][2];
+	float h = 0.0f;
+	if (s_inGame) {
+		const float d = origin[2] - groundZ;
+		h = d <= 0.0f ? 0.0f : d < 3.0f ? d / 3.0f : 1.0f;
+	}
+	if (cr->neon && s_gridOn && neon_colour(cr, seconds, up * (1.0f - h), &neonRgba)) {
 		C3D_Mtx m;
 		grid_mvp(&m, vp, rot, origin, groundZ);
 		model3d_draw_tinted(cr->neon, &m, MODEL3D_BLENDED, neonRgba);

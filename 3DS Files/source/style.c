@@ -626,7 +626,8 @@ void style_update(const StyleInput* in, bool hud) {
 	s_last = *in;
 	s_in = &s_last;
 	// Player::RacingJoyHandler 0x80033090: a burn started before GO (Race +0 <= 3) is a NOS
-	// PURGE (DAT_8026ad34 1); after it, the radial blur (not yet).
+	// PURGE (DAT_8026ad34 1); after it, the radial blur (RadialBlurOn 0x80003e8c: the view's +0x44,
+	// smear.c's nitrous look, which racescene.c turns on while the burn lasts).
 	if (in->nosStart != s_lastNos && timer_set(in->nosStart) && in->race->stage <= RACE_STAGE_COUNTDOWN)
 		trigger(STYLE_NOS_PURGE, 1.0f);
 	s_lastNos = in->nosStart;

@@ -66,6 +66,12 @@ typedef struct {
 bool carbuild_build(const char* gameDir, const char* car, const CarPart* const ride[CP_NUM_SLOTS],
                     u32 skinHash, u32 wheelHash, const u8* globalB, u32 globalBLen, int maxTex,
                     CarBuild* out);
+// carbuild_build with RideInfo +0x71c, the part the garage previews (NULL none): UpdatePartsEnabled
+// takes the wheel off for a BRAKE part or a CALIPER paint, the hood for an ENGINE part or a HOSE
+// paint.
+bool carbuild_build_preview(const char* gameDir, const char* car, const CarPart* const ride[CP_NUM_SLOTS],
+                            const CarPart* preview, u32 skinHash, u32 wheelHash, const u8* globalB,
+                            u32 globalBLen, int maxTex, CarBuild* out);
 void carbuild_free(CarBuild* b);
 // NFSUG-3DS: a textures-only .nfsc of the damaged windows (UpdateCarReplacementTextures):
 // WINDOW_DAMAGE0..2 then WINDOW2_DAMAGE0..2, for damage levels 1..3. Free with free(out->data).

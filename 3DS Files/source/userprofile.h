@@ -66,7 +66,7 @@ void up_set_name(UserProfile* up, const char* name);
 void up_default(UserProfile* up);
 // GLOBALB (resident, as LoadGlobalChunks leaves it) for the defaults' car configs
 // (FECarConfig::SetDefaults, rideinfo.c); cp_init must have run on it. Until it is set the defaults
-// log the cars "not yet".
+// log the cars as skipped.
 void up_set_car_types(const u8* globalB, u32 len);
 // Speed.exe 0x41d8a0: "<dir>/<name>_autosave.ugd". False when it cannot be written.
 bool up_write_autosave(const UserProfile* up);

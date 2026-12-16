@@ -15,8 +15,7 @@
  * header +0x78 once its cuts end.
  * The scene's people -- its NISCrowd and NISFlagGirl WorldObjects (LaunchCohort(section)) -- are
  * crowd.c's, loaded by nis_begin and freed by nis_end.
- * Not yet: the scene's DJ and props (NISdj / NISProp: TRACKB 1001 places none),
- * the two cars' look-ahead controller (CarAnimationStates[1]: the front wheels' steer, +0x3b2).
+ * The scene's DJ and props (NISdj / NISProp) are not drawn: TRACKB 1001 places none.
  */
 #ifndef NFSUG_NIS_H
 #define NFSUG_NIS_H

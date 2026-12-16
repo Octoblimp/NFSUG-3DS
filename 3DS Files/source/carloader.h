@@ -12,6 +12,7 @@ typedef struct {
 	int type;
 	char car[32];
 	const CarPart* ride[CP_NUM_SLOTS];
+	const CarPart* preview;  // +0x71c: the part the garage previews (UpdatePartsEnabled), NULL none
 } CarRide;
 
 // InitGarageCarLoaders 0x800bcef0 -> Init(1) 0x800bc984, plus what the worker needs to build.

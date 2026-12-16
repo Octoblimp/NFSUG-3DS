@@ -48,6 +48,11 @@ typedef struct {
 	float raceSeconds;      // seconds since the race start (TheRaceStartTick), -1 not started
 	bool racing;            // Car +0x1c +0x10 == 0 (or no racing car)
 	bool drag;              // a drag race (DAT_802f5730 or r13 - 0x7a54): the nitrous hold lets go
+	bool physicsMover;      // Car +0x28 == 1 (a racer's PhysicsMover; a traffic car's is a TrafficMover)
+	bool wallHit;           // one of the car's Collisions involves a wall, had an impulse in the last
+	                        // 0.2 s and sums over 10 (Drive's CollisionBody scan, 0x80064010)
+	uint32_t tick;          // the WorldTimer (r13 - 0x5508)
+	uint32_t* nosStopped;   // the controller's JustStoppedNitrous stamp (AIDriver +0x4cc); NULL none
 } PsychoWorld;
 
 void pd_init(PsychoDriver* pd, CarSim* car, int carClass, int driverType);  // ctor 0x80063194

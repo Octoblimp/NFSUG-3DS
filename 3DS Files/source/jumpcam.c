@@ -22,6 +22,7 @@
 #include "dbglog.h"
 #include "futurepoints.h"
 #include "topology.h"
+#include "trackpath.h"
 
 #define TIME_SCALE 0.4f       // DAT_8026a95c
 #define TIME_SCALE_SECS 8.0f  // DAT_8026a950
@@ -40,6 +41,7 @@ static struct {
 	float eye[3];            // Player +0x55c: the camera's place
 	float eye2[3];           // Player +0x57c: zone 7's
 	float side;              // CameraDataItems +0x88: the car's place across the frame, +-0.4
+	float pctFrom, pctTo;    // CameraDataItems +0x0c / +0x10: the zoom's run in track percent
 	TopoCoord coord;
 } s_j = { .scale = 1.0f };
 static bool s_hold;  // PORT test hook: DebugJumpHold=
@@ -54,6 +56,15 @@ static float height_max(int s) { return graph(2.5f, 0.5f, s); }      // gJumpHei
 static float jump_air_max(int s) { return graph(2.5f, 0.5f, s); }    // gJumpAirtimeMaximums
 
 static float ground(const float p[3]) { return topo_get_elevation(&s_j.coord, p, NULL, NULL, NULL); }
+
+// A TrackPathCoordinate's +0x10 at `p`: its track distance over the track's length.
+static float track_percent(const float p[3]) {
+	if (!tp_ready())
+		return 0.0f;
+	TrackPathCoord tc;
+	tp_coord_init_at(&tc, p);
+	return tc.percent;
+}
 
 // AverageAir(T, &maxHeight, &airTime, stopAtGround = 1): the car's path over T seconds in steps of
 // 3 m (DAT_8026a428), under gravity and the downforce. PORT: the start is the car's position less
@@ -207,6 +218,9 @@ static bool place_camera(const JumpCamCar* c) {
 	s_j.side = left ? -0.4f : 0.4f;  // +0x88: DAT_8026a8c0 (min L) / DAT_8026a8bc (max L)
 	roadside(far, !left, line, s_j.eye);
 	roadside(near, left, line, s_j.eye2);  // the other edge (roadside()'s flag is `right`)
+	// CameraDataItems +0x10: the track percent at the far point (a TrackPathCoordinate there,
+	// 0x8002c19c; PORT: at the eye beside it, the same place along the track).
+	s_j.pctTo = track_percent(s_j.eye);
 	const float g = ground(s_j.eye);
 	if (s_hold) {  // PORT test hook (DebugJumpHold=): retail's spot against the one used
 		const float* r = left ? a : b;
@@ -247,6 +261,8 @@ static void request_zone(const JumpCamCar* c, int zone) {  // RequestZone(zone, 
 	if (zone == 6)
 		s_j.zoneT = s_j.simT;
 	else {
+		// CameraDataItems +0x0c (and +0x28): the car's track percent now (Car +0x7e8).
+		s_j.pctFrom = track_percent(c->pos);
 		// ChangeCameraMover(0x10): the second place, no lower than the car (FinishMovement raises
 		// it as the car comes down) and 1 m over the ground.
 		memcpy(s_j.eye, s_j.eye2, sizeof s_j.eye);
@@ -332,16 +348,23 @@ float jumpcam_update(const JumpCamCar* c, float dt) {
 
 // TrackCarCameraMover::Update 0x80092fb8 with ChangeCameraMover's CameraDataItems: the eye spline's
 // two points are both the placed eye (+0x55c / +0x56c), so the eye stays put. The FOV is the zoom
-// spline's g_InitJumpZoom (20 degrees; +0x6c 0: no dolly zoom). The look is the car raised
+// spline (+0x338; +0x6c 0: no dolly zoom) at 31 x the car's progress from CameraDataItems +0x0c to
+// +0x10 in track percent (Car +0x7e8), clamped to 0..1 (0x800932a4): zone 6's 32 points are all
+// g_InitJumpZoom (20 degrees); zone 7's run 20 - 0.25 k (g_JumpZoomAdj), from the car's percent as
+// the zone began to zone 6's far point, so the view closes in to 12.25 degrees. The look is the car raised
 // 0.2 (+0x84) and moved across by +-0.4 (+0x88), each x the distance x tan(FOV / 2), across along
 // (eye - car) x up. The spring (+0x5c / +0x60 0) and the car-space offset (+0x78.. 0) do nothing.
-// PORT: zone 7's zoom spline runs 20 -> 12.25 degrees (g_JumpZoomAdj 0.25 a point) on the car's
-// speed against CameraDataItems +0x10 (a TrackPathCoordinate field not yet read); held at 20.
 bool jumpcam_view(const float carPos[3], float eye[3], float look[3], uint16_t* fov) {
 	if (s_j.zone != 6 && s_j.zone != 7)
 		return false;
 	memcpy(eye, s_j.eye, sizeof s_j.eye);
-	const float zoom = 20.0f;  // g_InitJumpZoom r13-0x7a9c
+	float zoom = 20.0f;  // g_InitJumpZoom r13-0x7a9c
+	if (s_j.zone == 7) {
+		const float span = s_j.pctTo - s_j.pctFrom;
+		float t = span != 0.0f ? (track_percent(carPos) - s_j.pctFrom) / span : 0.0f;
+		t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+		zoom -= 0.25f * (t * 31.0f);  // g_JumpZoomAdj r13-0x7a98; DAT_80271614
+	}
 	*fov = (uint16_t)(zoom * 65536.0f / 360.0f);
 	float d[3] = { eye[0] - carPos[0], eye[1] - carPos[1], eye[2] - carPos[2] };
 	float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);

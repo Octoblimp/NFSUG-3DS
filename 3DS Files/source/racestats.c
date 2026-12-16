@@ -4,10 +4,10 @@
 
 #include <string.h>
 
+#include "brandom.h"
+
 // FinishedRaceStatsEntry::Construct(RacingCar*, bool) 0x800ba1ec. +0xbc / +0xc0 (the style points
 // and the DriverInfo's +0x730) are the caller's (racescene.c: style.c is not in the host build).
-// Not yet (PORT: zero): for an opponent that completed the race (status 1) with no 0-60 / quarter time, the random
-//   ones from its RideInfo (+0x438..+0x440, bRandom) and drag's GetTheoreticalTopSpeed one.
 static void construct_entry(RaceStatsEntry* e, const Race* r, const RacingCar* rc, const RaceStatsDrift* d) {
 	memset(e, 0, sizeof *e);
 	const bool human = r->input && r->input[rc->car].isPlayer;
@@ -54,6 +54,28 @@ static void construct_entry(RaceStatsEntry* e, const Race* r, const RacingCar* r
 	// 0).
 	if (r->params.drift && r->params.laps >= 1 && r->params.laps <= 10)
 		e->rank = e->driftLapPos[r->params.laps - 1];
+	// A car that completed the race (status 1) with no quarter mile (speed <= 0, DAT_802740ec, or
+	// a time 0 / 0x7fffffff) or no 0-60 gets its RideInfo's (+0x440 / +0x43c / +0x438), each
+	// +-5% (DAT_802740f4) by bRandom(2.0) - 1; a time to Timer ticks (x 4000 + 0.5, SetTime
+	// 0x8025e464). Extrapolated (+0x114) in a drag race: GetTheoreticalTopSpeed less up to 5%.
+	if (e->status == 1 && r->input) {
+		const RaceCarInput* in = &r->input[rc->car];
+		const bool qtSet = e->quarterTime != 0 && e->quarterTime != 0x7fffffff;
+		if (e->quarterSpeed <= 0.0f || !qtSet) {
+			float q = in->miscQuarterSpeed;
+			e->quarterSpeed = q * 0.05f * (b_random_float(2.0f) - 1.0f) + q;
+			q = in->miscQuarterTime;
+			e->quarterTime = (int)((q * 0.05f * (b_random_float(2.0f) - 1.0f) + q) * 4000.0f + 0.5f);
+		}
+		if (e->zeroToSixty == 0 || e->zeroToSixty == 0x7fffffff) {
+			const float z = in->miscZeroToSixty;
+			e->zeroToSixty = (int)((z * 0.05f * (b_random_float(2.0f) - 1.0f) + z) * 4000.0f + 0.5f);
+		}
+		if (rc->extrapolated && r->params.drag) {
+			const float t = in->theoreticalTop;
+			e->topSpeed = t - t * 0.05f * b_random_float(1.0f);
+		}
+	}
 	if (e->status == RACE_FINISH_KNOCKED_OUT)
 		e->raceTime = 0;
 }

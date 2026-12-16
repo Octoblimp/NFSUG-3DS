@@ -51,8 +51,7 @@ typedef struct {
 } RaceStats;
 
 // cFinishedRaceStats::Construct 0x800ba72c for a finished race (RacingCar::GetPlayer: the input
-// car's isPlayer), then CalculatePositionsForEachLap 0x800ba838. Not yet: the entry fields listed in
-// racestats.c.
+// car's isPlayer), then CalculatePositionsForEachLap 0x800ba838.
 // The player's drift numbers (DriftManager +0x38, the DRIFT moment's +0x34 / +0x30); NULL: none.
 typedef struct {
 	int lapPos[10];

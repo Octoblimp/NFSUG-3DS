@@ -15,7 +15,7 @@
 //
 // One car, free driving on the road surface, with nitrous (CarState's Timers and the Engine's
 // NOSCurve term) and the drag races' engine heat, blow-outs, one-time nitrous kick and
-// perfect-shift bonus (carsim_set_drag). Damage is not ported yet; carsim.c marks each "not yet".
+// perfect-shift bonus (carsim_set_drag). Damage is cardamage.c's (CarDamage / BodyDamage).
 #pragma once
 
 #include <3ds.h>
@@ -292,6 +292,7 @@ float carsim_rpm(const CarSim* c);
 // the car has a turbo (Engine +0xa8 above 0).
 float carsim_turbo_boost(const CarSim* c, bool* has);                       // the tachometer's (CarState +0x39c)
 float carsim_yaw_always(const CarSim* c);                 // CarState::GetYawAlways 0x8006bec0 (radians)
+bool  carsim_clutch_engaged(const CarSim* c);           // Car +0x3a4: DriveTrain +0x44 == 3
 int   carsim_gear(const CarSim* c);                      // 0 R, 1 N, 2 first, ... (Car +0x3d4)
 float carsim_bottom_out(const CarSim* c);                // CarState +0x2ec[0..3] summed (this frame)
 int   carsim_clutch_state(const CarSim* c);              // CarState +0x394 (DriveTrain +0x3c, 0..3)

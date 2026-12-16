@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "model3d.h"
+#include "collision.h"
 #include "dbglog.h"
 
 #define WO_TAG 0x0003B300u
@@ -42,6 +43,7 @@ typedef struct {
 	u32 hash;
 	Model3D* m;
 	float c[3], r;  // the bounding box's centre and half diagonal
+	float mn[3], mx[3];  // WorldModel::GetLocalBoundingBox 0x801a1e34
 } WoModel;
 
 typedef struct {
@@ -60,6 +62,18 @@ typedef struct {
 	u32 sound;         // +0x6c SoundHash (CreateSoundObject 0x8014b28c's type name)
 	float pos[3], vel[3];  // GetPosition / GetVelocity (PORT: by difference), sounding ones only
 	bool posSet;
+	u32 cv;            // +0x08 CollisionVolumeHash (0 none)
+	bool flat;         // +0x68: a FlatMobileTopology on its body (WorldObject ctor 0x8017f400)
+	int body;          // its CW_WOBJ slot, -1 none
+	float bodyPos[3], bodyR[3][3];  // the body's last pose (its velocities by difference)
+	bool bodySet;
+	// FlatMobileTopology 0x8017e168: one MobileTrackPolygon, the top of the body primitive's
+	// bounding box (z = its max), in world space after MobileTopology::Update 0x8017df3c.
+	float top[4][3];   // the body-space corners
+	float topW[4][3];  // UpdatePosition 0x8017e43c: the corners through the world matrix
+	float topN[4];     // +0x64: the plane (normal, d)
+	float topMin[2], topMax[2];  // MobileTopology +0x08 / +0x10: the polygon's box
+	int terrain;       // the body's GetTerrainType (0)
 } WoObj;
 
 typedef struct {
@@ -155,6 +169,8 @@ static bool load_props(const char* gameDir, const char* stream) {
 			mn[a] = rdf(hd + 0x18 + 4 * a);
 			mx[a] = rdf(hd + 0x24 + 4 * a);
 			m->c[a] = 0.5f * (mn[a] + mx[a]);
+			m->mn[a] = mn[a];
+			m->mx[a] = mx[a];
 			d2 += 0.25f * (mx[a] - mn[a]) * (mx[a] - mn[a]);
 		}
 		m->r = sqrtf(d2);
@@ -200,6 +216,9 @@ static void walk(const u8* d, u32 lo, u32 hi, int depth) {
 				o->type = rd32(q);
 				o->name = rd32(q + 4);
 				o->sound = rd32(q + 0x6c);
+				o->cv = rd32(q + 0x08);
+				o->flat = rd32(q + 0x68) != 0;
+				o->body = -1;
 				o->model = mi;
 				for (int k = 0; k < 4; k++)
 					for (int c = 0; c < 3; c++)
@@ -354,6 +373,182 @@ void worldobj_update(float dt, const float player[3]) {
 		}
 		o->posSet = true;
 	}
+}
+
+// MobileTrackPolygon::UpdatePosition 0x8017e43c (the corners through the body's world matrix,
+// the plane through the first three) and MobileTopology::Update's box.
+static void flat_update(WoObj* o, const float rows[4][3]) {
+	for (int k = 0; k < 4; k++)
+		for (int c = 0; c < 3; c++)
+			o->topW[k][c] = o->top[k][0] * rows[0][c] + o->top[k][1] * rows[1][c] + o->top[k][2] * rows[2][c] + rows[3][c];
+	float e1[3], e2[3], nn[3];
+	for (int c = 0; c < 3; c++) {
+		e1[c] = o->topW[1][c] - o->topW[0][c];
+		e2[c] = o->topW[2][c] - o->topW[1][c];
+	}
+	nn[0] = e1[1] * e2[2] - e1[2] * e2[1];
+	nn[1] = e1[2] * e2[0] - e1[0] * e2[2];
+	nn[2] = e1[0] * e2[1] - e1[1] * e2[0];
+	const float l = sqrtf(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]);
+	for (int c = 0; c < 3; c++)
+		o->topN[c] = l > 0.0f ? nn[c] / l : 0.0f;
+	o->topN[3] = o->topN[0] * o->topW[0][0] + o->topN[1] * o->topW[0][1] + o->topN[2] * o->topW[0][2];
+	o->topMin[0] = o->topMax[0] = o->topW[0][0];
+	o->topMin[1] = o->topMax[1] = o->topW[0][1];
+	for (int k = 1; k < 4; k++)
+		for (int c = 0; c < 2; c++) {
+			if (o->topW[k][c] < o->topMin[c])
+				o->topMin[c] = o->topW[k][c];
+			if (o->topW[k][c] > o->topMax[c])
+				o->topMax[c] = o->topW[k][c];
+		}
+}
+
+// WorldObject::SetCollisionVolume 0x8017f790: "BB" (bStringHash, 0x80285120) boxes the model's
+// local bounding box (WorldObjectCollisionBody 0x801a2954, GJKBoxPoly); any other hash is
+// FindGJKPolytope(hash, no CG), else the stock box -2.217, -0.971, -0.2 .. 2.165, 0.971, 0.624
+// (0x80288570..0x80288584; WorldObjectCollisionBody 0x801a282c). Then BuildBoundingVolumes and
+// UpdatePosition.
+int worldobj_coll_init(CollWorld* w) {
+	int n = 0;
+	const u32 bb = bstring_hash("BB");
+	for (int i = 0; i < s_w.nObj; i++) {
+		WoObj* o = &s_w.obj[i];
+		o->body = -1;
+		o->bodySet = false;
+		if (!o->cv || n >= CW_MAX_WOBJ)
+			continue;
+		CwWobj* b = &w->wobj[n];
+		memset(b, 0, sizeof *b);
+		if (o->cv == bb) {
+			const WoModel* m = &s_w.model[o->model];
+			coll_box_init(&b->vol.own, m->mn[0], m->mn[1], m->mn[2], m->mx[0], m->mx[1], m->mx[2]);
+			b->vol.prim = &b->vol.own;
+		} else {
+			b->vol.prim = coll_find(o->cv, NULL);
+			if (!b->vol.prim) {
+				coll_box_init(&b->vol.own, -2.217f, -0.971f, -0.2f, 2.165f, 0.971f, 0.624f);
+				b->vol.prim = &b->vol.own;
+			}
+		}
+		coll_build_bounding_volumes(&b->vol);
+		if (o->flat) {
+			float mn[3], mx[3];
+			coll_bounding_box(b->vol.prim, mn, mx);
+			const float c[4][3] = { { mn[0], mn[1], mx[2] }, { mx[0], mn[1], mx[2] },
+			                        { mx[0], mx[1], mx[2] }, { mn[0], mx[1], mx[2] } };
+			memcpy(o->top, c, sizeof o->top);
+			o->terrain = 0;  // WorldObjectCollisionBody::GetTerrainType 0x801a306c
+		}
+		b->used = true;
+		b->enabled = true;
+		o->body = n++;
+		float rows[4][3];
+		object_rows(o, rows);
+		memcpy(b->R, rows, sizeof b->R);
+		memcpy(b->pos, rows[3], sizeof b->pos);
+		coll_world_wobj_moved(w, o->body);
+		if (o->flat)
+			flat_update(o, rows);
+		wlog("collision body %d: object %d (type 0x%08lx) volume 0x%08lx%s%s at (%.1f, %.1f, %.1f), radius %.2f",
+		     o->body, i, (unsigned long)o->type, (unsigned long)o->cv,
+		     b->vol.prim == &b->vol.own ? (o->cv == bb ? " (its model's box)" : " (the stock box)") : "",
+		     o->flat ? ", flat top" : "", (double)b->pos[0], (double)b->pos[1], (double)b->pos[2],
+		     (double)b->vol.radiusXY);
+	}
+	return n;
+}
+
+// WorldObjectCollisionBody::Move 0x801a2c0c follows the AnimationMover: the body takes the
+// object's world matrix; GetVelocity / GetAngularVelocity (the SpaceNode's) are here the
+// differences from the last sync (a looping anim's wrap is a jump, not a speed).
+void worldobj_coll_sync(CollWorld* w, float dt) {
+	for (int i = 0; i < s_w.nObj; i++) {
+		WoObj* o = &s_w.obj[i];
+		if (o->body < 0)
+			continue;
+		CwWobj* b = &w->wobj[o->body];
+		if (!b->used)
+			continue;
+		float rows[4][3];
+		object_rows(o, rows);
+		float v[3] = { 0, 0, 0 }, av[3] = { 0, 0, 0 };
+		if (o->bodySet && dt > 0.0f) {
+			for (int c = 0; c < 3; c++)
+				v[c] = (rows[3][c] - o->bodyPos[c]) / dt;
+			// w = 1/2 sum over the axes of a x da/dt
+			for (int a = 0; a < 3; a++) {
+				const float* p = o->bodyR[a];
+				const float d[3] = { (rows[a][0] - p[0]) / dt, (rows[a][1] - p[1]) / dt, (rows[a][2] - p[2]) / dt };
+				av[0] += 0.5f * (p[1] * d[2] - p[2] * d[1]);
+				av[1] += 0.5f * (p[2] * d[0] - p[0] * d[2]);
+				av[2] += 0.5f * (p[0] * d[1] - p[1] * d[0]);
+			}
+			if (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > 60.0f * 60.0f || av[0] * av[0] + av[1] * av[1] + av[2] * av[2] > 100.0f)
+				memset(v, 0, sizeof v), memset(av, 0, sizeof av);
+		}
+		memcpy(o->bodyPos, rows[3], sizeof o->bodyPos);
+		memcpy(o->bodyR, rows, sizeof o->bodyR);
+		o->bodySet = true;
+		memcpy(b->R, rows, sizeof b->R);
+		memcpy(b->pos, rows[3], sizeof b->pos);
+		memcpy(b->v, v, sizeof b->v);
+		memcpy(b->w, av, sizeof b->w);
+		coll_world_wobj_moved(w, o->body);
+		if (o->flat)
+			flat_update(o, rows);  // MobileTopologyUpdate 0x8017dbdc
+	}
+}
+
+// MobileTrackPolygon::GetAmountOutside (TrackPolygon's 0x8003bb94 on the moved corners): <= 0
+// inside. PORT: the largest distance outside an edge of the convex quad.
+static float flat_outside(const WoObj* o, const float p[3]) {
+	float out = -1e30f;
+	for (int k = 0; k < 4; k++) {
+		const float* a = o->topW[k];
+		const float* b = o->topW[(k + 1) & 3];
+		float ex = b[0] - a[0], ey = b[1] - a[1];
+		const float l = sqrtf(ex * ex + ey * ey);
+		if (l <= 0.0f)
+			continue;
+		ex /= l;
+		ey /= l;
+		// the outward side: right of the edge for counter-clockwise corners (o->topN[2] > 0)
+		const float d = (p[0] - a[0]) * ey - (p[1] - a[1]) * ex;
+		if (d > out)
+			out = d;
+	}
+	return out;
+}
+
+float worldobj_mobile_elevation(const float box[4], float z, const float p[3], int* terrain, float n[3], bool* hit) {
+	float best = z;
+	for (int i = 0; i < s_w.nObj; i++) {
+		const WoObj* o = &s_w.obj[i];
+		if (!o->flat || o->body < 0 || !o->bodySet)
+			continue;
+		// bBoundingBoxOverlapping(the coordinate's box, the topology's)
+		if (box[0] > o->topMax[0] || o->topMin[0] > box[2] || box[1] > o->topMax[1] || o->topMin[1] > box[3])
+			continue;
+		// MobileTopology::GetElevation 0x8017e01c: an up-facing polygon (n.z > 0, 0x80285064) the
+		// point is not outside of; the plane's z there.
+		if (!(o->topN[2] > 0.0f) || !(flat_outside(o, p) <= 0.0f))
+			continue;
+		const float e = -(o->topN[0] * p[0] + o->topN[1] * p[1] - o->topN[3]) / o->topN[2];
+		const float c = p[2] + 1.0f;  // 0x8028505c
+		const float cur = best >= c ? best - 50000.0f : best;  // 0x80285060
+		const float cand = e >= c ? e - 50000.0f : e;
+		if (!(cand > cur) && (!hit || *hit))
+			continue;
+		best = e;
+		if (terrain)
+			*terrain = o->terrain;
+		if (n)
+			memcpy(n, o->topN, 3 * sizeof(float));
+		if (hit)
+			*hit = true;
+	}
+	return best;
 }
 
 int worldobj_sounding(const char* soundName, float pos[][3], float vel[][3], int max) {

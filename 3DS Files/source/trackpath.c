@@ -20,7 +20,7 @@
 // NFSUG-3DS: each path's QuickSpline is held in TrackPathManager.splines, not in the record's
 // +0x24 (the file's 4-byte slot cannot hold a 64-bit host pointer); retail's crashes on bad data
 // (no paths, a point index < 0, misaligned records) are refusals here.
-// Not yet: DoSnapshot 0x800410b0 / 0x800423dc (replays), the Caffeine debug connection
+// Left out: DoSnapshot 0x800410b0 / 0x800423dc (replays), the Caffeine debug connection
 // (TrackPathInitRemoteCaffeineConnection 0x800425e8, PlotTrackPathCoordinates 0x803c0cd8);
 // CalculateRacerPositions' handicap shift (TheRaceParameters +0x60 or r13 - 0x7a54) and the
 // marker path live with the caller.

@@ -200,6 +200,7 @@ static AiAvoidable s_playerAv;  // the player's car as the AI sees it (Avoidable
 static bool s_aiOn[RACE_MAX_CARS], s_aiDone[RACE_MAX_CARS];
 static int s_oppSkill[RACE_MAX_CARS], s_oppClass[RACE_MAX_CARS];
 static float s_oppTheoTop[RACE_MAX_CARS];  // RideInfo::GetTheoreticalTopSpeed (Race's AI top speed)
+static RiMiscStats s_misc[RACE_MAX_CARS];  // RideInfo::ComputeMiscStats (the results' fallbacks)
 static const u8* s_difficulty;
 // PORT diagnostics: the first non-finite state of an AI car, and where in the step it appeared.
 static bool s_aiNanLogged[RACE_MAX_CARS];
@@ -209,6 +210,7 @@ static TrackPathCoord s_tpc[RACE_MAX_CARS];
 // The player's RealController (Car +0x2c; SetControlMode(1) 0x800242ac), its route part: what
 // Car::GetRoute / GetRoutePoint answer (trackroute.c).
 static TrackRouteLocation s_route;
+static FuturePoints s_routeFp;  // RealController +0x44
 static bool s_routeOn;
 static int s_carClass;
 static float s_topSpeed;    // RideInfo::GetTheoreticalTopSpeed (DriftManager's bonus zones)
@@ -362,7 +364,12 @@ static u16 batan(float x, float y) {
 // retail then reads an elevation of -10000 and the wheel touches nothing.
 static bool ground_probe(void* user, const float p[3], CarSimGround* out) {
 	bool hit = false;
+	const TopoCoord* tc = (const TopoCoord*)user;
 	out->z = trackworld_elevation((TopoCoord*)user, p, &out->terrain, out->n, &hit);
+	// MobileTopologyCoordinate::GetElevation 0x8017dc38 (Wheel::CheckTerrain 0x80193fcc): the
+	// flat-topped world objects over the coordinate's box.
+	const float box[4] = { tc->inMin[0], tc->inMin[1], tc->inMax[0], tc->inMax[1] };
+	out->z = worldobj_mobile_elevation(box, out->z, p, &out->terrain, out->n, &hit);
 	out->hit = hit;
 	return hit;
 }
@@ -408,6 +415,7 @@ static void fill_route_car(TrackRouteCar* rc) {
 	rc->speed = carsim_speed(&s_sim);
 	rc->coord = &s_tpc[0];
 	rc->carClass = s_carClass;
+	rc->halfWidth = (s_body.bbMax[1] - s_body.bbMin[1]) * 0.5f;  // GetCarSpaceBoundingBox
 }
 
 // TriggerCarTerrainEffects 0x800271ec's backfire: the upgrade spec's turbo level (path 3,
@@ -515,6 +523,7 @@ static void player_car_init(const QrRaceEvent* ev, const CarBuild* car) {
 	carsim_set_car_class(&s_sim, cls);
 	s_carClass = cls;
 	s_topSpeed = ri_theoretical_top_speed(ev->carTypeInfo, ev->carConfig + 0x2e0);
+	ri_misc_stats(ev->carTypeInfo, ev->carConfig + 0x2e0, &s_misc[0]);
 	carsim_set_top_speed(&s_sim, s_topSpeed);
 	carsim_set_racer(&s_sim, true);  // Car +0x24 1, a human
 	topo_coord_init(&s_probeCoord);
@@ -588,6 +597,7 @@ static void opponent_car_init(int i, const QrOpponent* o, const CarBuild* car) {
 	carsim_set_car_class(&s_oppSim[i], cls);
 	s_oppClass[i] = cls;
 	s_oppTheoTop[i] = ri_theoretical_top_speed(o->cti, o->spec);
+	ri_misc_stats(o->cti, o->spec, &s_misc[i]);
 	carsim_set_top_speed(&s_oppSim[i], s_oppTheoTop[i]);
 	carsim_set_racer(&s_oppSim[i], true);  // Car +0x24 3, an AI racer
 	s_oppSkill[i] = o->skill;  // DriverInfo +0x72d (GetSkillLevel)
@@ -627,8 +637,8 @@ static bool car_is_blinking(int i);
 // An AI car's reset (PleaseResetMeLater, AccidentRecovery's request): Car::ResetToRoutePoint
 // 0x800266f8 at speed 0 onto its controller's current route point (the race direction's sign,
 // along 0, side 0, blink: Car::Move 0x80024c28 passes 1), else the nearest racing route's
-// point; then AICarController::JustReset 0x8004ad20. Not yet: the track path coordinate's reset
-// near the point (tp_coord_update finds it from the new position).
+// point; then AICarController::JustReset 0x8004ad20. The track path coordinate's reset near the
+// point: tp_coord_update finds the same coordinate from the new position.
 static void opponent_reset(int i) {
 	CarSim* c = &s_oppSim[i];
 	AiCar* a = &s_ai[i];
@@ -757,7 +767,7 @@ static void opponents_ai_init(void) {
 	s_aiWorld.tick = AI_TICKS_PER_SECOND;  // PORT: a start tick of 0 reads as "not started"
 	s_aiWorld.direction = s_direction;
 	s_aiWorld.difficulty = s_difficulty;
-	s_aiWorld.seed = 0x1234567u;  // PORT: World::Random's seed is not yet the game's
+	s_aiWorld.seed = 0x1234567u;  // PORT: World::Random's seed (the sequence differs, not its spread)
 	if (tr_ready())
 		traffic_choose_primary_spots(&s_aiWorld);  // the World ctor's TrafficTeleporter (0x8001e504)
 	s_aiWorld.racing = true;
@@ -818,6 +828,23 @@ static void opponents_ai_init(void) {
 		     s_oppCollOn[i] ? "on" : "off", (double)s_oppSim[i].nosTime);
 	}
 	s_aiWorld.numRacers = n;
+	// Race::SetInitialRoutesForAI 0x80037834 (Race::Init): each AI racer, in the race's order, on
+	// its grid slot's route -- TrackInfo +0xa8 s16[direction x 4 + GetStartPositionIndex(start)]
+	// (0x8003e494: start 3 -> 0, 1 -> 1, 2 -> 2, 4 -> 3).
+	{
+		bool first = true;
+		for (int i = 1; i < s_numCars && i < RACE_MAX_CARS; i++) {
+			if (!s_aiOn[i])
+				continue;
+			static const int k_index[5] = { 0, 1, 2, 0, 3 };
+			const int sp = s_carStart[i] >= 1 && s_carStart[i] <= 4 ? k_index[s_carStart[i]] : 0;
+			const int at = 0xa8 + 2 * (sp + (s_direction ? 4 : 0));
+			const int route = s_trackInfo ? (int)(s16)(s_trackInfo[at] | s_trackInfo[at + 1] << 8) : -1;
+			const int set = ai_set_initial_route(&s_ai[i], route, first);
+			first = false;
+			rlog("AI car %d: initial route %d (grid route %d, start %d)", i, set, route, s_carStart[i]);
+		}
+	}
 	s_aiFrame = 0;
 	rlog("AI: %d racers (difficulty info %s)", n, s_difficulty ? "found" : "missing");
 }
@@ -1383,6 +1410,7 @@ static bool opponents_pre(float dt) {
 				}
 			// The Collisions of the car's body from the last step (ShortTermCanUseNitrousRightNow).
 			a->wallContact = s_oppCollOn[i] && coll_world_car_touches_wall(&s_big->coll, i);
+			a->wallHit = s_oppCollOn[i] && coll_world_car_hit_wall(&s_big->coll, i, 0.2f, 10.0f);
 			ai_collisions(a, i, c, s_oppCollOn[i] ? &s_oppBody[i] : NULL);
 			opponent_hits(a, i);
 			int nosTotal, nosLeft, nosStart, nosNow;
@@ -1418,8 +1446,8 @@ static bool opponents_pre(float dt) {
 // CarDamage::ApplyDamage 0x8019d1c8's effects for racer i: each item whose level changed and is
 // not 0 triggers its CarEffect (the table's +0x1c: CARFX_BREAK_*, the radiator DAM_RADIATOR) at
 // BreakableCarDamageIntensities 0x802c5900[level] (0, 0.1, 0.4, 1), param 0. EAXSound::PlayGlass
-// (level 1) is empty in retail. Not yet: the environment-map switch (+0x18: the windows and
-// lights lose their shine). UpdateCarReplacementTextures 0x801709e4 then gives each window
+// (level 1) is empty in retail, and so is the environment-map switch (+0x18,
+// BodyDamage::SetEnvironmentMapping 0x8019cbb4). UpdateCarReplacementTextures 0x801709e4 then gives each window
 // (items 8..13) its DamagedWindowHashes / DamagedWindow2Hashes texture for its level: 0 its own
 // WINDOW / WINDOW2, 1..3 WINDOW_DAMAGE0..2 / WINDOW2_DAMAGE0..2.
 static void damage_apply(int i) {
@@ -1953,7 +1981,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		u16 ang = 0;
 		float pos[3] = { 0, 0, 0 };
 		if (!trackworld_grid(slot, pos, &ang))
-			rlog("no grid slot %d -- the car is at the origin (the track-path fallback: not yet)", slot);
+			rlog("no grid slot %d -- the car is at the origin (no PC track lacks one)", slot);
 		rlog("%s grid slot %d (start position %d): %.1f %.1f %.1f, bAngle %u",
 			k == 0 ? "the player's" : ev->opponents[k - 1].name, slot, start, pos[0], pos[1], pos[2], ang);
 		const float c = cosf((float)ang * BANGLE_TO_RAD), sn = sinf((float)ang * BANGLE_TO_RAD);
@@ -1972,6 +2000,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		s_carOrigin[i][2] = pos[2] + carrender_ride_height(s_car[i]);
 	}
 	coll_world_init(&s_big->coll, NULL);  // the cars' bodies: player_car_init / opponent_car_init
+	worldobj_coll_init(&s_big->coll);     // the world objects' (SetCollisionVolume)
 	// #96c: a race over the link -- every opponent another console's puppet, a ghost to the cars.
 	s_netOn = s_netWanted;
 	s_netHold = s_netWanted;
@@ -2050,6 +2079,11 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 	for (int i = 0; i < s_numCars && i < RACE_MAX_CARS; i++) {
 		tp_coord_init_at(&s_tpc[i], s_carOrigin[i]);
 		s_in[i].isPlayer = i == 0;
+		s_in[i].miscZeroToSixty = s_misc[i].zeroToSixty;
+		s_in[i].miscQuarterTime = s_misc[i].quarterTime;
+		s_in[i].miscQuarterSpeed = s_misc[i].quarterSpeed;
+		if (i == 0)
+			s_in[0].theoreticalTop = s_topSpeed;  // the results' drag fallback
 		s_in[i].carClass = i == 0 ? s_carClass : 0;  // Race::Init reads only the first car's
 		s_in[i].active = true;
 		s_in[i].gear = 1;
@@ -2092,6 +2126,7 @@ bool racescene_load(const char* gameDir, const QrRaceEvent* ev, const CarBuild* 
 		tr_set_race_parameters(s_direction, s_drag);
 		TrackRouteCar rc;
 		fill_route_car(&rc);
+		s_route.fp = &s_routeFp;
 		tr_location_init(&s_route, &rc);
 		s_routeOn = true;
 		const TrackRoutePoint* pt = tr_location_point(&s_route);
@@ -2265,7 +2300,6 @@ static void race_step(float dt) {
 	s_lastStepDt = dt;
 	race_clock_prepare(&s_clock, dt);
 	for (int i = 0; i < s_numCars && i < RACE_MAX_CARS; i++) {
-		// The opponents stand on their grid slots until the AI drives them (not yet).
 		tp_coord_update(&s_tpc[i], s_in[i].pos);
 		s_in[i].trackPercent = s_tpc[i].percent;
 		s_in[i].trackDist = s_tpc[i].dist;
@@ -2286,6 +2320,15 @@ static void race_step(float dt) {
 			if (s_rcNext == RC_POST_RACE) {  // ProcessRaceStage state 8: EnterPostRace
 				const RacingCar* pc = race_car(&s_race, 0);
 				ambstream_post_race(s_endOn ? s_endSec : 0, pc ? pc->finishRank : 0);
+				// RCStatePostRaceCallback 0x80022978 message 1: every car's CarDamage (Car +0x850)
+				// SetDamageToZero and SetVisibleDamageEnabled(0), so the ending NIS and the
+				// post-race screens show the cars whole.
+				for (int i = 0; i < s_numCars && i < RACE_MAX_CARS; i++)
+					if (s_dmgOn[i]) {
+						cardamage_zero(&s_dmg[i]);
+						damage_apply(i);
+						s_dmg[i].visible = false;
+					}
 			}
 			if (s_rcNext == RC_RACE_IN_PROGRESS) {
 				race_set_stage(&s_race, RACE_STAGE_COUNTDOWN);
@@ -2382,9 +2425,12 @@ static void race_step(float dt) {
 				     (int)s_stats.e[i].stylePoints, (double)s_stats.e[i].styleMult);
 			}
 		for (int i = 0; i < s_stats.count; i++)
-			rlog("FinishedRaceStatsEntry: car %d rank %d status %d, top %.1f m/s, avg %.1f m/s",
+			rlog("FinishedRaceStatsEntry: car %d rank %d status %d, top %.1f m/s, avg %.1f m/s, 0-60 %.2f s, "
+			     "quarter %.2f s at %.1f m/s",
 			     s_stats.e[i].car, s_stats.e[i].rank, s_stats.e[i].status,
-			     (double)s_stats.e[i].topSpeed, (double)s_stats.e[i].avgSpeed);
+			     (double)s_stats.e[i].topSpeed, (double)s_stats.e[i].avgSpeed,
+			     (double)s_stats.e[i].zeroToSixty * 0.00025, (double)s_stats.e[i].quarterTime * 0.00025,
+			     (double)s_stats.e[i].quarterSpeed);
 		if (s_race.params.drift && !s_netOn)  // CalculateUnofficialResultsRace's AddFakeDrifter(100..102)
 			for (int id = 100; id < 103; id++)
 				racestats_add_fake_drifter(&s_stats, id, drift_leaderboard_pos(id));
@@ -2654,8 +2700,8 @@ void racescene_debug_countdown_step(float secs) {  // PORT test hook
 	}
 }
 
-// RCStatePostRaceCallback 0x80022978's message 1 resumes the post-race screens (main.c). Not yet:
-// its zeroing of the cars' damage and the camera movers (EndingNisCameraCoordinator: ending_nis_setup).
+// RCStatePostRaceCallback 0x80022978's message 1 resumes the post-race screens (main.c); its
+// zeroing of the cars' damage is at EnterPostRace above, its camera movers ending_nis_setup's.
 bool racescene_post_race(void) {
 	return s_ready && s_rcState == RC_POST_RACE;
 }
@@ -2703,6 +2749,7 @@ void racescene_finish_release(void) {
 
 void racescene_free(void) {
 	carrender_set_grid(true);  // the front end's car keeps its grid
+	carrender_set_in_game(false);
 	carrender_set_min_lod(0);
 	nis_free();
 	s_nisOn = s_nisCamOn = s_endOn = s_nisTail = false;
@@ -3131,6 +3178,7 @@ static bool player_pre(u32 held, u32 down, CarSimInput* in, float dt) {
 				a->rank = s_race.cars[k].rank;
 			}
 		a->wallContact = s_bodyOn && coll_world_car_touches_wall(&s_big->coll, 0);
+		a->wallHit = s_bodyOn && coll_world_car_hit_wall(&s_big->coll, 0, 0.2f, 10.0f);
 		ai_collisions(a, 0, &s_sim, s_bodyOn ? &s_body : NULL);
 		ai_step(a, dt);
 		// No nitrous in a drift race (drive_input never sets it there; retail has no AI racer in
@@ -3321,6 +3369,9 @@ static void cars_step(float dt, const CarSimInput* pin, bool opp) {
 	const int n = coll_world_substeps(st, dt);
 	const float sdt = dt / (float)n;
 	CwStats ws0, cs0[CW_MAX_CARS];
+	// The world objects' bodies where their movers put them (World::DoTimestepMove's
+	// WorldObjectCollisionBody::Move; PORT: their anims advance once a frame, worldobj_update).
+	worldobj_coll_sync(&s_big->coll, dt);
 	for (int i = 0; i < n; i++) {
 		smokeable_pre_step(&s_big->coll, st, sdt);  // ConvertToSmokeable: the virgins the cars reach
 		coll_world_multi_step(&s_big->coll, st, sdt);
@@ -3480,11 +3531,12 @@ static void reset_to_position(const float pos[3], u16 angle, float speed, bool b
 }
 
 // Car::ResetToRoutePoint 0x800266f8 (route, point, speed, direction sign, along, side, blink,
-// and its last flag, which sets Car +0x868 = 2: not yet, nothing here reads it): the point's
+// and its last flag, which sets Car +0x868 = 2: left out, nothing here reads it): the point's
 // GetForwardPosition(along, side) standing at the point's z (+0x8), the track path coordinate
 // reset near the point by its GetDistanceAroundTrack, ResetCore facing the point's forward heading
 // times the sign, UpdatePosition, then the controller's SetCurrentRoute(route, point, -1) (vtable
-// +0x2c) and its vtable +0x6c (not yet: FuturePoints), then StartBlinking(2 s, 0x8026a200).
+// +0x2c) and its vtable +0x6c (TrackedController::JustReset 0x801af054: empty), then
+// StartBlinking(2 s, 0x8026a200).
 static void reset_to_route_point(TrackRoute* route, TrackRoutePoint* pt, float speed, float sign, float along,
 	float side, bool blink) {
 	if (!route || !pt)
@@ -3507,7 +3559,7 @@ static void reset_to_route_point(TrackRoute* route, TrackRoutePoint* pt, float s
 // along the track path (Car +0x3cc times the nose's dot with the path's direction, each at least
 // 0, at most RollingResetSpeed 8, r13 - 0x7b08), the sign -1 for a reverse race (TheRaceParameters
 // +0xc), along 0, and the side 0 or, in a drag race, the nearest traffic lane's offset; blink and
-// flag on. The controller's vtable +0x44(1) before it is not yet (FuturePoints). Without one,
+// flag on (the controller's vtable +0x44(1) before it is a getter, GetCurrentDrivingLineNumber). Without one,
 // the nearest TrackPathPoint (TheTrackPathManager +0x10 / +0x14) with topology under it
 // (HasTopology 0x8003c8d0), at speed 0, facing the track path coordinate's direction (Car +0x7f0).
 static void handle_reset(void) {
@@ -3816,6 +3868,15 @@ void racescene_update(float dt, u32 held) {
 		TrackRouteCar rc;
 		fill_route_car(&rc);
 		tr_location_think(&s_route, &rc);
+		static float logT;
+		if ((logT += dt) >= 5.0f) {  // PORT: the player's route point and its look-ahead
+			logT = 0.0f;
+			const TrackRoutePoint* pt = tr_location_point(&s_route);
+			rlog("the player's route: %d, point %d, line %d; future points %d (%.1f .. %.1f m)", pt ? pt->route : -1,
+			     pt ? tr_point_index(tr_location_route(&s_route), pt) : -1, tr_location_line(&s_route), s_routeFp.count,
+			     s_routeFp.count ? (double)s_routeFp.fp[0].dist : 0.0,
+			     s_routeFp.count ? (double)s_routeFp.fp[s_routeFp.count - 1].dist : 0.0);
+		}
 	}
 	player_resets(s_direction);
 	player_style(dt);
@@ -4423,6 +4484,7 @@ void racescene_draw(C3D_RenderTarget* top, int eyeSide, bool second) {
 	}
 	pass_start();
 	carrender_set_grid(GFX(SHADOW) != 0);  // SHADOW 0: no grid, no neon (0x56dc30)
+	carrender_set_in_game(true);
 	carrender_set_min_lod(GFX(CARLOD) == 0 ? 1 : 0);  // CarLOD 0: never LOD A (0x40a580)
 	particles_set_world_lod(GFX(WORLDLOD));           // WorldLOD < 2: half the particles
 	trackworld_set_lod_swap(GFX(WORLDLOD) < 2);        // WorldLOD < 2: LOD-0 scenery swapped (0x736128 = 2)
