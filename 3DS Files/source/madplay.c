@@ -283,7 +283,14 @@ static void skip_to_video(MadPlayer* p) {
 // ---- Y2R -----------------------------------------------------------------------------------
 
 static bool y2r_setup(MadPlayer* p) {
-	Result rc = y2rInit();
+	// Ask srv first: y2rInit() waits forever for a service that is not registered (#120). The CIA
+	// starts its module (camera, app.rsf); a .3dsx has what its host has. Not asked on Azahar,
+	// which always has y2r:u and never answers the question.
+	s64 emu = 0;
+	bool reg = R_SUCCEEDED(svcGetSystemInfo(&emu, 0x20000, 0)) && emu != 0;
+	Result rc = reg ? 0 : srvIsServiceRegistered(&reg, "y2r:u");
+	if (R_SUCCEEDED(rc))
+		rc = reg ? y2rInit() : -1;
 	if (R_FAILED(rc)) {
 		mlog("y2r:u unavailable (0x%08lX)", (unsigned long)rc);
 		return false;
